@@ -81,6 +81,8 @@ CPU: AMD Ryzen 9 5900X 12-Core Processor (24 threads), load 21.1; oha -c 100 -z 
 
 | Workload | express RPS | express-rs RPS | Ratio | p99 express → express-rs (ms) | non-2xx + errors |
 |---|---|---|---|---|---|
-| Static asset (3.1 KB CSS) | 13592 | 71892 | 5.29x | 11.6 → 4.5 | 0 / 0 |
-| JSON POST echo | 13213 | 25131 | 1.90x | 11.0 → 7.1 | 0 / 0 |
-| CORS + gzip + JSON + route | 7472 | 18135 | 2.43x | 21.8 → 8.9 | 0 / 0 |
+| Static asset (3.1 KB CSS) | 12570 | 75351 | 5.99x | 15.5 → 4.5 | 0 / 0 |
+| JSON POST echo | 14607 | 28716 | 1.97x | 10.3 → 6.4 | 0 / 0 |
+| CORS + gzip + JSON + route | 9771 | 22320 | 2.28x | 16.5 → 7.1 | 0 / 0 |
+
+Rerun on commit `575882e` (after the agy composition fixes); the first run on `2ecbe54` gave 5.29x / 1.90x / 2.43x.
