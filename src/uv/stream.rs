@@ -1,0 +1,241 @@
+//! `UvStream`: a libuv TCP handle as `hyper::rt::Read` / `Write`.
+//!
+//! Reads: libuv fills a shared scratch buffer, the read callback copies it into `Io::rbuf`, and
+//! `poll_read` hands it to hyper. Reading stops while hyper has not consumed `HIGH_WATER` bytes.
+//! Writes: `uv_try_write` first (the whole reply of a small request goes out in that one
+//! syscall); the rest is copied into a request that owns its bytes until the write callback.
+//! No waker is stored: every libuv event re-polls the connection (`Conn::drive`).
+use std::{
+  cell::{RefCell, UnsafeCell},
+  io,
+  pin::Pin,
+  rc::Rc,
+  task::{Context, Poll},
+};
+
+use hyper::rt::{Read, ReadBufCursor, Write};
+
+use super::{
+  conn::{guarded, Conn},
+  ffi::{self, Buf, Handle, Req},
+};
+
+/// Bytes hyper may leave unread (or libuv may hold unwritten) before the lane pushes back.
+const HIGH_WATER: usize = 64 * 1024;
+const SCRATCH: usize = 64 * 1024;
+
+pub struct Io {
+  tcp: *mut Handle,
+  owner: *const Conn,
+  rbuf: Vec<u8>,
+  roff: usize,
+  eof: bool,
+  rerr: Option<io::Error>,
+  reading: bool,
+  inflight: usize,
+  werr: Option<io::Error>,
+}
+
+pub type SharedIo = Rc<RefCell<Io>>;
+
+impl Io {
+  pub fn new(tcp: *mut Handle) -> Self {
+    Self {
+      tcp,
+      owner: std::ptr::null(),
+      rbuf: Vec::new(),
+      roff: 0,
+      eof: false,
+      rerr: None,
+      reading: false,
+      inflight: 0,
+      werr: None,
+    }
+  }
+
+  pub fn set_owner(&mut self, owner: *const Conn) {
+    self.owner = owner;
+  }
+
+  pub fn inflight(&self) -> usize {
+    self.inflight
+  }
+
+  pub fn start_reading(&mut self) {
+    if !self.reading && !self.eof {
+      // SAFETY: tcp is a live, initialised uv_tcp_t owned by this connection.
+      let rc = unsafe { ffi::uv_read_start(self.tcp, on_alloc, on_read) };
+      if rc < 0 {
+        self.rerr = Some(ffi::error(rc));
+      }
+      self.reading = rc >= 0;
+    }
+  }
+
+  fn stop_reading(&mut self) {
+    if self.reading {
+      self.reading = false;
+      // SAFETY: as start_reading.
+      unsafe { ffi::uv_read_stop(self.tcp) };
+    }
+  }
+
+  fn on_read(&mut self, nread: isize, buf: *const Buf) {
+    if nread > 0 {
+      // SAFETY: libuv filled `nread` bytes at buf.base, our scratch buffer.
+      let data = unsafe { std::slice::from_raw_parts((*buf).base.cast::<u8>(), nread as usize) };
+      self.rbuf.extend_from_slice(data);
+      if self.rbuf.len() - self.roff >= HIGH_WATER {
+        self.stop_reading();
+      }
+    } else if nread == ffi::UV_EOF {
+      self.eof = true;
+      self.stop_reading();
+    } else if nread < 0 {
+      self.rerr = Some(ffi::error(nread as _));
+      self.stop_reading();
+    }
+  }
+
+  fn queue_write(&mut self, data: &[u8]) -> io::Result<()> {
+    // SAFETY: the request is zeroed memory of libuv's own size; it and `w` are freed only in on_write.
+    unsafe {
+      let size = ffi::uv_req_size(ffi::UV_WRITE);
+      let req = ffi::alloc(size);
+      let w = Box::into_raw(Box::new(WriteReq {
+        req,
+        size,
+        data: data.to_vec(),
+        owner: self.owner,
+      }));
+      ffi::uv_req_set_data(req, w.cast());
+      let buf = Buf::new((*w).data.as_mut_ptr(), data.len());
+      let rc = ffi::uv_write(req, self.tcp, &buf, 1, on_write);
+      if rc < 0 {
+        drop(Box::from_raw(w));
+        ffi::free(req, size);
+        return Err(ffi::error(rc));
+      }
+    }
+    self.inflight += data.len();
+    Ok(())
+  }
+
+  /// Writes what the socket takes at once; the remainder goes to libuv's queue.
+  fn write(&mut self, buf: &[u8]) -> io::Result<()> {
+    let mut sent = 0;
+    if self.inflight == 0 {
+      let b = Buf::new(buf.as_ptr().cast_mut(), buf.len());
+      // SAFETY: tcp is live; b points at `buf`, which outlives the call.
+      let n = unsafe { ffi::uv_try_write(self.tcp, &b, 1) };
+      match n {
+        n if n >= 0 => sent = n as usize,
+        ffi::UV_EAGAIN => {}
+        n => return Err(ffi::error(n)),
+      }
+    }
+    if sent < buf.len() {
+      self.queue_write(&buf[sent..])?;
+    }
+    Ok(())
+  }
+}
+
+struct WriteReq {
+  req: *mut Req,
+  size: usize,
+  data: Vec<u8>,
+  owner: *const Conn,
+}
+
+extern "C" fn on_write(req: *mut Req, status: i32) {
+  // SAFETY: the data pointer is the Box leaked by queue_write; libuv calls this once per request.
+  let w = unsafe { Box::from_raw(ffi::uv_req_get_data(req).cast::<WriteReq>()) };
+  // SAFETY: allocated by queue_write with the same size.
+  unsafe { ffi::free(w.req, w.size) };
+  // The owner outlives its writes: uv_close cancels them (through this callback) before close_cb frees it.
+  let owner = unsafe { &*w.owner };
+  let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.write_done(w.data.len(), status)));
+}
+
+thread_local! {
+  static SCRATCH_BUF: UnsafeCell<Box<[u8]>> = UnsafeCell::new(vec![0; SCRATCH].into_boxed_slice());
+}
+
+extern "C" fn on_alloc(_: *mut Handle, _: usize, buf: *mut Buf) {
+  // The read callback copies the bytes out before anything else runs, so one buffer serves every connection.
+  let base = SCRATCH_BUF.with(|b| unsafe { (*b.get()).as_mut_ptr() });
+  // SAFETY: libuv passes a valid out-pointer.
+  unsafe { *buf = Buf::new(base, SCRATCH) };
+}
+
+extern "C" fn on_read(h: *mut Handle, nread: isize, buf: *const Buf) {
+  guarded(h, |conn| {
+    conn.io.borrow_mut().on_read(nread, buf);
+    conn.drive();
+  });
+}
+
+impl Conn {
+  /// A write finished (or failed): free its share of the in-flight count, then re-poll.
+  pub fn write_done(&self, len: usize, status: i32) {
+    {
+      let mut io = self.io.borrow_mut();
+      io.inflight -= len;
+      if status < 0 {
+        io.werr = Some(ffi::error(status));
+      }
+    }
+    self.drive();
+  }
+}
+
+pub struct UvStream(pub SharedIo);
+
+impl Read for UvStream {
+  fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, mut buf: ReadBufCursor<'_>) -> Poll<io::Result<()>> {
+    let mut io = self.0.borrow_mut();
+    if io.roff < io.rbuf.len() {
+      let n = buf.remaining().min(io.rbuf.len() - io.roff);
+      buf.put_slice(&io.rbuf[io.roff..io.roff + n]);
+      io.roff += n;
+      if io.roff == io.rbuf.len() {
+        io.rbuf.clear();
+        io.roff = 0;
+        io.start_reading();
+      }
+      return Poll::Ready(Ok(()));
+    }
+    match io.rerr.take() {
+      Some(e) => Poll::Ready(Err(e)),
+      None if io.eof => Poll::Ready(Ok(())),
+      None => {
+        io.start_reading();
+        Poll::Pending
+      }
+    }
+  }
+}
+
+impl Write for UvStream {
+  fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    let mut io = self.0.borrow_mut();
+    if let Some(e) = io.werr.take() {
+      return Poll::Ready(Err(e));
+    }
+    // Backpressure: the write callback re-polls the connection once libuv has drained.
+    if io.inflight >= HIGH_WATER {
+      return Poll::Pending;
+    }
+    Poll::Ready(io.write(buf).map(|()| buf.len()))
+  }
+
+  fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Poll::Ready(Ok(()))
+  }
+
+  // The connection closes its handle once hyper finishes and the writes drained (`Conn::maybe_close`).
+  fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Poll::Ready(Ok(()))
+  }
+}

@@ -5,3 +5,5 @@ mod request;
 mod server;
 mod stream;
 mod upload;
+#[cfg(unix)]
+mod uv;

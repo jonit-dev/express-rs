@@ -54,17 +54,24 @@ pub struct AbortGuard {
   pub _active: crate::conn::Active,
 }
 
+impl AbortSlot {
+  /// The request future ended. The callback is always dropped here: the TSFN holds a strong ref
+  /// to a JS closure over `req`, and `req` owns this slot, so keeping it would leak every watched
+  /// request that finished normally (a cycle V8 cannot see).
+  pub fn finish(slot: &Mutex<AbortSlot>) {
+    let mut slot = panic::lock(slot);
+    slot.done = true;
+    slot.cb = None;
+  }
+}
+
 impl Drop for AbortGuard {
-  /// Runs when the request future ends. The callback is always dropped here: the TSFN holds a
-  /// strong ref to a JS closure over `req`, and `req` owns this slot, so keeping it would leak
-  /// every watched request that finished normally (a cycle V8 cannot see).
+  /// Runs when the request future ends. Still armed means the client left before the reply.
   fn drop(&mut self) {
     if self.armed {
       AbortSlot::fire(&self.slot);
     }
-    let mut slot = panic::lock(&self.slot);
-    slot.done = true;
-    slot.cb = None;
+    AbortSlot::finish(&self.slot);
   }
 }
 

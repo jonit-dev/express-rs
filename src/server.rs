@@ -49,7 +49,7 @@ fn left(res: Response<Full<Bytes>>) -> Response<ResBody> {
 }
 
 type Handler = ThreadsafeFunction<Request, (), Request, Status, false>;
-type Notify = ThreadsafeFunction<(), (), (), Status, false>;
+pub(crate) type Notify = ThreadsafeFunction<(), (), (), Status, false>;
 
 #[napi(object)]
 pub struct ListenInfo {
@@ -60,7 +60,7 @@ pub struct ListenInfo {
 
 /// Node's default (no host): dual-stack `::`, or `0.0.0.0` where IPv6 is unavailable.
 /// Windows sockets default to IPv6-only, so the flag is set explicitly.
-fn bind(host: Option<&str>, port: u16) -> io::Result<std::net::TcpListener> {
+pub(crate) fn bind(host: Option<&str>, port: u16) -> io::Result<std::net::TcpListener> {
   if let Some(host) = host {
     return std::net::TcpListener::bind((host, port));
   }
@@ -605,7 +605,7 @@ async fn compress(
   }
 }
 
-fn build(reply: Reply) -> Response<Full<Bytes>> {
+pub(crate) fn build(reply: Reply) -> Response<Full<Bytes>> {
   let mut res = Response::new(Full::new(reply.body));
   *res.status_mut() = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
   let headers = res.headers_mut();
@@ -618,7 +618,7 @@ fn build(reply: Reply) -> Response<Full<Bytes>> {
   res
 }
 
-fn plain(status: StatusCode, msg: &'static str) -> Response<Full<Bytes>> {
+pub(crate) fn plain(status: StatusCode, msg: &'static str) -> Response<Full<Bytes>> {
   let mut res = Response::new(Full::new(Bytes::from_static(msg.as_bytes())));
   *res.status_mut() = status;
   res.headers_mut().insert(
