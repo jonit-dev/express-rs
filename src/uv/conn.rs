@@ -103,11 +103,20 @@ impl Wake for ConnWake {
   }
 }
 
+struct UvRawStream {
+  rx: crate::stream::Receiver,
+  guard: crate::request::AbortGuard,
+  close_after: bool,
+}
+
 pub struct Conn {
   tcp: *mut Handle,
   pub io: SharedIo,
   /// Dropped as soon as hyper ends: that drops the request future, so a client that left reports its abort now.
   fut: RefCell<Option<Pin<Box<Hyper>>>>,
+  raw: RefCell<Option<UvRawStream>>,
+  handoff: Rc<RefCell<Option<crate::raw_stream::StreamHandoff>>>,
+  peer: SocketAddr,
   wake: Arc<ConnWake>,
   waker: Waker,
   server: Rc<Server>,
@@ -126,17 +135,46 @@ pub struct Conn {
   linger_until: Cell<Option<Instant>>,
 }
 
+fn write_uv_chunk(io: &mut Io, bytes: &[u8]) -> bool {
+  if bytes.is_empty() {
+    return true;
+  }
+  let mut hdr_buf = [0u8; 20];
+  let hdr = crate::raw_stream::encode_chunk_header(bytes.len(), &mut hdr_buf);
+  if bytes.len() <= 480 {
+    let mut stack = [0u8; 512];
+    let hlen = hdr.len();
+    stack[..hlen].copy_from_slice(hdr);
+    stack[hlen..hlen + bytes.len()].copy_from_slice(bytes);
+    stack[hlen + bytes.len()..hlen + bytes.len() + 2].copy_from_slice(b"\r\n");
+    return io.write(&stack[..hlen + bytes.len() + 2]).is_ok();
+  }
+  io.write(hdr).is_ok() && io.write(bytes).is_ok() && io.write(b"\r\n").is_ok()
+}
+
 impl Conn {
+  fn make_fut(
+    server: &Rc<Server>,
+    peer: SocketAddr,
+    io: &SharedIo,
+    st: &Arc<ConnState>,
+    idle: &Rc<Idle>,
+    handoff: &Rc<RefCell<Option<crate::raw_stream::StreamHandoff>>>,
+  ) -> Pin<Box<Hyper>> {
+    Box::pin(http1::Builder::new().max_buf_size(MAX_HEAD).serve_connection(
+      UvStream(io.clone()),
+      Svc::new(server.clone(), peer, st.clone(), idle.clone(), handoff.clone()),
+    ))
+  }
+
   /// Boxes the connection, registers it with the server and polls it once (which starts reading).
   pub fn start(server: &Rc<Server>, tcp: *mut Handle, peer: SocketAddr) {
     let st = ConnState::polled();
     let idle = Rc::new(Idle::default());
+    let handoff = Rc::new(RefCell::new(None));
     let closed = Rc::new(Cell::new(false));
     let io: SharedIo = Rc::new(RefCell::new(Io::new(tcp, st.clone(), closed.clone())));
-    let fut = http1::Builder::new().max_buf_size(MAX_HEAD).serve_connection(
-      UvStream(io.clone()),
-      Svc::new(server.clone(), peer, st.clone(), idle.clone()),
-    );
+    let fut = Self::make_fut(server, peer, &io, &st, &idle, &handoff);
     let wake = Arc::new(ConnWake {
       dirty: AtomicBool::new(false),
       in_poll: AtomicBool::new(false),
@@ -147,7 +185,10 @@ impl Conn {
     let conn = Box::into_raw(Box::new(Conn {
       tcp,
       io: io.clone(),
-      fut: RefCell::new(Some(Box::pin(fut))),
+      fut: RefCell::new(Some(fut)),
+      raw: RefCell::new(None),
+      handoff,
+      peer,
       waker: Waker::from(wake.clone()),
       wake: wake.clone(),
       server: server.clone(),
@@ -186,6 +227,20 @@ impl Conn {
       self.maybe_close();
       return;
     }
+    if self.raw.borrow().is_some() {
+      if self.drive_raw() {
+        self.drive_fut();
+      }
+      self.maybe_close();
+      self.arm_timer();
+      return;
+    }
+    self.drive_fut();
+    self.maybe_close();
+    self.arm_timer();
+  }
+
+  fn drive_fut(&self) {
     let Ok(mut slot) = self.fut.try_borrow_mut() else {
       return;
     };
@@ -206,6 +261,15 @@ impl Conn {
         break;
       }
       if let std::task::Poll::Ready(res) = r {
+        if res.is_err() && self.handoff.borrow().is_some() {
+          let box_fut = slot.take().expect("fut present");
+          drop(slot);
+          if self.enter_raw(box_fut) {
+            slot = self.fut.borrow_mut();
+            continue;
+          }
+          return;
+        }
         // A failed connection (client reset, destroy()) closes at once without lingering. Dropping the future
         // now makes a request still in flight report its abort (`AbortGuard`) at the moment the client left.
         if res.is_err() {
@@ -221,9 +285,124 @@ impl Conn {
         break;
       }
     }
-    drop(slot);
-    self.maybe_close();
-    self.arm_timer();
+  }
+
+  fn enter_raw(&self, box_fut: Pin<Box<Hyper>>) -> bool {
+    let pending = self.handoff.borrow_mut().take();
+    let parts = Pin::into_inner(box_fut).into_parts();
+    if !parts.read_buf.is_empty() {
+      self.io.borrow_mut().prepend_unread(&parts.read_buf);
+    }
+    drop(parts);
+    let Some(h) = pending else {
+      self.aborted.set(true);
+      self.done.set(true);
+      return false;
+    };
+    let write_ok = self.io.borrow_mut().write(&h.head_bytes).is_ok();
+    drop(h.head_bytes);
+    if !write_ok {
+      drop(h.guard);
+      self.aborted.set(true);
+      self.done.set(true);
+      return false;
+    }
+    *self.raw.borrow_mut() = Some(UvRawStream {
+      rx: h.rx,
+      guard: h.guard,
+      close_after: h.close_after,
+    });
+    self.io.borrow_mut().start_reading();
+    self.drive_raw()
+  }
+
+  fn abort_raw(&self, mut raw_slot: std::cell::RefMut<'_, Option<UvRawStream>>) -> bool {
+    *raw_slot = None;
+    drop(raw_slot);
+    self.aborted.set(true);
+    self.done.set(true);
+    self.close();
+    false
+  }
+
+  fn finish_raw_uv(&self, mut raw: UvRawStream) -> bool {
+    raw.guard.armed = false;
+    let close_after = raw.close_after;
+    let ok = self.io.borrow_mut().write(b"0\r\n\r\n").is_ok();
+    drop(raw);
+    if !ok {
+      self.aborted.set(true);
+      self.done.set(true);
+      return false;
+    }
+    if close_after || self.closing.get() {
+      self.done.set(true);
+      return false;
+    }
+    *self.fut.borrow_mut() = Some(Self::make_fut(
+      &self.server,
+      self.peer,
+      &self.io,
+      &self.st,
+      &self.idle,
+      &self.handoff,
+    ));
+    true
+  }
+
+  fn drive_raw(&self) -> bool {
+    let Ok(mut raw_slot) = self.raw.try_borrow_mut() else {
+      return false;
+    };
+    let cx = Context::from_waker(&self.waker);
+    let _polling = InPoll::enter(&self.wake.in_poll);
+    loop {
+      if self.shutdown.take() {
+        self.closing.set(true);
+      }
+      if self.closed.get() {
+        *raw_slot = None;
+        self.done.set(true);
+        return false;
+      }
+      if self.io.borrow().is_eof_or_failed() || raw_slot.as_ref().is_some_and(|r| r.rx.is_aborted()) {
+        return self.abort_raw(raw_slot);
+      }
+      self.wake.dirty.store(false, Ordering::SeqCst);
+      if self.io.borrow().inflight() >= crate::stream::HIGH_WATER {
+        if raw_slot.as_ref().is_some_and(|r| r.rx.poll_abort(&cx).is_ready()) {
+          return self.abort_raw(raw_slot);
+        }
+        if !self.wake.dirty.load(Ordering::SeqCst) {
+          return false;
+        }
+        continue;
+      }
+      let Some(raw) = raw_slot.as_mut() else {
+        return false;
+      };
+      match raw.rx.poll_recv(&cx) {
+        std::task::Poll::Ready(Some(Ok(bytes))) => {
+          let n = bytes.len();
+          let ok = write_uv_chunk(&mut self.io.borrow_mut(), &bytes);
+          if !ok {
+            return self.abort_raw(raw_slot);
+          }
+          raw.rx.release(n);
+        }
+        std::task::Poll::Ready(Some(Err(_))) => return self.abort_raw(raw_slot),
+        std::task::Poll::Ready(None) => {
+          let raw = raw_slot.take().expect("raw present");
+          return self.finish_raw_uv(raw);
+        }
+        std::task::Poll::Pending => {
+          self.io.borrow_mut().start_reading();
+          if !self.wake.dirty.load(Ordering::SeqCst) {
+            return false;
+          }
+        }
+      }
+    }
   }
 
   /// A connection that went idle has a keep-alive deadline, earlier than the head deadline the timer was armed with
@@ -317,6 +496,9 @@ impl Conn {
 
   /// Closes the handle now; pending writes are cancelled and `on_close` frees the connection.
   pub fn close(&self) {
+    if let Ok(mut raw) = self.raw.try_borrow_mut() {
+      *raw = None;
+    }
     if !self.closed.replace(true) {
       // SAFETY: tcp is live until on_close.
       unsafe { ffi::uv_close(self.tcp, on_close) };
@@ -327,6 +509,9 @@ impl Conn {
   pub fn abort(&self) {
     self.aborted.set(true);
     self.done.set(true);
+    if let Ok(mut raw) = self.raw.try_borrow_mut() {
+      *raw = None;
+    }
     if let Ok(mut slot) = self.fut.try_borrow_mut() {
       *slot = None;
     }

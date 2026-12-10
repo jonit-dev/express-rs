@@ -35,7 +35,7 @@ use hyper::{
   header::{HeaderValue, CONNECTION},
   http::request::Parts,
   service::Service,
-  Method, Response, StatusCode,
+  Response, StatusCode,
 };
 use napi::{
   bindgen_prelude::*,
@@ -61,8 +61,8 @@ use crate::{
   panic,
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
   server::{
-    bind, build, build_parts, guarded, left, plain, run_stages, runtime, stream_response, ListenInfo, Native, Notify,
-    ResBody, JS_DISPATCHES,
+    bind, build, build_parts, guarded, left, plain, run_stages, runtime, stream_or_handoff, ListenInfo, Native, Notify,
+    ResBody, StreamFlags, JS_DISPATCHES,
   },
   upload::PREFETCH,
 };
@@ -351,11 +351,24 @@ struct Cx {
   peer: std::net::SocketAddr,
   st: Arc<ConnState>,
   idle: Rc<Idle>,
+  handoff: Rc<RefCell<Option<crate::raw_stream::StreamHandoff>>>,
 }
 
 impl Svc {
-  pub fn new(server: Rc<Server>, peer: std::net::SocketAddr, st: Arc<ConnState>, idle: Rc<Idle>) -> Self {
-    Self(Rc::new(Cx { server, peer, st, idle }))
+  pub fn new(
+    server: Rc<Server>,
+    peer: std::net::SocketAddr,
+    st: Arc<ConnState>,
+    idle: Rc<Idle>,
+    handoff: Rc<RefCell<Option<crate::raw_stream::StreamHandoff>>>,
+  ) -> Self {
+    Self(Rc::new(Cx {
+      server,
+      peer,
+      st,
+      idle,
+      handoff,
+    }))
   }
 }
 
@@ -372,7 +385,13 @@ impl Service<hyper::Request<Incoming>> for Svc {
 }
 
 async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Response<ResBody>> {
-  let Cx { server, peer, st, idle } = &*cx;
+  let Cx {
+    server,
+    peer,
+    st,
+    idle,
+    handoff,
+  } = &*cx;
   let active = Active::new(st);
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
@@ -380,7 +399,7 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
     return Ok(left(res));
   }
   let choice = server.native.compressor().map(|_| Compressor::choose(&parts));
-  let head_req = parts.method == Method::HEAD;
+  let (is_h11, req_close, head_req) = StreamFlags::from_parts(&parts);
   // This future is one allocation per request: it must stay under malloc's thread-cache limit (1032 bytes on
   // glibc), or every request pays a slower malloc and free (-3% hello at one core). So the request head (176 bytes,
   // and a copy for each move across an await) lives in a box, and the rare paths are boxed futures.
@@ -416,7 +435,16 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
     return Ok(left(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")));
   }
   let outcome = match rx.await {
-    Ok(Outcome::Stream(head, rx)) => return Ok(stream_response(&server.native, &choice, head_req, head, rx, guard)),
+    Ok(Outcome::Stream(head, rx)) => {
+      let flags = StreamFlags::new(is_h11, req_close, head_req, idle.streamed.take());
+      match stream_or_handoff(&server.native, &choice, flags, head, rx, guard) {
+        Ok(h) => {
+          *handoff.borrow_mut() = Some(h);
+          return Err(io::Error::other("raw-stream-handoff"));
+        }
+        Err(res) => return Ok(res),
+      }
+    }
     other => other,
   };
   guard.armed = false;

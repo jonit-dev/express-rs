@@ -22,6 +22,7 @@ if (process.argv[2] === '--serve') {
   // The usual SSE shape: the app keeps each client and forgets it on close.
   const clients = new Set()
   const app = express()
+  if (process.env.LANE && process.env.LANE !== 'auto') app[Symbol.for('express-rs.lane')] = process.env.LANE
   app.get('/sse', (req, res) => {
     res.setHeader('content-type', 'text/event-stream')
     res.flushHeaders()
