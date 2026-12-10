@@ -89,3 +89,45 @@ test('requestTimeout closes a client whose body never finishes', async () => {
     server.close()
   }
 })
+
+// agy RX-09 gate #2: closeIdleConnections() must not switch off headersTimeout for a partial head.
+// (After close(), Node stops checking timeouts; express-rs keeps them, see PRD-RX-09 Decisions.)
+test('after closeIdleConnections(), a client with a partial head is still closed at headersTimeout', async () => {
+  const app = express()
+  app.get('/', (req, res) => res.send('ok'))
+  const server = await listen(app, { headersTimeout: 400, requestTimeout: 2000 })
+  try {
+    const sock = closedAfter(server.address().port, 'GET / HTTP/1.1\r\nhost: x\r\n')
+    await new Promise((r) => setTimeout(r, 20))
+    server.closeIdleConnections()
+    const r = await Promise.race([sock, new Promise((r2) => setTimeout(() => r2({ ms: Infinity }), 2000))])
+    near(r.ms, 400)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
+// agy RX-09 gate #3: requestTimeout must reach a body reader that listens only for data/error/end.
+test('requestTimeout errors a body reader that has no close/aborted listener', async () => {
+  let outcome = 'pending'
+  const app = express()
+  app.post('/up', (req, res) => {
+    req.on('data', () => {})
+    req.on('error', (e) => {
+      outcome = `error:${e.code}`
+    })
+    req.on('end', () => {
+      outcome = 'end'
+      res.send('ok')
+    })
+  })
+  const server = await listen(app, { headersTimeout: 200, requestTimeout: 300 })
+  try {
+    await closedAfter(server.address().port, 'POST /up HTTP/1.1\r\nhost: x\r\ncontent-length: 100\r\n\r\n0123456789')
+    await new Promise((r) => setTimeout(r, 200))
+    assert.equal(outcome, 'error:ECONNRESET')
+  } finally {
+    server.close()
+  }
+})

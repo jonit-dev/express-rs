@@ -79,11 +79,16 @@ async fn run(
       _ = &mut cancel => return,
       // requestTimeout: the body is still unfinished. Dropping the connection ends `body` with
       // an error, which the next frame reports as a client gone.
+      // The reader gets the error (now, or at its first read), as Node's ECONNRESET.
       _ = tokio::time::sleep_until(at.unwrap_or_else(tokio::time::Instant::now)), if !done && at.is_some() => {
         if let Some(d) = &deadline {
           d.conn.kill.notify_one();
         }
-        return AbortSlot::fire(&abort);
+        AbortSlot::fire(&abort);
+        (done, queued) = (true, 0);
+        queue.clear();
+        queue.push_back(Err("request timeout".to_owned()));
+        pull.add_permits(usize::from(sink.is_some()));
       }
       s = &mut sink_rx, if sink.is_none() => match s {
         Ok(s) => sink = Some(s),

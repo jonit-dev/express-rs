@@ -1,6 +1,6 @@
 # PRD-RX-09 — Graceful Shutdown and Server Lifecycle
 
-**Status:** DONE (2026-12-09; agy gate pending)
+**Status:** DONE (2026-12-09; agy gate FIX → fixed, re-gate pending)
 **Priority:** P1 — Kubernetes and Docker send `SIGTERM` on every deploy. A server that drops in-flight requests or hangs on exit breaks zero-downtime deploys.
 **Complexity:** 3 (LOW) — 1–5 files (+1), connection tracking across Tokio and JS (+2); risk override: none.
 **Owner:** Agent
@@ -70,4 +70,8 @@ Node does not install `SIGTERM` handlers for users, so this package does not eit
   3. `server.setTimeout()` stays a no-op: Node's default socket timeout is 0 (off).
   4. The default 300 s handler timeout is gone (Node has none). `new RustServer(ms)` keeps it for the bridge benchmarks.
   5. On h2c, PING frames on an idle connection start the head timer, so `headersTimeout` may close an idle h2c client. Node's `http.Server` has no h2c.
+- 2026-12-09 (agent): agy gate verdict FIX, 3 findings, each red on express-rs and green on `TARGET=express` first:
+  1. `close()` cleared the handler table at once, so a request still receiving its body got 503. The handlers are now released only when the last connection ends (`live == 0`). Test: `close() while a JSON body is still arriving`.
+  2. Graceful shutdown switched every timer off, so after `closeIdleConnections()` a partial head never timed out (slowloris). The head timer now stays on while closing; only keep-alive stops. Test: `after closeIdleConnections(), a client with a partial head...`. agy also claimed Node times out a partial head after `close()`: measured false, because Node stops its timeout checks on `close()` and that test hung on express too. express-rs keeps the head timer after `close()` as well (accepted difference: `close` then fires instead of waiting forever).
+  3. `requestTimeout` returned from the body task without telling the reader, so a stream with only `data`/`error`/`end` listeners hung. The reader now gets the error (now, or at its first read), and `req` emits `error` with `ECONNRESET` as on Node. Test: `requestTimeout errors a body reader...`.
 

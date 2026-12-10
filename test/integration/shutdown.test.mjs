@@ -116,3 +116,34 @@ test('AC-5: SIGTERM → server.close(): the in-flight request succeeds and the p
   assert.equal(exit.code, 0)
   assert.ok(exit.at - r.at < 1000, `exited ${(exit.at - r.at).toFixed(0)} ms after the last response`)
 })
+
+// agy RX-09 gate #1: close() must not cut a request that is still receiving its body.
+test('close() while a JSON body is still arriving: the request completes with 200', async () => {
+  const app = express()
+  app.use(express.json())
+  app.post('/order', (req, res) => res.json({ got: req.body.n }))
+  const server = await listen(app)
+  const { port } = server.address()
+  const body = JSON.stringify({ n: 42, pad: 'x'.repeat(40) })
+  const reply = await new Promise((resolve) => {
+    const s = net.connect(port, '127.0.0.1', async () => {
+      s.write(
+        `POST /order HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n`,
+      )
+      s.write(body.slice(0, 10))
+      await sleep(50)
+      server.close()
+      await sleep(50)
+      s.write(body.slice(10))
+    })
+    let got = ''
+    s.on('data', (c) => {
+      got += c
+    })
+    s.on('close', () => resolve(got))
+    s.on('error', () => {})
+    setTimeout(() => s.destroy(), 2000)
+  })
+  assert.match(reply, /^HTTP\/1\.1 200/)
+  assert.match(reply, /"got":42/)
+})

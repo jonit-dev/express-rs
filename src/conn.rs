@@ -178,7 +178,8 @@ enum Expired {
 
 impl ConnState {
   /// The next moment a timer could expire, or None while a request is in flight.
-  fn deadline(&self, t: &Timeouts) -> Option<Instant> {
+  /// `closing`: graceful shutdown already asked; only a stalled head can still expire.
+  fn deadline(&self, t: &Timeouts, closing: bool) -> Option<Instant> {
     if self.active.load(Ordering::Acquire) > 0 {
       return None;
     }
@@ -189,7 +190,7 @@ impl ConnState {
     let due = if head > 0 {
       headers.map(|d| at(head, d))
     } else {
-      let ka = Timeouts::ms(&t.keep_alive).map(|d| {
+      let ka = Timeouts::ms(&t.keep_alive).filter(|_| !closing).map(|d| {
         at(
           self.last.load(Ordering::Acquire),
           d + Duration::from_millis(t.keep_alive_buffer.load(Ordering::Relaxed) as u64),
@@ -201,7 +202,7 @@ impl ConnState {
     Some(Instant::now() + Duration::from_millis(due.saturating_sub(now)))
   }
 
-  fn expired(&self, t: &Timeouts) -> Option<Expired> {
+  fn expired(&self, t: &Timeouts, closing: bool) -> Option<Expired> {
     if self.active.load(Ordering::Acquire) > 0 {
       return None;
     }
@@ -211,6 +212,9 @@ impl ConnState {
       return Timeouts::ms(&t.headers)
         .filter(|d| now >= head + d.as_millis() as u64)
         .map(|_| Expired::Headers);
+    }
+    if closing {
+      return None;
     }
     let ka = Timeouts::ms(&t.keep_alive)?.as_millis() as u64 + t.keep_alive_buffer.load(Ordering::Relaxed) as u64;
     (now >= self.last.load(Ordering::Acquire) + ka).then_some(Expired::KeepAlive)
@@ -237,7 +241,7 @@ where
     graceful(conn.as_mut());
   }
   loop {
-    let deadline = st.deadline(&t).filter(|_| !closing);
+    let deadline = st.deadline(&t, closing);
     tokio::select! {
       _ = conn.as_mut() => break,
       _ = close_all.changed() => break,
@@ -254,7 +258,7 @@ where
       }
       _ = st.idle.notified() => {}
       _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-        match st.expired(&t) {
+        match st.expired(&t, closing) {
           Some(Expired::Headers) => break,
           Some(Expired::KeepAlive) => {
             closing = true;

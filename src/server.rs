@@ -330,8 +330,14 @@ impl RustServer {
     if let Some(life) = &self.life {
       life.stop.send_replace(true);
     }
-    if let Some(shared) = self.shared.take() {
-      panic::write(&shared.handlers).clear();
+    // Requests already accepted still reach their handlers; the TSFNs (which hold the Node
+    // event loop open) are released once the last connection has ended.
+    if let (Some(shared), Some(life)) = (self.shared.take(), &self.life) {
+      let mut live = life.live.subscribe();
+      runtime().spawn(async move {
+        let _ = live.wait_for(|n| *n == 0).await;
+        panic::write(&shared.handlers).clear();
+      });
     }
     // Wait until the listener is dropped so the port can be reused at once.
     if let Some(closed) = self.closed.take() {
