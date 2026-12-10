@@ -6,6 +6,7 @@ mod raw_stream;
 mod request;
 mod server;
 mod stream;
+mod tls;
 mod upload;
 #[cfg(unix)]
 mod uv;

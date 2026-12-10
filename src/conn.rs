@@ -6,7 +6,7 @@ use std::{
   io,
   pin::Pin,
   sync::{
-    atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     Arc, OnceLock,
   },
   task::{Context, Poll},
@@ -97,6 +97,9 @@ pub struct ConnState {
   /// A task waits on `idle` (the Tokio lane). The libuv lane reads this state from its timer instead, so a request
   /// that ends costs it no wake and no clock read.
   watched: bool,
+  /// HTTP/2 connections multiplex control frames (WINDOW_UPDATE, PING, SETTINGS) when idle;
+  /// those must not arm `headersTimeout`.
+  h2: AtomicBool,
 }
 
 impl ConnState {
@@ -121,14 +124,21 @@ impl ConnState {
       kill: Notify::new(),
       on_kill: OnceLock::new(),
       watched,
+      h2: AtomicBool::new(false),
     })
+  }
+
+  /// Marks this connection as HTTP/2 so idle control frames do not re-arm `headersTimeout`.
+  pub(crate) fn set_h2(&self) {
+    self.h2.store(true, Ordering::Release);
+    self.head_start.store(0, Ordering::Release);
   }
 
   /// Bytes arrived: the connection is live, and the first ones of a request begin its head.
   pub(crate) fn note_read(&self) {
     let now = now_ms();
     self.last.store(now, Ordering::Release);
-    if self.active.load(Ordering::Acquire) != 0 {
+    if self.active.load(Ordering::Acquire) != 0 || self.h2.load(Ordering::Acquire) {
       return;
     }
     if self.watched {

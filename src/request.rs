@@ -185,8 +185,16 @@ fn join_header_values<'a>(name: &str, mut values: impl Iterator<Item = &'a Heade
   }))
 }
 
-fn collect_headers<'a>(len: usize, iter: impl Iterator<Item = (&'a HeaderName, &'a HeaderValue)>) -> Vec<String> {
-  let mut out = Vec::with_capacity(len * 2);
+fn collect_headers<'a>(
+  len: usize,
+  extra_host: Option<&hyper::http::uri::Authority>,
+  iter: impl Iterator<Item = (&'a HeaderName, &'a HeaderValue)>,
+) -> Vec<String> {
+  let mut out = Vec::with_capacity((len + usize::from(extra_host.is_some())) * 2);
+  if let Some(auth) = extra_host {
+    out.push("host".to_owned());
+    out.push(auth.as_str().to_owned());
+  }
   for (k, v) in iter {
     out.push(k.as_str().to_owned());
     out.push(String::from_utf8_lossy(v.as_bytes()).into_owned());
@@ -216,8 +224,15 @@ impl RequestParts {
     }
   }
 
-  fn header(&self, name: &str) -> Option<String> {
+  fn has_host(&self) -> bool {
     match self {
+      Self::Live(p) => p.headers.contains_key(hyper::header::HOST),
+      Self::Compact(c) => c.headers.iter().any(|(k, _)| k == hyper::header::HOST),
+    }
+  }
+
+  fn header(&self, name: &str) -> Option<String> {
+    let found = match self {
       Self::Live(p) => join_header_values(name, p.headers.get_all(name).iter()),
       Self::Compact(c) => {
         let iter = c
@@ -227,13 +242,21 @@ impl RequestParts {
           .map(|(_, v)| v);
         join_header_values(name, iter)
       }
-    }
+    };
+    found.or_else(|| {
+      (self.version() == hyper::Version::HTTP_2 && name.eq_ignore_ascii_case("host"))
+        .then(|| self.uri().authority().map(|a| a.as_str().to_owned()))
+        .flatten()
+    })
   }
 
   fn headers(&self) -> Vec<String> {
+    let extra_host = (self.version() == hyper::Version::HTTP_2 && !self.has_host())
+      .then(|| self.uri().authority())
+      .flatten();
     match self {
-      Self::Live(p) => collect_headers(p.headers.len(), p.headers.iter()),
-      Self::Compact(c) => collect_headers(c.headers.len(), c.headers.iter().map(|(k, v)| (k, v))),
+      Self::Live(p) => collect_headers(p.headers.len(), extra_host, p.headers.iter()),
+      Self::Compact(c) => collect_headers(c.headers.len(), extra_host, c.headers.iter().map(|(k, v)| (k, v))),
     }
   }
 
@@ -287,6 +310,7 @@ pub struct Request {
   peer: SocketAddr,
   abort: Arc<Mutex<AbortSlot>>,
   native_miss: u32,
+  encrypted: bool,
   stream: Option<stream::Sender>,
 }
 
@@ -334,8 +358,14 @@ impl Request {
       peer,
       abort,
       native_miss,
+      encrypted: false,
       stream: None,
     }
+  }
+
+  pub(crate) fn with_encrypted(mut self, encrypted: bool) -> Self {
+    self.encrypted = encrypted;
+    self
   }
 }
 
@@ -379,6 +409,12 @@ impl Request {
   #[napi(getter, catch_unwind)]
   pub fn remote_port(&self) -> u32 {
     self.peer.port() as u32
+  }
+
+  /// True when the request arrived over a TLS listener.
+  #[napi(getter, catch_unwind)]
+  pub fn encrypted(&self) -> bool {
+    self.encrypted
   }
 
   /// The body Rust buffered before dispatch, once; None when it must be streamed.
@@ -653,5 +689,19 @@ mod tests {
       .map(|(_, v)| v)
       .unwrap();
     assert!(auth.is_sensitive());
+  }
+
+  #[test]
+  fn compact_preserves_h2_authority_host() {
+    let mut parts = hyper::Request::new(()).into_parts().0;
+    parts.version = hyper::Version::HTTP_2;
+    parts.uri = "https://example.test:8443/stream".parse().unwrap();
+    let mut req_parts = RequestParts::Live(parts);
+    assert_eq!(req_parts.header("host").as_deref(), Some("example.test:8443"));
+    assert_eq!(req_parts.headers(), vec!["host", "example.test:8443"]);
+
+    req_parts.compact();
+    assert_eq!(req_parts.header("host").as_deref(), Some("example.test:8443"));
+    assert_eq!(req_parts.headers(), vec!["host", "example.test:8443"]);
   }
 }

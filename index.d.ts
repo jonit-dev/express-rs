@@ -19,6 +19,8 @@ export declare class Request {
   get httpVersion(): string
   get remoteAddress(): string
   get remotePort(): number
+  /** True when the request arrived over a TLS listener. */
+  get encrypted(): boolean
   /**
    * The body Rust buffered before dispatch, once; None when it must be streamed.
    * A plain copy (napi_create_buffer_copy): no finalizer for V8 to track (RX-06).
@@ -92,6 +94,8 @@ export declare class RustServer {
   setPoweredBy(on: boolean): void
   /** Binds synchronously and returns the bound address. */
   listen(port: number, host?: string | undefined | null): ListenInfo
+  /** Validates TLS credentials, binds synchronously, and serves HTTPS / HTTP/2 via ALPN. */
+  listenTls(port: number, host: string | undefined | null, tls: TlsSpec): ListenInfo
   /** `server.ref()` / `server.unref()`: whether the handlers keep the Node event loop alive. */
   setRef(on: boolean): void
   /** Calls `cb` once every connection has finished after `close()` (at once if never listening). */
@@ -200,3 +204,10 @@ export interface StaticSpec {
 
 /** True once if this thread panicked since the last call. Tells a panic `Error` from any other. */
 export declare function takePanic(): boolean
+
+export interface TlsSpec {
+  cert: string | Buffer
+  key: string | Buffer
+  ca?: string | Buffer
+  requestCert?: boolean
+}
