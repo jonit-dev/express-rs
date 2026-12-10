@@ -204,3 +204,52 @@ test('an app whose listen() fails (EADDRINUSE) can be garbage collected', opts, 
     holder.close()
   }
 })
+
+test('agy RX-22 gate: a 64 KiB pipelined POST delivers all 65,536 bytes', opts, async () => {
+  const app = uvApp()
+  app.get('/slow', (req, res) => setTimeout(() => res.send('slow'), 40))
+  app.post('/echo', async (req, res) => {
+    let n = 0
+    for await (const c of req) n += c.length
+    res.send(String(n))
+  })
+  const s = await start(app)
+  const sock = net.connect(new URL(s.base).port, '127.0.0.1')
+  try {
+    const body = Buffer.alloc(65536, 97)
+    sock.write('GET /slow HTTP/1.1\r\nHost: x\r\n\r\n')
+    await new Promise((r) => setTimeout(r, 5))
+    sock.write(`POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n`)
+    sock.write(body.subarray(0, 32768))
+    await new Promise((r) => setTimeout(r, 5))
+    sock.write(body.subarray(32768))
+    let text = ''
+    for await (const chunk of sock) text += chunk
+    assert.match(text, /\r\n\r\n65536$/)
+  } finally {
+    sock.destroy()
+    await s.close()
+  }
+})
+
+test(
+  'agy RX-22 gate: closeAllConnections() inside a handler that also replies does not crash or hang',
+  opts,
+  async () => {
+    const app = uvApp()
+    let srv
+    app.get('/drop', (req, res) => {
+      srv.closeAllConnections()
+      res.send('bye')
+    })
+    const server = await new Promise((resolve, reject) => {
+      const l = app.listen(0, '127.0.0.1', (err) => (err ? reject(err) : resolve(l)))
+    })
+    srv = server
+    try {
+      await assert.rejects(fetch(`http://127.0.0.1:${server.address().port}/drop`))
+    } finally {
+      await new Promise((r) => server.close(r))
+    }
+  },
+)

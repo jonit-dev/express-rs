@@ -470,7 +470,7 @@ async fn take_body(
   idle.done();
   // The client left before the handler could run: nobody to tell. An Err ends the connection.
   read.map_err(|e| io::Error::new(io::ErrorKind::ConnectionAborted, e))?;
-  if end {
+  if end || body.is_end_stream() {
     out.buffered = match frames.len() {
       0 => None,
       1 => frames.pop(),

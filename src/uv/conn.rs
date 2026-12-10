@@ -114,7 +114,10 @@ pub struct Conn {
   st: Arc<ConnState>,
   idle: Rc<Idle>,
   done: Cell<bool>,
-  closed: Cell<bool>,
+  /// `uv_close` has started: shared with `Io` so re-entrant `closeAllConnections()` stops all `uv_*` calls.
+  closed: Rc<Cell<bool>>,
+  /// Hyper ended with an error (`socket.destroy()` or socket error): close immediately, do not linger.
+  aborted: Cell<bool>,
   /// `shutdown` came while the future was being polled (from JS): apply it when the poll ends.
   shutdown: Cell<bool>,
   /// Graceful close asked: only a stalled request head can still expire.
@@ -128,7 +131,8 @@ impl Conn {
   pub fn start(server: &Rc<Server>, tcp: *mut Handle, peer: SocketAddr) {
     let st = ConnState::polled();
     let idle = Rc::new(Idle::default());
-    let io: SharedIo = Rc::new(RefCell::new(Io::new(tcp, st.clone())));
+    let closed = Rc::new(Cell::new(false));
+    let io: SharedIo = Rc::new(RefCell::new(Io::new(tcp, st.clone(), closed.clone())));
     let fut = http1::Builder::new().max_buf_size(MAX_HEAD).serve_connection(
       UvStream(io.clone()),
       Svc::new(server.clone(), peer, st.clone(), idle.clone()),
@@ -150,7 +154,8 @@ impl Conn {
       st: st.clone(),
       idle,
       done: Cell::new(false),
-      closed: Cell::new(false),
+      closed,
+      aborted: Cell::new(false),
       shutdown: Cell::new(false),
       closing: Cell::new(false),
       linger_until: Cell::new(None),
@@ -195,9 +200,17 @@ impl Conn {
         let _polling = InPoll::enter(&self.wake.in_poll);
         fut.as_mut().poll(&mut cx)
       };
-      if r.is_ready() {
-        // A failed connection (client reset, destroy()) closes silently. Dropping the future now makes a request
-        // still in flight report its abort (`AbortGuard`) at the moment the client left.
+      if self.closed.get() {
+        self.done.set(true);
+        *slot = None;
+        break;
+      }
+      if let std::task::Poll::Ready(res) = r {
+        // A failed connection (client reset, destroy()) closes at once without lingering. Dropping the future
+        // now makes a request still in flight report its abort (`AbortGuard`) at the moment the client left.
+        if res.is_err() {
+          self.aborted.set(true);
+        }
         self.done.set(true);
         *slot = None;
         break;
@@ -263,20 +276,24 @@ impl Conn {
   }
 
   /// Hyper is done and every write is out: half-close and linger (a close with unread input sends RST, which can
-  /// destroy a reply the client has not read yet), then close. A graceful server close does not wait.
+  /// destroy a reply the client has not read yet), then close. A graceful server close or abort does not wait.
   fn maybe_close(&self) {
-    if !self.done.get() || self.io.borrow().inflight() != 0 {
+    if self.closed.get() || !self.done.get() || self.io.borrow().inflight() != 0 {
       return;
     }
     let lingering = self.linger_until.get().is_some();
-    if self.closing.get() || (lingering && self.io.borrow().linger_over()) || (!lingering && !self.begin_linger()) {
+    if self.closing.get()
+      || self.aborted.get()
+      || (lingering && self.io.borrow().linger_over())
+      || (!lingering && !self.begin_linger())
+    {
       self.close();
     }
   }
 
-  /// Sends FIN and keeps reading to discard. False: the peer is gone already or the half-close failed.
+  /// Sends FIN and keeps reading to discard. False: the peer or handle is gone already or the half-close failed.
   fn begin_linger(&self) -> bool {
-    if !self.io.borrow_mut().discard_input() {
+    if self.closed.get() || !self.io.borrow_mut().discard_input() {
       return false;
     }
     // SAFETY: the request is zeroed memory of libuv's own size, freed only in `on_shutdown`, which runs once, before

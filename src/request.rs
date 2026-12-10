@@ -190,15 +190,24 @@ impl Request {
     native_miss: u32,
   ) -> Self {
     LIVE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    let (body, prebuffered) = match body.stream {
+      Some(b) if !b.is_end_stream() => (
+        Some(Upload::spawn(b, body.prefix, abort.clone(), body.deadline)),
+        body.buffered,
+      ),
+      _ if body.buffered.is_none() && !body.prefix.is_empty() => {
+        let mut p = body.prefix;
+        let bytes = if p.len() == 1 { p.pop() } else { Some(p.concat().into()) };
+        (None, bytes.filter(|b| !b.is_empty()))
+      }
+      _ => (None, body.buffered),
+    };
     Self {
       parts,
       params,
       reply: Some(reply),
-      body: body
-        .stream
-        .filter(|b| !b.is_end_stream())
-        .map(|b| Upload::spawn(b, body.prefix, abort.clone(), body.deadline)),
-      prebuffered: body.buffered,
+      body,
+      prebuffered,
       peer,
       abort,
       native_miss,

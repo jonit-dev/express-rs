@@ -95,10 +95,10 @@ test('the reply to an unread upload carries Connection: close, as Node does', { 
 })
 
 // A client that sends the upload, reads the reply and then neither ends nor reads on: it must not stall the server.
-function silentClient(base, extra = 0) {
+function silentClient(base, extra = 0, path = '/ignore') {
   const { hostname, port } = new URL(base)
   const sock = net.connect({ host: hostname, port: Number(port), allowHalfOpen: true }, () => {
-    sock.write(`POST /ignore HTTP/1.1\r\nHost: x\r\nContent-Length: ${UPLOAD.length + extra}\r\n\r\n`)
+    sock.write(`POST ${path} HTTP/1.1\r\nHost: x\r\nContent-Length: ${UPLOAD.length + extra}\r\n\r\n`)
     sock.write(UPLOAD)
   })
   sock.on('error', () => {})
@@ -107,7 +107,7 @@ function silentClient(base, extra = 0) {
 
 test('a client that never ends its side does not keep server.close() waiting', { skip: isExpress }, async () => {
   const s = await server()
-  const sock = silentClient(s.base)
+  const sock = silentClient(s.base, 0, '/kill')
   await new Promise((r) => sock.once('data', r))
   const t0 = Date.now()
   await s.close()
@@ -127,6 +127,30 @@ test('a client that keeps uploading after the reply is cut off at the byte bound
     await ended
     clearInterval(pump)
     assert.ok(Date.now() - t0 < 3500, `cut off after ${Date.now() - t0} ms`)
+  } finally {
+    sock.destroy()
+    await s.close()
+  }
+})
+
+// agy RX-22 gate: socket.destroy() aborts immediately instead of half-closing and lingering for 2 s.
+test('req.socket.destroy() on an unread upload closes at once without lingering', { skip: isExpress }, async () => {
+  const app = express()
+  app.post('/kill', (req) => req.socket.destroy())
+  const s = await start(app)
+  const sock = silentClient(s.base, 0, '/kill')
+  sock.resume()
+  try {
+    const t0 = Date.now()
+    let timer
+    await Promise.race([
+      new Promise((r) => sock.once('close', r)),
+      new Promise((_, rej) => {
+        timer = setTimeout(() => rej(new Error('socket lingered past 1000 ms')), 1000)
+      }),
+    ])
+    clearTimeout(timer)
+    assert.ok(Date.now() - t0 < 1000)
   } finally {
     sock.destroy()
     await s.close()
