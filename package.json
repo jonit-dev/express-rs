@@ -33,6 +33,7 @@
     "test:uv": "LANE=uv node --test test/integration/routing.test.mjs test/integration/middleware.test.mjs test/integration/errors.test.mjs test/integration/async-context.test.mjs",
     "test": "node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs' && npm run test:uv && TARGET=express node --test 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'",
     "bench": "bash bench/workloads.sh",
+    "check:readme": "node scripts/check-readme.mjs",
     "lint": "biome check . && cargo fmt --check && cargo clippy -- -D warnings",
     "format": "biome check --write . && cargo fmt",
     "dashboard": "npm --prefix dashboard install --no-audit --no-fund --silent && npm --prefix dashboard run dev",
