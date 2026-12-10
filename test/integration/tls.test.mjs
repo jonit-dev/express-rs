@@ -279,3 +279,28 @@ test('headersTimeout closes a stalled TLS handshake on time', { skip: isExpress 
     await closeServer(server)
   }
 })
+
+test('EADDRINUSE sets err.code on both plain and TLS listen', async () => {
+  const blocker = await new Promise((resolve) => {
+    const app = express()
+    const srv = app.listen(0, '127.0.0.1', () => resolve(srv))
+  })
+  const busyPort = blocker.address().port
+  try {
+    const plainErr = await new Promise((resolve) => {
+      const s = express().listen(busyPort, '127.0.0.1')
+      s.once('error', resolve)
+    })
+    assert.equal(plainErr.code, 'EADDRINUSE')
+
+    if (!isExpress) {
+      const tlsErr = await new Promise((resolve) => {
+        const s = express().listen({ port: busyPort, host: '127.0.0.1', tls: { cert: c.cert, key: c.ecPkcs8Key } })
+        s.once('error', resolve)
+      })
+      assert.equal(tlsErr.code, 'EADDRINUSE')
+    }
+  } finally {
+    await closeServer(blocker)
+  }
+})

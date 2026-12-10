@@ -546,6 +546,7 @@ async fn serve_h2_io<I>(io: I, peer: SocketAddr, shared: Arc<Shared>, st: Arc<Co
 where
   I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+  st.set_h2();
   let (sh, st2) = (shared.clone(), st.clone());
   let svc = service_fn(move |req| guarded(handle(sh.clone(), st2.clone(), peer, None, req)));
   let conn = hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(io), svc);
@@ -568,7 +569,6 @@ async fn serve_tls(
   };
   let alpn = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
   if alpn.as_deref() == Some(b"h2") {
-    st.set_h2();
     Box::pin(serve_h2_io(tls, peer, shared, st, life)).await;
     return;
   }

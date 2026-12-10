@@ -57,13 +57,21 @@ test('HTTP/2 strips HTTP/1.1 connection-specific headers on buffered and streame
     next()
   })
   app.get('/buf', (req, res) =>
-    res.json({ ver: req.httpVersion, major: req.httpVersionMajor, minor: req.httpVersionMinor, host: req.hostname }),
+    res.json({
+      ver: req.httpVersion,
+      major: req.httpVersionMajor,
+      minor: req.httpVersionMinor,
+      host: req.hostname,
+      hdr: req.headers.host,
+      raw: req.rawHeaders,
+    }),
   )
   app.get('/stream', async (req, res) => {
     res.setHeader('content-type', 'text/plain')
-    res.write('part1-')
+    res.flushHeaders()
+    res.write(`host=${req.headers.host};keys=${Object.keys(req.headers).includes('host')};`)
     await sleep(10)
-    res.end('part2')
+    res.end(`raw=${req.rawHeaders.includes('host')}`)
   })
   const server = await startH2(app)
   const client = await connectH2(server.address().port)
@@ -73,12 +81,18 @@ test('HTTP/2 strips HTTP/1.1 connection-specific headers on buffered and streame
     for (const h of ['connection', 'keep-alive', 'proxy-connection', 'upgrade', 'transfer-encoding', 'x-custom-hop']) {
       assert.equal(buf.headers[h], undefined, `${h} stripped on buffered reply`)
     }
-    assert.deepEqual(JSON.parse(buf.body.toString()), { ver: '2.0', major: 2, minor: 0, host: 'localhost' })
+    const body = JSON.parse(buf.body.toString())
+    assert.equal(body.ver, '2.0')
+    assert.equal(body.major, 2)
+    assert.equal(body.minor, 0)
+    assert.equal(body.host, 'localhost')
+    assert.ok(body.hdr?.startsWith('localhost:'))
+    assert.ok(body.raw?.includes('host'))
 
     const stream = await h2Request(client, { ':path': '/stream' })
     assert.equal(stream.headers[':status'], 200)
     assert.equal(stream.headers.connection, undefined)
-    assert.equal(stream.body.toString(), 'part1-part2')
+    assert.match(stream.body.toString(), /^host=localhost:\d+;keys=true;raw=true$/)
   } finally {
     client.close()
     await new Promise((r) => server.close(r))

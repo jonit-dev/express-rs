@@ -690,4 +690,18 @@ mod tests {
       .unwrap();
     assert!(auth.is_sensitive());
   }
+
+  #[test]
+  fn compact_preserves_h2_authority_host() {
+    let mut parts = hyper::Request::new(()).into_parts().0;
+    parts.version = hyper::Version::HTTP_2;
+    parts.uri = "https://example.test:8443/stream".parse().unwrap();
+    let mut req_parts = RequestParts::Live(parts);
+    assert_eq!(req_parts.header("host").as_deref(), Some("example.test:8443"));
+    assert_eq!(req_parts.headers(), vec!["host", "example.test:8443"]);
+
+    req_parts.compact();
+    assert_eq!(req_parts.header("host").as_deref(), Some("example.test:8443"));
+    assert_eq!(req_parts.headers(), vec!["host", "example.test:8443"]);
+  }
 }
