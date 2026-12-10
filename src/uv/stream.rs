@@ -62,7 +62,7 @@ impl Io {
   }
 
   pub fn start_reading(&mut self) {
-    if !self.reading && !self.eof {
+    if !self.reading && !self.eof && self.rerr.is_none() {
       // SAFETY: tcp is a live, initialised uv_tcp_t owned by this connection.
       let rc = unsafe { ffi::uv_read_start(self.tcp, on_alloc, on_read) };
       if rc < 0 {
@@ -84,6 +84,12 @@ impl Io {
     if nread > 0 {
       // SAFETY: libuv filled `nread` bytes at buf.base, our scratch buffer.
       let data = unsafe { std::slice::from_raw_parts((*buf).base.cast::<u8>(), nread as usize) };
+      // Drop what hyper already took, so the buffer holds unread bytes only (< HIGH_WATER + SCRATCH)
+      // even when a pipelining client keeps it from ever draining to empty (agy RX-21 gate).
+      if self.roff > 0 {
+        self.rbuf.drain(..self.roff);
+        self.roff = 0;
+      }
       self.rbuf.extend_from_slice(data);
       if self.rbuf.len() - self.roff >= HIGH_WATER {
         self.stop_reading();
@@ -151,11 +157,16 @@ struct WriteReq {
 extern "C" fn on_write(req: *mut Req, status: i32) {
   // SAFETY: the data pointer is the Box leaked by queue_write; libuv calls this once per request.
   let w = unsafe { Box::from_raw(ffi::uv_req_get_data(req).cast::<WriteReq>()) };
-  // SAFETY: allocated by queue_write with the same size.
-  unsafe { ffi::free(w.req, w.size) };
   // The owner outlives its writes: uv_close cancels them (through this callback) before close_cb frees it.
   let owner = unsafe { &*w.owner };
-  let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.write_done(w.data.len(), status)));
+  let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    // SAFETY: allocated by queue_write with the same size.
+    unsafe { ffi::free(w.req, w.size) };
+    owner.write_done(w.data.len(), status);
+  }));
+  if r.is_err() {
+    owner.close(); // a panic must never unwind into libuv; it ends only this connection
+  }
 }
 
 thread_local! {
@@ -211,7 +222,8 @@ impl Read for UvStream {
       None if io.eof => Poll::Ready(Ok(())),
       None => {
         io.start_reading();
-        Poll::Pending
+        // uv_read_start failed: no read callback will come, so report it now instead of parking.
+        io.rerr.take().map_or(Poll::Pending, |e| Poll::Ready(Err(e)))
       }
     }
   }

@@ -121,10 +121,12 @@ impl Conn {
       if self.shutdown.take() {
         fut.as_mut().graceful_shutdown();
       }
-      self.wake.in_poll.store(true, Ordering::SeqCst);
       self.wake.dirty.store(false, Ordering::SeqCst);
-      let r = fut.as_mut().poll(&mut cx);
-      self.wake.in_poll.store(false, Ordering::SeqCst);
+      let r = {
+        // Cleared on unwind too: a panicking poll must not leave later wakes suppressed.
+        let _polling = InPoll::enter(&self.wake.in_poll);
+        fut.as_mut().poll(&mut cx)
+      };
       if r.is_ready() {
         // ponytail: a failed connection (client reset, destroy()) closes silently; RX-22 decides what to log.
         self.done.set(true);
@@ -156,6 +158,22 @@ impl Conn {
       // SAFETY: tcp is live until on_close.
       unsafe { ffi::uv_close(self.tcp, on_close) };
     }
+  }
+}
+
+/// Sets `in_poll` for the scope of one poll, and clears it on drop (unwind included).
+struct InPoll<'a>(&'a AtomicBool);
+
+impl<'a> InPoll<'a> {
+  fn enter(flag: &'a AtomicBool) -> Self {
+    flag.store(true, Ordering::SeqCst);
+    Self(flag)
+  }
+}
+
+impl Drop for InPoll<'_> {
+  fn drop(&mut self) {
+    self.0.store(false, Ordering::SeqCst);
   }
 }
 

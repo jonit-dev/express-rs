@@ -47,6 +47,13 @@ hyper is runtime-agnostic. It needs a `hyper::rt::Read`/`Write` adapter over lib
 
 ## Decisions
 
+- 2026-12-10 (agent, agy Neon High gate on `31a5660`: FIX, 5 findings; all addressed):
+  1. Read buffer: `Io::on_read` now drops consumed bytes before it appends, so the buffer holds unread bytes only (bounded by `HIGH_WATER + SCRATCH`). agy reported growth with a pipelining client; two local probes (24- and 40-request windows, 40k requests) did not reproduce it on the old build (same RSS as the fixed build), so there is no red test. The compaction stays: it is cheap and makes the bound hold by construction.
+  2. `napi_ref` ownership: `UvServer` owns its reference and releases it in `close()`, `set_fallback()` and a custom finalizer; each started `Server` takes its own reference, so neither deletes the other's; early `start()` errors delete the server's reference and the async context. Test: "an app whose listen() fails (EADDRINUSE) can be garbage collected" (red before: 10 of 10 apps stayed alive; green: at most 1, the same as the Tokio lane).
+  3. Panics: `in_poll` is cleared by an RAII guard (unwind included); a panic in `on_async` or `on_write` closes that connection; `on_write` is guarded end to end. Not testable without a panic hook in the release build: AC-6 (Phase 2) injects one.
+  4. A failed `uv_read_start` now reaches hyper as an error instead of parking the connection; `start_reading` no longer restarts an errored socket.
+  5. `uv-lane.test.mjs` skips where `UvServer` does not exist (Windows builds) and counts fds through `/dev/fd` on macOS.
+
 - 2026-12-09 (João, architecture adopted): dual-lane hybrid. 2026-12-09 (agent): hyper on libuv, not a custom parser; one binary per platform, not per Node ABI.
 - 2026-12-09 (agent): if AC-1 fails because the libuv ABI differs between supported Node versions, stop the lane and record it. A per-ABI binary matrix like µWS is the cost we are trying to beat.
 

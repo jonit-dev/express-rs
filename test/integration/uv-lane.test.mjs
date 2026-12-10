@@ -1,14 +1,19 @@
 // RX-21 Phase 1: the libuv lane serves hello and the basic Express cases end to end. Always runs on the
 // uv lane (the switch is per app), so it does not depend on LANE=uv. Skipped on real Express.
 import assert from 'node:assert/strict'
-import { readdirSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import net from 'node:net'
 import { test } from 'node:test'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { isExpress, start } from './_target.mjs'
 
 const require = createRequire(import.meta.url)
-const opts = { skip: isExpress }
+// The lane is unix-only for now (src/lib.rs): Windows builds have no UvServer (agy RX-21 gate).
+const opts = { skip: isExpress || !require('../../index.js').UvServer }
+// Linux lists open fds in /proc/self/fd, macOS in /dev/fd.
+const FD_DIR = ['/proc/self/fd', '/dev/fd'].find((d) => existsSync(d))
 function uvApp() {
   const express = require('../../lib/express.js')
   return Object.assign(express(), { [Symbol.for('express-rs.uvLane')]: true })
@@ -139,7 +144,7 @@ test('a big reply that ends the connection closes it, and an aborted big downloa
   app.get('/big', (req, res) => res.send(big))
   const s = await start(app)
   const port = new URL(s.base).port
-  const fds = () => readdirSync('/proc/self/fd').length
+  const fds = () => readdirSync(FD_DIR).length
   try {
     // Connection: close after more bytes than one try_write takes: hyper is done while writes are queued.
     const sock = net.connect(port, '127.0.0.1')
@@ -164,5 +169,33 @@ test('a big reply that ends the connection closes it, and an aborted big downloa
     assert.ok(fds() <= base + 1, `fd leak: ${base} -> ${fds()}`)
   } finally {
     await s.close()
+  }
+})
+
+// agy RX-21 gate: a uv server whose listen() failed kept a strong reference to the app forever.
+test('an app whose listen() fails (EADDRINUSE) can be garbage collected', opts, async () => {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc')
+  const holder = net.createServer().listen(0, '127.0.0.1')
+  await new Promise((r) => holder.once('listening', r))
+  const port = holder.address().port
+  const refs = []
+  try {
+    for (let i = 0; i < 10; i++) {
+      const app = uvApp()
+      app.get('/', (req, res) => res.send('x'))
+      const server = app.listen(port, '127.0.0.1')
+      await new Promise((r) => server.once('error', r))
+      refs.push(new WeakRef(app))
+    }
+    for (let i = 0; i < 6 && refs.some((r) => r.deref()); i++) {
+      await new Promise((r) => setImmediate(r))
+      gc()
+    }
+    // The last app can stay reachable from this test's own frame; the Tokio lane shows the same 1.
+    // Before the fix every uv app stayed alive (10 of 10).
+    assert.ok(refs.filter((r) => r.deref()).length <= 1)
+  } finally {
+    holder.close()
   }
 })

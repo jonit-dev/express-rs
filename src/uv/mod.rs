@@ -81,7 +81,10 @@ extern "C" fn on_async(h: *mut Handle) {
     let conn = w.conn();
     if !conn.is_null() {
       // SAFETY: the pointer is nulled before the connection is freed, on this thread.
-      let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*conn).drive() }));
+      if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*conn).drive() })).is_err() {
+        // SAFETY: as above; a panic ends only this connection.
+        unsafe { (*conn).close() };
+      }
     }
   }
 }
@@ -301,7 +304,8 @@ async fn handle(
 }
 
 /// Test-only lane (chosen by `lib/express.js`, not a user option): same JS surface as `RustServer`.
-#[napi]
+/// It owns `handler`; each started `Server` takes its own reference, so neither deletes the other's.
+#[napi(custom_finalize)]
 pub struct UvServer {
   handler: napi_ref,
   server: Option<Rc<Server>>,
@@ -320,10 +324,20 @@ impl UvServer {
   /// The JS dispatch every request goes to (the Express shim's single entry point).
   #[napi(catch_unwind)]
   pub fn set_fallback(&mut self, env: Env, handler: Function<'_>) -> Result<()> {
+    self.release(env.raw());
     // SAFETY: handler is a live function value of this env.
     unsafe {
       let value = ToNapiValue::to_napi_value(env.raw(), handler)?;
       check(sys::napi_create_reference(env.raw(), value, 1, &mut self.handler))
+    }
+  }
+
+  /// Drops this object's reference to the JS dispatch (a strong root to the whole app).
+  fn release(&mut self, env: napi_env) {
+    if !self.handler.is_null() {
+      // SAFETY: a reference this object created in `env`; nulled so it is deleted once.
+      unsafe { sys::napi_delete_reference(env, self.handler) };
+      self.handler = ptr::null_mut();
     }
   }
 
@@ -336,7 +350,15 @@ impl UvServer {
     let port = u16::try_from(port).map_err(|_| Error::from_reason(format!("port out of range: {port}")))?;
     let std_listener = bind(host.as_deref(), port)?;
     let local = std_listener.local_addr()?;
-    let server = start(env.raw(), self.handler, std_listener)?;
+    // The server gets its own reference to the dispatch and deletes it when it finishes.
+    let mut value = ptr::null_mut();
+    let mut own = ptr::null_mut();
+    // SAFETY: self.handler is a live reference of this env.
+    unsafe {
+      check(sys::napi_get_reference_value(env.raw(), self.handler, &mut value))?;
+      check(sys::napi_create_reference(env.raw(), value, 1, &mut own))?;
+    }
+    let server = start(env.raw(), own, std_listener)?;
     self.server = Some(server);
     Ok(ListenInfo {
       address: local.ip().to_string(),
@@ -363,10 +385,12 @@ impl UvServer {
 
   /// Stops accepting; idle connections close now, busy ones after their response.
   #[napi(catch_unwind)]
-  pub fn close(&mut self) {
+  pub fn close(&mut self, env: Env) {
     if let Some(s) = &self.server {
       s.close();
     }
+    // A closed (or never started, e.g. EADDRINUSE) server must not keep the app alive.
+    self.release(env.raw());
   }
 
   /// Calls `cb` once every connection has finished after `close()` (at once if never listening).
@@ -398,6 +422,13 @@ impl UvServer {
   pub fn set_timeout_ms(&self, _name: String, _ms: u32) {}
 }
 
+impl ObjectFinalize for UvServer {
+  fn finalize(mut self, env: Env) -> Result<()> {
+    self.release(env.raw());
+    Ok(())
+  }
+}
+
 fn check(status: sys::napi_status) -> Result<()> {
   if status == sys::Status::napi_ok {
     Ok(())
@@ -410,21 +441,29 @@ fn check(status: sys::napi_status) -> Result<()> {
 fn start(env: napi_env, handler: napi_ref, std_listener: std::net::TcpListener) -> Result<Rc<Server>> {
   // SAFETY: loop-thread FFI; every handle is zeroed memory of libuv's own size, freed in its close callback.
   unsafe {
-    let mut lp = ptr::null_mut();
-    check(sys::napi_get_uv_event_loop(env, &mut lp))?;
-    let (mut name, mut ctx) = (ptr::null_mut(), ptr::null_mut());
-    check(sys::napi_create_string_utf8(
-      env,
-      c"express-rs.uv".as_ptr(),
-      -1,
-      &mut name,
-    ))?;
-    check(sys::napi_async_init(env, ptr::null_mut(), name, &mut ctx))?;
+    let (mut lp, mut name, mut ctx) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    let early = check(sys::napi_get_uv_event_loop(env, &mut lp))
+      .and_then(|()| {
+        check(sys::napi_create_string_utf8(
+          env,
+          c"express-rs.uv".as_ptr(),
+          -1,
+          &mut name,
+        ))
+      })
+      .and_then(|()| check(sys::napi_async_init(env, ptr::null_mut(), name, &mut ctx)));
+    if let Err(e) = early {
+      // No Server owns `handler` yet: delete it here (it is this call's own reference).
+      sys::napi_delete_reference(env, handler);
+      return Err(e);
+    }
 
     let queue = Arc::new(WakeQueue::default());
     let a = ffi::alloc(ffi::uv_handle_size(ffi::UV_ASYNC));
     if ffi::uv_async_init(lp.cast(), a, on_async) < 0 {
       ffi::free(a, ffi::uv_handle_size(ffi::UV_ASYNC));
+      sys::napi_async_destroy(env, ctx);
+      sys::napi_delete_reference(env, handler);
       return Err(Error::from_reason("uv_async_init failed"));
     }
     ffi::uv_handle_set_data(a, Arc::into_raw(queue.clone()).cast_mut().cast());
