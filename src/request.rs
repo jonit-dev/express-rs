@@ -53,6 +53,12 @@ impl Drop for AbortGuard {
 /// Counts header materializations across the FFI (RX-02 AC-5).
 pub static HEADER_FFI_CALLS: AtomicU64 = AtomicU64::new(0);
 
+pub enum Outcome {
+  Reply(Reply),
+  /// `socket.destroy()`: reset the connection, send nothing.
+  Destroy,
+}
+
 pub struct Reply {
   pub status: u16,
   /// `name:value\n` lines. Header names cannot hold `:`, values cannot hold `\n`.
@@ -65,7 +71,7 @@ pub struct Reply {
 pub struct Request {
   parts: Parts,
   params: Vec<(String, String)>,
-  reply: Option<oneshot::Sender<Reply>>,
+  reply: Option<oneshot::Sender<Outcome>>,
   body: Option<Incoming>,
   peer: SocketAddr,
   rt: Handle,
@@ -78,7 +84,7 @@ impl Request {
     body: Incoming,
     peer: SocketAddr,
     params: Vec<(String, String)>,
-    reply: oneshot::Sender<Reply>,
+    reply: oneshot::Sender<Outcome>,
     abort: Arc<Mutex<AbortSlot>>,
   ) -> Self {
     Self { parts, params, reply: Some(reply), body: Some(body), peer, rt: Handle::current(), abort }
@@ -223,8 +229,19 @@ impl Request {
       Either::A(s) => Bytes::from(s),
       Either::B(b) => Bytes::copy_from_slice(&b),
     };
-    let _ = tx.send(Reply { status: status as u16, headers, body });
+    // Drop an unread body first so hyper closes instead of stalling keep-alive (RFC 9112 9.6).
+    self.body = None;
+    let _ = tx.send(Outcome::Reply(Reply { status: status as u16, headers, body }));
     Ok(())
+  }
+
+  /// `socket.destroy()`: abort the connection without a response.
+  #[napi]
+  pub fn destroy(&mut self) {
+    self.body = None;
+    if let Some(tx) = self.reply.take() {
+      let _ = tx.send(Outcome::Destroy);
+    }
   }
 }
 

@@ -1,7 +1,7 @@
 use std::{
   collections::HashMap,
-  convert::Infallible,
-  net::SocketAddr,
+  io,
+  net::{Ipv4Addr, Ipv6Addr, SocketAddr},
   sync::{mpsc, Arc, OnceLock, RwLock},
   time::Duration,
 };
@@ -24,9 +24,44 @@ use napi::{
 use napi_derive::napi;
 use tokio::sync::{oneshot, watch};
 
-use crate::request::{AbortGuard, Reply, Request};
+use crate::request::{AbortGuard, Outcome, Reply, Request};
 
 type Handler = ThreadsafeFunction<Request, (), Request, Status, false>;
+type Notify = ThreadsafeFunction<(), (), (), Status, false>;
+
+#[napi(object)]
+pub struct ListenInfo {
+  pub address: String,
+  pub family: String,
+  pub port: u32,
+}
+
+/// Node's default (no host): dual-stack `::`, or `0.0.0.0` where IPv6 is unavailable.
+/// Windows sockets default to IPv6-only, so the flag is set explicitly.
+fn bind(host: Option<&str>, port: u16) -> io::Result<std::net::TcpListener> {
+  if let Some(host) = host {
+    return std::net::TcpListener::bind((host, port));
+  }
+  let dual = || -> io::Result<std::net::TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let sock = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+    sock.set_only_v6(false)?;
+    #[cfg(unix)]
+    sock.set_reuse_address(true)?;
+    sock.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+    sock.listen(511)?;
+    Ok(sock.into())
+  };
+  dual().or_else(|_| std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)))
+}
+
+/// Requests handed to JS (test probe for "0 JS calls" acceptance criteria).
+static JS_DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[napi]
+pub fn js_dispatch_count() -> i64 {
+  JS_DISPATCHES.load(std::sync::atomic::Ordering::Relaxed) as i64
+}
 
 /// One Tokio runtime per process, shared by every server (test suites open thousands).
 fn runtime() -> &'static tokio::runtime::Runtime {
@@ -52,6 +87,8 @@ pub struct RustServer {
   shutdown: Option<watch::Sender<bool>>,
   /// Fires once the accept loop has dropped the listener (port free).
   closed: Option<mpsc::Receiver<()>>,
+  /// True once graceful shutdown has finished every connection.
+  drained: Option<watch::Receiver<bool>>,
 }
 
 #[napi]
@@ -67,6 +104,7 @@ impl RustServer {
       shared: None,
       shutdown: None,
       closed: None,
+      drained: None,
     }
   }
 
@@ -99,17 +137,21 @@ impl RustServer {
     Ok(())
   }
 
-  /// Binds synchronously and returns the bound port.
+  /// Binds synchronously and returns the bound address.
   #[napi]
-  pub fn listen(&mut self, port: u32, host: Option<String>) -> Result<u32> {
+  pub fn listen(&mut self, port: u32, host: Option<String>) -> Result<ListenInfo> {
     if self.shared.is_some() {
       return Err(Error::from_reason("already listening"));
     }
-    // Node's default host is `::`, dual-stack on Linux.
     let port = u16::try_from(port).map_err(|_| Error::from_reason(format!("port out of range: {port}")))?;
-    let std_listener = std::net::TcpListener::bind((host.as_deref().unwrap_or("::"), port))?;
+    let std_listener = bind(host.as_deref(), port)?;
     std_listener.set_nonblocking(true)?;
-    let bound = std_listener.local_addr()?.port() as u32;
+    let local = std_listener.local_addr()?;
+    let info = ListenInfo {
+      address: local.ip().to_string(),
+      family: if local.is_ipv6() { "IPv6" } else { "IPv4" }.to_owned(),
+      port: local.port() as u32,
+    };
 
     let shared = Arc::new(Shared {
       routers: std::mem::take(&mut self.routers),
@@ -119,15 +161,40 @@ impl RustServer {
     });
     let (tx, rx) = watch::channel(false);
     let (closed_tx, closed_rx) = mpsc::channel();
+    let (drained_tx, drained_rx) = watch::channel(false);
     let listener = {
       let _guard = runtime().enter();
       tokio::net::TcpListener::from_std(std_listener)?
     };
-    runtime().spawn(accept_loop(listener, shared.clone(), rx, closed_tx));
+    runtime().spawn(accept_loop(listener, shared.clone(), rx, closed_tx, drained_tx));
     self.shared = Some(shared);
     self.shutdown = Some(tx);
     self.closed = Some(closed_rx);
-    Ok(bound)
+    self.drained = Some(drained_rx);
+    Ok(info)
+  }
+
+  /// `server.ref()` / `server.unref()`: whether the handlers keep the Node event loop alive.
+  #[napi]
+  pub fn set_ref(&mut self, env: Env, on: bool) -> Result<()> {
+    let apply = |h: &mut Handler| if on { h.refer(&env) } else { h.unref(&env) };
+    match &self.shared {
+      Some(shared) => shared.handlers.write().unwrap().iter_mut().try_for_each(apply),
+      None => self.handlers.iter_mut().try_for_each(apply),
+    }
+  }
+
+  /// Calls `cb` once every connection has finished after `close()` (at once if never listening).
+  #[napi]
+  pub fn on_drained(&self, cb: Notify) {
+    let Some(mut drained) = self.drained.clone() else {
+      cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
+      return;
+    };
+    runtime().spawn(async move {
+      let _ = drained.wait_for(|done| *done).await;
+      cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
+    });
   }
 
   #[napi]
@@ -168,6 +235,7 @@ async fn accept_loop(
   shared: Arc<Shared>,
   mut stop: watch::Receiver<bool>,
   closed: mpsc::Sender<()>,
+  drained: watch::Sender<bool>,
 ) {
   let graceful = GracefulShutdown::new();
   loop {
@@ -192,13 +260,14 @@ async fn accept_loop(
   let _ = closed.send(());
   // Like Node 19+ server.close(): finish in-flight requests, close idle keep-alive connections.
   graceful.shutdown().await;
+  let _ = drained.send(true);
 }
 
 async fn handle(
   shared: Arc<Shared>,
   peer: SocketAddr,
   req: hyper::Request<Incoming>,
-) -> std::result::Result<Response<Full<Bytes>>, Infallible> {
+) -> io::Result<Response<Full<Bytes>>> {
   let (parts, body) = req.into_parts();
   let found = shared.routers.get(&parts.method).and_then(|r| {
     r.at(parts.uri.path()).ok().map(|m| {
@@ -219,6 +288,7 @@ async fn handle(
       None => Status::Closing,
     }
   };
+  JS_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
   if status != Status::Ok {
     guard.armed = false;
     return Ok(plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable"));
@@ -228,7 +298,9 @@ async fn handle(
   let outcome = tokio::time::timeout(shared.timeout, rx).await;
   guard.armed = false;
   match outcome {
-    Ok(Ok(reply)) => Ok(build(reply)),
+    Ok(Ok(Outcome::Reply(reply))) => Ok(build(reply)),
+    // An Err from the service makes hyper drop the connection, as socket.destroy() does in Node.
+    Ok(Ok(Outcome::Destroy)) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
     _ => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")),
   }
 }

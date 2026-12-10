@@ -37,6 +37,8 @@ export declare class Request {
   /** Sends the response. `headers` holds `name:value
   ` lines (one FFI string, not one per header). */
   reply(status: number, headers: string, body: string | Buffer): void
+  /** `socket.destroy()`: abort the connection without a response. */
+  destroy(): void
 }
 
 export declare class RustServer {
@@ -45,9 +47,21 @@ export declare class RustServer {
   addRoute(method: string, path: string, handler: Handler): void
   /** Handler for every request no route matched (the Express shim's single entry point). */
   setFallback(handler: Handler): void
-  /** Binds synchronously and returns the bound port. */
-  listen(port: number, host?: string | undefined | null): number
+  /** Binds synchronously and returns the bound address. */
+  listen(port: number, host?: string | undefined | null): ListenInfo
+  /** `server.ref()` / `server.unref()`: whether the handlers keep the Node event loop alive. */
+  setRef(on: boolean): void
+  /** Calls `cb` once every connection has finished after `close()` (at once if never listening). */
+  onDrained(cb: Notify): void
   close(): void
 }
 
 export declare function headerFfiCalls(): number
+
+export declare function jsDispatchCount(): number
+
+export interface ListenInfo {
+  address: string
+  family: string
+  port: number
+}
