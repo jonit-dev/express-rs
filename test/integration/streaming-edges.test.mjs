@@ -195,7 +195,9 @@ test('#5: no drain after end(); writableNeedDrain matches Node', async () => {
   }
 })
 
-test('#2: a body abandoned mid-read releases the request handle (regression guard; red not reproduced)', { skip: isExpress }, async () => {
+test('#2: a body abandoned mid-read releases the request handle (regression guard; red not reproduced)', {
+  skip: isExpress,
+}, async () => {
   const v8 = await import('node:v8')
   const vm = await import('node:vm')
   v8.setFlagsFromString('--expose-gc')
