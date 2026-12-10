@@ -17,9 +17,9 @@
 | RX-02 | [Express 5 shim and middleware pipeline](done/PRD-RX-02-express5-shim-middleware.md) | Agent | 4–8 h | RX-01 | ✅ DONE 2026-12-09 |
 | RX-03 | [Rust-native hot-path middleware](done/PRD-RX-03-rust-native-hot-path-middleware.md) | Agent | 6–12 h | RX-02 | ✅ DONE 2026-12-09 (static 5.99x, JSON POST 1.97x, CORS+gzip 2.28x) |
 | RX-04 | [Express test suite grind](done/PRD-RX-04-express-test-suite-grind.md) | Agent (overnight loop) | 1–2 days | RX-02 (RX-03 for body/static files) | ✅ DONE 2026-12-09 (99.8%) |
-| RX-05 | [Packaging, CI and launch assets](PRD-RX-05-packaging-ci-launch.md) | Agent (João: npm OTP only) | 3–6 h | RX-04, RX-06 | Prebuilt install on all targets without cargo; `npm run bench` reproducible |
-| RX-06 | [Framework GC pressure](PRD-RX-06-framework-gc-pressure.md) | Agent | 4–8 h | RX-02, RX-03, RX-04 (runs before RX-05) | GC count and pause per 100k requests down ≥30%; compat rate not lower |
-| RX-07 | [Client disconnect propagation](PRD-RX-07-client-disconnect-propagation.md) | Agent | 3–5 h | RX-02 | `res` `close` within 50 ms of abort; same events as Node; 0 TSFNs when unused |
+| RX-05 | [Packaging, CI and launch assets](PRD-RX-05-packaging-ci-launch.md) | Agent (João: npm OTP only) | 3–6 h | RX-04, RX-07..RX-11 (RX-06 slab deferred) | Prebuilt install on all targets without cargo; `npm run bench` reproducible |
+| RX-06 | [Framework GC pressure](PRD-RX-06-framework-gc-pressure.md) | Agent | 4–8 h | RX-02, RX-03, RX-04; Phases 2–3 after RX-08 | ⏸ PARTIAL 2026-12-09: baseline + AC-5 done; slab/pool deferred until after RX-07/08 (see PRD Decisions) |
+| RX-07 | [Client disconnect propagation](PRD-RX-07-client-disconnect-propagation.md) | Agent | 2–4 h (Rust guard landed in RX-04) | RX-02 | `res` `close` within 50 ms of abort; same events as Node; 0 TSFNs when unused |
 | RX-08 | [Streaming, backpressure and SSE](PRD-RX-08-streaming-backpressure-sse.md) | Agent | 1–2 days | RX-07 | SSE events arrive before `end()`; 1 GiB pipe/upload under 64 MiB RSS; 10k idle streams |
 | RX-09 | [Graceful shutdown and server lifecycle](PRD-RX-09-graceful-shutdown-server-lifecycle.md) | Agent | 3–6 h | RX-07 | `close` after drain; non-blocking; `closeAllConnections`; Node timeouts |
 | RX-10 | [Types, async context, tracing, supertest](PRD-RX-10-ecosystem-types-async-context-testing.md) | Agent | 4–8 h | RX-07 | `tsc` strict fixture green; ALS and OTel match Node; `supertest(app)` works |
