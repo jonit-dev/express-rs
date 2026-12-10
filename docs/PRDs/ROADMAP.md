@@ -2,6 +2,8 @@
 
 **Goal:** a drop-in `express@5` replacement. A Rust core (`hyper` + `tokio` + `matchit`, bridged to V8 through `napi` v3) carries the HTTP work. A thin JS shim keeps the Express 5 API. Users change one import line.
 
+**Architecture:** [`../architecture.md`](../architecture.md) — dual-lane hybrid, adopted 2026-12-09 to beat `fulmine.js`.
+
 **Requirements:** [`../functional-requirements.md`](../functional-requirements.md) (FR list, positioning, acceptance benchmarks, conflicts with earlier decisions).
 
 **Name:** `express-rs` (npm, free on 2026-12-09). Repo: https://github.com/jonit-dev/express-rs.
@@ -26,14 +28,18 @@
 | RX-09 | [Graceful shutdown and server lifecycle](PRD-RX-09-graceful-shutdown-server-lifecycle.md) | Agent | 3–6 h | RX-07 | `close` after drain; non-blocking; `closeAllConnections`; Node timeouts |
 | RX-10 | [Types, async context, tracing, supertest](PRD-RX-10-ecosystem-types-async-context-testing.md) | Agent | 4–8 h | RX-07 | `tsc` strict fixture green; ALS and OTel match Node; `supertest(app)` works |
 | RX-11 | [Production hardening](PRD-RX-11-production-hardening.md) | Agent | 3–5 h | RX-02 (AC-6 after RX-03) | No panic kills the process; trust proxy and ReDoS parity with Express |
-| RX-12 | [Native TLS and HTTP/2](PRD-RX-12-native-tls-http2.md) | Agent | 1–2 days | RX-05, RX-08, RX-09 | HTTPS + h2 via ALPN; release matrix builds |
+| RX-12 | [Native TLS and HTTP/2](PRD-RX-12-native-tls-http2.md) | Agent | 1–2 days | RX-05, RX-08, RX-09 | HTTPS + h2 via ALPN on the Tokio lane; release matrix builds |
 | RX-13 | [Positioning benchmark suite](PRD-RX-13-positioning-benchmark-suite.md) | Agent | 3–6 h | RX-03, RX-08 | `npm run bench`: 4 FR workloads vs express and fulmine.js |
 | RX-14 | [Static and compression throughput](PRD-RX-14-static-compression-throughput.md) | Agent | 4–8 h | RX-13 | static-br ≥15x or ceiling recorded |
 | RX-15 | [JSON POST throughput and native pre-match](PRD-RX-15-json-post-throughput-native-prematch.md) | Agent | 1–2 days | RX-13 (RX-06 pool) | json-post ≥5x, p99 −50%; compat 1259/1261 holds |
 | RX-16 | [SSE per-stream memory](PRD-RX-16-sse-per-stream-memory.md) | Agent | 4–8 h | RX-13 | 10k SSE ≥60% lower RSS or floor recorded |
 | RX-17 | [`app.inject()`](PRD-RX-17-app-inject.md) | Agent | 1–2 h | RX-10 | In-memory dispatch, typed |
 | RX-18 | [WebSockets](PRD-RX-18-websockets.md) | Agent | 1–2 days | RX-08, RX-09 | `ws` and `socket.io` on the same port |
-| RX-19 | [Opt-in native middleware](PRD-RX-19-opt-in-native-middleware.md) | Agent | 1–2 days | RX-08, RX-13 | Rate limit, cache, multipart; none in benchmarks |
+| RX-19 | [Opt-in native middleware](PRD-RX-19-opt-in-native-middleware.md) | Agent | 1–2 days | RX-08, RX-13, RX-15, RX-23 | Rate limit, cache, multipart; none in benchmarks |
+| RX-20 | [Lean request objects and corked writes](PRD-RX-20-lean-request-objects.md) (Layer 4) | Agent | 4–8 h | RX-13 | hello and JSON POST ≥0.6x fulmine; hop share decides RX-21 |
+| RX-21 | [libuv lane: spike and core](PRD-RX-21-libuv-lane-spike-and-core.md) (Layer 2) | Agent | 2–4 days | RX-20 (go), RX-15 | One binary on Node 22/24/26 + musl; hello and JSON POST ≥1.0x fulmine |
+| RX-22 | [libuv lane: parity and cutover](PRD-RX-22-libuv-lane-parity-and-cutover.md) (Layer 2) | Agent | 2–3 days | RX-21, RX-23, RX-09 | Integration + compat suites green on the lane; default for plain HTTP |
+| RX-23 | [Offload pool with batched return](PRD-RX-23-offload-pool-batched-return.md) (Layer 3) | Agent | 1–2 days | RX-21, RX-15 | Native middleware on the lane; CORS + gzip + JSON ≥1.5x fulmine |
 
 ## Order
 
@@ -45,12 +51,28 @@ RX-00 → RX-01 ──(go/no-go)──→ RX-02 → RX-03 ─┐
                                     │         └─ RX-10 ─────┤
                                     └─ RX-11 ───────────────┘
 
-RX-03 + RX-08 → RX-13 ─┬─ RX-14 (static)        RX-10 → RX-17
-                       ├─ RX-15 (JSON POST)     RX-08 + RX-09 → RX-18
-                       ├─ RX-16 (SSE memory)    RX-08 + RX-13 → RX-19
 ```
 
-RX-13..RX-19 (added 2026-12-09) come from the functional requirements doc. RX-14, RX-15 and RX-16 close the acceptance-benchmark gaps that RX-13 measures.
+### Beat-fulmine track (architecture, added 2026-12-09)
+
+```mermaid
+flowchart LR
+  RX13["RX-13 head-to-head suite"] --> RX20["RX-20 lean objects (L4)"]
+  RX13 --> RX15["RX-15 route compiler + tiers (L1)"]
+  RX20 -- "go: hop ≥15% of JS time" --> RX21["RX-21 libuv lane core (L2)"]
+  RX15 --> RX21
+  RX21 --> RX23["RX-23 offload pool (L3)"]
+  RX21 --> RX22["RX-22 lane parity + cutover"]
+  RX23 --> RX22
+  RX09["RX-09 shutdown"] --> RX22
+  RX22 --> RX14["RX-14 static"]
+  RX22 --> RX16["RX-16 SSE memory"]
+  RX22 --> RX18["RX-18 WebSockets"]
+  RX23 --> RX19["RX-19 opt-in native middleware"]
+  RX10["RX-10"] --> RX17["RX-17 app.inject()"]
+```
+
+RX-13..RX-19 come from the functional requirements doc. RX-20..RX-23 come from the architecture doc. RX-20 and RX-15 touch `lib/request.js`, so they run in sequence. RX-21 starts only on RX-20's "go" (the thread hop is ≥15% of JS-thread time after the lean-object fixes).
 
 RX-04 can start after RX-02 on routing/req/res files. Body-parser and static test files wait for RX-03. RX-06 runs after RX-04 so it has a compat baseline, and before RX-05 so the README numbers are final.
 
@@ -66,6 +88,11 @@ Each item needs a demand signal or a measured gap first. Reasons recorded 2026-1
 | ~~WebSockets~~ → RX-18 (2026-12-09, FR-4.2) | `ws` and `socket.io` need `server.on('upgrade', (req, socket, head))` with a Node `Duplex` socket. A Rust-native WS API is not drop-in. | After RX-05. Decide between an `upgrade` socket facade and a native API. |
 | ~~Native rate limiting~~ → RX-19 (2026-12-09, FR-3.4) | YAGNI (also rejected in RX-06). Users already run `express-rate-limit` or limit at the proxy. | Users ask for it. |
 | ~~Native response cache~~ → RX-19 (2026-12-09, FR-3.4) | Cache invalidation is app semantics. AGENTS.md rule 3 bans response caches in benchmark routes, so it adds no honest speed claim. | Users ask for it. |
+| Custom `httparse` parser on the libuv lane | hyper on libuv keeps a hardened parser (request smuggling). | RX-21 AC-5 shows hyper's dispatcher as a top cost. |
+| `sonic-rs` JSON parsing into JS objects | Building objects through napi is slower than V8's `JSON.parse`. Rust parsing helps only when it rejects without waking V8, which needs a schema API (not drop-in). | Users ask for native schema validation. |
+| Constant-handler compile (`res.json({ ok: true })` answered with no JS) | Needs handler source analysis. Helps health checks only. Banned from benchmark routes (AGENTS.md rule 3). | Users ask for it. |
+| `io_uring` runtime | Neither `monoio` nor `tokio-uring` runs hyper's I/O traits without an adapter. The libuv lane already removes the hop. | A profile shows syscalls as a top cost. |
+| Multi-isolate lane (`worker_threads`, each with a libuv lane, `SO_REUSEPORT`) | Multi-core JS in one process. fulmine's `cluster: 'auto'` already scales JS across cores, so this is a memory win, not a speed win. | After RX-22, if the RX-13 equal-core row shows RPS per GiB below fulmine's cluster. |
 | HAProxy PROXY protocol | Most proxies send `X-Forwarded-For`, which Express already handles (RX-11). | A user runs behind a TCP-only load balancer. |
 
 ## Human touchpoints

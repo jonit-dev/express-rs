@@ -4,7 +4,7 @@
 **Priority:** P2 — the FR "10k concurrent SSE streams ≥60% lower RSS" target fails today: 358 MiB against 249 MiB on Node (RX-08 AC-6), 44% higher, not lower.
 **Complexity:** 4 (MEDIUM) — 1–5 files (+1), per-connection state across Tokio and V8 (+2), allocator config across the build boundary (+1 judged); risk override: none.
 **Owner:** Agent
-**Depends on:** PRD-RX-13 (the `sse-10k` workload with `fulmine.js`).
+**Depends on:** PRD-RX-13 (the `sse-10k` workload with `fulmine.js`), PRD-RX-22 (measure on the default lane).
 
 ## Context
 
@@ -32,6 +32,10 @@ The FR target is ≥60% lower RSS than Node: about 100 MiB growth for 10k stream
 ## Integration Ledger
 
 Integration: unchanged — the work tunes the existing RX-08 streaming path and runtime config, not their entry points.
+
+## Decisions
+
+- 2026-12-09 (João, architecture adopted): [dual-lane hybrid](../architecture.md). Re-measure after PRD-RX-22: on the libuv lane an idle stream holds a `uv_tcp_t` and a hyper connection, with no per-stream channel or abort TSFN. Two of the four suspects disappear there, so run Phase 1 on both lanes.
 
 ## Execution Phases
 

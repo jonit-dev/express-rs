@@ -4,7 +4,7 @@
 **Priority:** P2 — FR-4.2 asks for WebSockets. Today the server has no `upgrade` path, so `ws` and `socket.io` apps cannot move to express-rs (AC-1 is open).
 **Complexity:** 6 (MEDIUM) — 1–5 files (+1), new WebSocket module (+2), long-lived bidirectional state across Tokio and V8 (+2), new pinned crate (+1); risk override: none.
 **Owner:** Agent
-**Depends on:** PRD-RX-08 (streaming and backpressure across the boundary), PRD-RX-09 (shutdown must close upgraded sockets).
+**Depends on:** PRD-RX-08 (streaming and backpressure across the boundary), PRD-RX-09 (shutdown must close upgraded sockets), PRD-RX-22 (build on the default lane).
 
 ## Context
 
@@ -39,6 +39,10 @@ Phase 1 builds option A, because drop-in is the product (FR-1.1). Phase 2 adds o
 | Capability | Reachable consumer/trigger | Replaces / disposition | Evidence |
 |---|---|---|---|
 | Upgrade path | `Upgrade: websocket` request → `src/server.rs` hyper upgrade → `server.emit('upgrade', req, socket, head)` in `lib/express.js` | New | AC-1, AC-3 |
+
+## Decisions
+
+- 2026-12-09 (João, architecture adopted): [dual-lane hybrid](../architecture.md). On the libuv lane the upgraded socket is already on the V8 thread, so the option A `Duplex` facade wraps the `uv_tcp_t` directly, with no byte hop. Phase 2 (native framing) is then likely moot. Build Phase 1 on the default lane after PRD-RX-22.
 
 ## Execution Phases
 

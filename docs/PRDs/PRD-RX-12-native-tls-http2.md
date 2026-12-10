@@ -1,7 +1,7 @@
 # PRD-RX-12 — Native TLS (rustls) and HTTP/2
 
 **Status:** NOT STARTED
-**Priority:** P3 — most deployments end TLS at a proxy (ALB, Cloudflare, Nginx). This serves direct-to-origin and internal zero-trust services. It is also a differentiator against `ultimate-express`.
+**Priority:** P2 — raised 2026-12-09: TLS is a workload where `fulmine.js` cannot scale (µWS runs TLS on the JS thread), so it is a direct beat-fulmine row. Most deployments still end TLS at a proxy (ALB, Cloudflare, Nginx). This serves direct-to-origin and internal zero-trust services. It is also a differentiator against `ultimate-express`.
 **Complexity:** 6 (MEDIUM) — 1–5 files (+1), new TLS module (+2), new pinned crates across the build boundary for 7 targets (+2), certificate handling (+1 judged); risk override: HIGH review (security boundary: certificates and private keys).
 **Owner:** Agent
 **Depends on:** PRD-RX-08 (HTTP/2 streams use the streaming body), PRD-RX-09 (shutdown with h2 `GOAWAY`), PRD-RX-05 (the release matrix must build the new crates).
@@ -39,6 +39,10 @@
 |---|---|---|---|
 | TLS listener | `app.listen({ tls })` `lib/express.js` → `RustServer.listen` → `src/tls.rs` acceptor (fill `file:line`) | New | AC-1, AC-2 |
 | HTTP/2 over TLS | ALPN `h2` → `auto::Builder` | Extends h2c support | AC-3, AC-4 |
+
+## Decisions
+
+- 2026-12-09 (João, architecture adopted): [dual-lane hybrid](../architecture.md). TLS and HTTP/2 listeners run on the Tokio lane by design: crypto and h2 framing cost more than the thread hop. JS dispatch on this lane uses the batched return of PRD-RX-23.
 
 ## Execution Phases
 

@@ -16,7 +16,9 @@
 - **Against `fulmine.js` / `ultimate-express` (`uWebSockets.js`):** win on **packaging** (standard npm install, works on Alpine/Docker `musl` with no `git` or `glibc 2.38+` requirement), **multi-core scaling** (TLS, compression, JSON parsing and static I/O run on Tokio worker threads instead of blocking Node's event loop), and **safety** (Rust panics become catchable JS errors instead of process-killing C++ segfaults).
 - **Against `Encore.ts` / `Perry`:** **zero framework lock-in** and **zero runtime migration**. Standard Node.js, standard `package.json`, 100% of the npm ecosystem intact.
 
-Competitor facts (checked 2026-12-09 on npm): `fulmine.js` 5.34.4 ("Drop-in Express 5 replacement on uWebSockets.js, up to 17x faster"), `ultimate-express` 2.2.4. The musl and glibc claims about both are unverified until RX-13 runs the Alpine workload.
+Competitor facts (checked 2026-12-09): `fulmine.js` 5.34.4 ("Drop-in Express 5 replacement on uWebSockets.js, up to 17x faster"), `ultimate-express` 2.2.4. ✅ fulmine installs `uWebSockets.js` from GitHub (`github:uNetworking/uWebSockets.js#v20.72.0`), so `npm i` needs `git`. ✅ Its install ships only glibc binaries, one per Node ABI (`uws_linux_x64_127/137/147.node`), no musl. The "glibc 2.38+" claim is unverified.
+
+**Goal (João, 2026-12-09): beat `fulmine.js`.** Target architecture: [architecture.md](architecture.md) (dual-lane hybrid). Local head-to-head, same run, one process each: hello 0.39x, JSON POST 0.42x, CORS + gzip + JSON 0.97x, static 1.41x of fulmine. Realistic targets per workload class are in the architecture doc. On JS-handled routes parity is the ceiling, because both servers run the same V8 code.
 
 ## Functional requirements
 
@@ -35,7 +37,7 @@ Competitor facts (checked 2026-12-09 on npm): `fulmine.js` 5.34.4 ("Drop-in Expr
 
 | ID | Requirement | Owner | Status |
 |---|---|---|---|
-| FR-2.1 | **Native network stack.** TCP accept loops, HTTP/1.1, HTTP/2 and TLS (`rustls`) in a multi-threaded `tokio` + `hyper` runtime, decoupled from Node's event loop. | RX-01 (HTTP/1.1 ✅), RX-12 (TLS, HTTP/2) | 🟡 |
+| FR-2.1 | **Native network stack.** TCP accept loops, HTTP/1.1, HTTP/2 and TLS (`rustls`) in a multi-threaded `tokio` + `hyper` runtime, decoupled from Node's event loop. | RX-01 (HTTP/1.1 ✅), RX-12 (TLS, HTTP/2), RX-21/RX-22 (libuv lane) | 🟡 ⚠️ C6 |
 | FR-2.2 | **Native radix routing.** Compile route tables into a Rust `matchit` radix tree (Express 5 `path-to-regexp` v8 semantics, ReDoS-safe), so route matching runs in Rust before V8 is invoked. | **RX-15** | 🟡 ⚠️ C1 |
 | FR-2.3 | **Slab handles and pooled JS wrappers.** Track active requests by `u32` slab ids in Rust (no `napi` `External` finalizers). Reuse pooled JS `req`/`res` wrappers to remove framework GC spikes. | RX-06 | 🟡 ⚠️ C2 |
 | FR-2.4 | **Lazy FFI hydration.** Headers, query strings, cookies and raw bodies stay in Rust memory until a handler reads them. | RX-02 (AC-5 counter), AGENTS.md rule 2 | ✅ |
@@ -88,6 +90,7 @@ These FRs contradict decisions recorded in the roadmap or a PRD. The new PRDs fo
 | C3 | FR-1.6 `app.inject()` | RX-10 non-goal: "supertest already covers in-process tests. Add it only if users ask." | New public API outside Express 5. | RX-17, P3. |
 | C4 | FR-3.4, FR-4.4 | Roadmap backlog: native rate limiting, response cache and multipart wait for a demand signal. A native multipart parser is a new API, not drop-in. Response caches cannot appear in benchmarks (AGENTS.md rule 3). | New opt-in APIs. They add no honest benchmark gain. | RX-19, P3. Excluded from every benchmark route. |
 | C5 | One-liner "10x+" | Roadmap risk: "10x–20x is a headline, not a gate." Only routes that never enter JS can reach it. | A public claim above measured numbers hurts launch trust. | README and launch copy use RX-13 numbers only. |
+| C6 | FR-2.1 "decoupled from Node's event loop" | Architecture 2026-12-09: plain HTTP/1.1 moves onto Node's libuv loop (no thread hop); TLS and HTTP/2 stay on Tokio. | The hop is what loses JS-handled routes to fulmine. | RX-21/RX-22. CPU-heavy work still runs on Tokio (RX-23). |
 
 ## Traceability: new PRDs from this document
 
@@ -100,3 +103,7 @@ These FRs contradict decisions recorded in the roadmap or a PRD. The new PRDs fo
 | [RX-17 `app.inject()`](PRDs/PRD-RX-17-app-inject.md) | FR-1.6 | P3 |
 | [RX-18 WebSockets](PRDs/PRD-RX-18-websockets.md) | FR-4.2 | P2 |
 | [RX-19 Opt-in native middleware](PRDs/PRD-RX-19-opt-in-native-middleware.md) | FR-3.4, FR-4.4 | P3 |
+| [RX-20 Lean request objects](PRDs/PRD-RX-20-lean-request-objects.md) | FR-2.3, FR-2.4, beat-fulmine (Layer 4) | P1 |
+| [RX-21 libuv lane: spike and core](PRDs/PRD-RX-21-libuv-lane-spike-and-core.md) | FR-2.1 (C6), beat-fulmine (Layer 2) | P1 |
+| [RX-22 libuv lane: parity and cutover](PRDs/PRD-RX-22-libuv-lane-parity-and-cutover.md) | FR-4.1, FR-4.3, FR-4.5 on the new lane | P1 |
+| [RX-23 Offload pool with batched return](PRDs/PRD-RX-23-offload-pool-batched-return.md) | FR-3.1..FR-3.3 on the new lane, beat-fulmine (Layer 3) | P1 |

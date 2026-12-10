@@ -4,7 +4,7 @@
 **Priority:** P3 — FR-3.4 and FR-4.4 ask for them, but `express-rate-limit`, proxies and `busboy`/`multer` (bounded after RX-08) already cover the needs. No user has asked yet (roadmap backlog).
 **Complexity:** 5 (MEDIUM) — 1–5 files (+1), three new native modules judged as one new system (+2), shared limiter state across Tokio workers (+2); risk override: none.
 **Owner:** Agent
-**Depends on:** PRD-RX-08 (streamed request bodies for multipart), PRD-RX-13 (benchmarks; these features stay out of every benchmark route).
+**Depends on:** PRD-RX-08 (streamed request bodies for multipart), PRD-RX-15 (tiers), PRD-RX-23 (offload pool for multipart), PRD-RX-13 (benchmarks; these features stay out of every benchmark route).
 
 ## Context
 
@@ -39,6 +39,10 @@ Per-process state only. In a cluster, each process limits on its own, like the d
 | Native rate limit | `app.use(express.rateLimit(...))` → `lib/native.js` marker → Rust limiter | New, opt-in | AC-1 |
 | Native cache | `app.get(path, express.cache(...), handler)` → Rust cache | New, opt-in | AC-2 |
 | Native multipart | `app.post(path, express.multipart(...), handler)` → Rust parser | New, opt-in | AC-3 |
+
+## Decisions
+
+- 2026-12-09 (João, architecture adopted): [dual-lane hybrid](../architecture.md). Rate limit and cache are Tier 0 routes (no JS) on both lanes. Multipart is Tier 2 and runs on the PRD-RX-23 offload pool.
 
 ## Execution Phases
 

@@ -36,6 +36,7 @@ Integration: unchanged — the work changes the cost of the existing RX-03 nativ
 ## Decisions
 
 - 2026-12-09 (agent): an encoded-bytes cache for static files (key: path, mtime, size, encoding) is allowed only if a stale-file test proves a changed file is served fresh at once. It is a file cache, not a response cache. Record the A/B with and without it, so the README can show both numbers.
+- 2026-12-09 (João, architecture adopted): [dual-lane hybrid](../architecture.md). After PRD-RX-22, plain-HTTP static serving runs its socket I/O on the V8 thread (libuv lane) and its file reads and compression on Tokio (PRD-RX-23). Measure both lanes. AC-1 and AC-2 are judged on the default lane after the cutover. Expected: the 1.41x fulmine lead on 3 KB files shrinks toward 1.0x; larger and compressed files keep a lead.
 
 ## Execution Phases
 

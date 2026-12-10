@@ -1,6 +1,7 @@
 # express-rs agent rules
 
-Drop-in `express@5` replacement. Rust core (`hyper` + `tokio` + `matchit`) bridged to V8 with `napi` v3. PRDs: `docs/PRDs/`.
+Drop-in `express@5` replacement. Rust core (`hyper` + `tokio` + `matchit`) bridged to V8 with `napi` v3. PRDs: `docs/PRDs/`. Architecture: `docs/architecture.md`.
+Diagrams in docs (architecture, flows, sequences) are Mermaid code blocks, not ASCII art.
 
 Toolchain: Node 24 (`nvm use 24`), Rust 1.96. Build: `npm run build:debug` or `npm run build` (release).
 Pins are exact in `Cargo.toml` (`=x.y.z`) and `package.json`. Bump a pin only with a PRD decision.
