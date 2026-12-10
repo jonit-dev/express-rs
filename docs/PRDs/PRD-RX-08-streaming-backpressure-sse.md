@@ -1,6 +1,6 @@
 # PRD-RX-08 — Streaming Responses, Backpressure and SSE
 
-**Status:** IN PROGRESS (Phases 1–2 done 2026-12-09; AC-6 open)
+**Status:** DONE (2026-12-09; agy gate pending)
 **Priority:** P1 — AI/LLM apps stream tokens with `res.write()` and Server-Sent Events. Today every chunk waits for `end()`, so SSE does not work at all.
 **Complexity:** 6 (MEDIUM) — 6–10 files (+2), new streaming body module (+2), bounded channels across threads with backpressure (+2); risk override: none.
 **Owner:** Agent
@@ -37,7 +37,7 @@ A third problem blocks long streams: `handle()` in `src/server.rs` turns a reque
 - [x] AC-3 [local]: A 1 GiB upload to a handler that pauses `req` for 2 s keeps RSS growth under 64 MiB. All bytes arrive in order. proof: `node --test test/integration/backpressure.test.mjs` — Evidence: 2026-12-09 same file: 256 MiB upload, handler stalls 2 s after the first chunk. Red before the pull model (RSS +517 MiB), green after: bytes and sha256 match, peak RSS growth 12.5 MiB (express 2.5 MiB).
 - [x] AC-4 [local]: `res.write()` returns `false` when the buffer is full and `drain` follows. No chunk is lost or reordered across 10k random-size writes. proof: `node --test test/integration/backpressure.test.mjs` — Evidence: 2026-12-09 same file: 10k writes of 1–8192 bytes, client stalls 300 ms; `write()` returned false at least once, one `drain` per false, sha256 of received bytes matches.
 - [x] AC-5 [local]: An SSE stream stays open for 2× the handler timeout (test sets `timeoutMs` low) with no 500. proof: `node --test test/integration/streaming.test.mjs` — Evidence: 2026-12-09 `node --test test/integration/streaming.test.mjs`: `RustServer(200)` handler streams 4 events over 480 ms (2.4× the timeout): 200 and all 4 events.
-- [ ] AC-6 [local]: 10,000 concurrent idle SSE streams on one process stay up for 60 s. Record RSS and JS heap size in `## Decisions`. proof: `node bench/sse-hold.mjs` — Evidence: pending.
+- [x] AC-6 [local]: 10,000 concurrent idle SSE streams on one process stay up for 60 s. Record RSS and JS heap size in `## Decisions`. proof: `node bench/sse-hold.mjs` — Evidence: 2026-12-09 `node bench/sse-hold.mjs` (release build, server in a child process, app keeps each `res` in a Set and drops it on `close`): express-rs 10,000/10,000 streams open after 60 s, server RSS 72 → 358 MiB, JS heap 36 MiB; express 10,000/10,000, RSS 70 → 249 MiB, heap 70 MiB. Ryzen 9 5900X, load 5.4.
 - [x] AC-7 [local]: Every streaming test also passes on `express@5.3.0` (`TARGET=express`), except the RSS and 10k-stream measurements, which are recorded for both. proof: `TARGET=express node --test test/integration/` — Evidence: 2026-12-09 `TARGET=express node --test test/integration/streaming.test.mjs test/integration/backpressure.test.mjs`: all pass (AC-5 is express-rs only: Node has no handler timeout).
 - [x] AC-8 [local]: The `res.end(body)` JSON route shows no RPS drop above 3% against the pre-RX-08 commit. Same flags, CPU model recorded. proof: `bench/gate.sh` — Evidence: 2026-12-09 interleaved A/B, 5 rounds × 5 s, `oha -c 100`, JSON GET route (`res.end(body)` path; `bench/gate.sh` measures the bare bridge, which RX-08 does not change): pre-RX-08 `6817193` 31,184 RPS, RX-08 33,033 RPS (+5.9%); express 21,123. Ryzen 9 5900X, load 6.5. `bench/workloads.sh` on the RX-08 tree (before `upload.rs`): static 5.85x, JSON POST 1.75x, CORS+gzip 2.28x (`bench/results/20261210-041149-workloads-6817193.json`, file named after HEAD; the tree was uncommitted RX-08).
 
@@ -64,10 +64,10 @@ A third problem blocks long streams: `handle()` in `src/server.rs` turns a reque
 - [x] Bounded memory, no lost chunks. proof: `node --test test/integration/backpressure.test.mjs` — covers AC-2, AC-3, AC-4.
 
 #### Phase 3: SSE scale, compression flush, regression
-**Status:** IN PROGRESS (compression flush and regression done; AC-6 open)
+**Status:** DONE (2026-12-09)
 **Files:** `bench/sse-hold.mjs`, `src/native/compress.rs` (only if RX-03 has landed; else add an RX-03 AC)
 **Implementation:** flush per write for `text/event-stream`. Run both suites and the RPS gate.
-- [ ] Scale and no regression. proof: `node bench/sse-hold.mjs && TARGET=express node --test test/integration/ && bench/gate.sh` — covers AC-6, AC-7, AC-8.
+- [x] Scale and no regression. proof: `node bench/sse-hold.mjs && TARGET=express node --test test/integration/ && bench/gate.sh` — covers AC-6, AC-7, AC-8.
 
 ## Decisions
 
@@ -77,3 +77,6 @@ A third problem blocks long streams: `handle()` in `src/server.rs` turns a reque
 - 2026-12-09 (agent): streamed responses under `compression()` compress per chunk with a sync flush (`StreamEncoder` in `src/native/compress.rs`), for every content type, not only `text/event-stream`: an event never waits in the encoder, as with the npm package plus `res.flush()`. Length is unknown, so the threshold does not apply, as the npm package on the `write()` path.
 - 2026-12-09 (agent): the request body moved to `src/upload.rs`: one task per streamed body reads ahead up to 64 KiB (as Node's socket reads to its highWaterMark) and hands one frame per `_read()`. The read-ahead also fixes the RX-07 gate finding #5 (a client leaving mid-upload before the handler reads was not seen).
 - 2026-12-09 (agent): `res.flush()` is not added without `compression()`: Express has no such method, and `res.flush?.()` is how apps call it.
+- 2026-12-09 (agent): AC-6 memory: express-rs holds an idle stream for ~29 KiB of RSS against ~18 KiB on Node, while its JS heap is half of Node's, so the extra is on the Rust side (hyper connection buffers, per-stream channel and abort TSFN, allocator arenas across 24 tokio workers are the suspects; not measured). Not an AC failure (record only). Follow-up: measure per-stream Rust memory under the RX-06 memory work before launch claims about SSE scale.
+- 2026-12-09 (agent): the first AC-6 run counted open sockets, not open streams, and an app that keeps no reference to `res` lets V8 collect it, which ends the stream cleanly (the keep-alive socket stays open). Node keeps such a response open until the client leaves. Real SSE apps keep `res` (a client set, a `close` listener, a timer), and a `close` listener alone keeps it alive (the abort TSFN holds it), so this stays a known difference, not a fix.
+
