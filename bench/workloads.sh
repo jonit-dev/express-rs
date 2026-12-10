@@ -43,9 +43,15 @@ const stat = (w, t) => {
 }
 console.log(`CPU: ${os.cpus()[0].model} (${os.cpus().length} threads), load ${os.loadavg()[0].toFixed(1)}; oha -c ${conns} -z ${dur}s, median of ${runs} runs\n`)
 console.log('| Workload | express RPS | express-rs RPS | Ratio | p99 express → express-rs (ms) | non-2xx + errors |\n|---|---|---|---|---|---|')
+const results = []
 const names = { static: 'Static asset (3.1 KB CSS)', json: 'JSON POST echo', api: 'CORS + gzip + JSON + route' }
 for (const w of ['static', 'json', 'api']) {
   const e = stat(w, 'express'), r = stat(w, 'express-rs')
+  results.push({ key: w, name: names[w], express: { rps: e.rps, p99Ms: e.p99, errors: e.bad }, expressRs: { rps: r.rps, p99Ms: r.p99, errors: r.bad } })
   console.log(`| ${names[w]} | ${Math.round(e.rps)} | ${Math.round(r.rps)} | ${(r.rps / e.rps).toFixed(2)}x | ${e.p99.toFixed(1)} → ${r.p99.toFixed(1)} | ${e.bad} / ${r.bad} |`)
 }
+require('./bench/result.js').writeResult('workloads', 'bench/workloads.sh', {
+  oha: { connections: +conns, durationSec: +dur, runs: +runs, flags: `-c ${conns} -z ${dur}s -w`, aggregate: 'median' },
+  workloads: results,
+})
 JS

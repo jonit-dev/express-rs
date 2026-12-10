@@ -1,0 +1,57 @@
+{
+  "suite": "gc-shim",
+  "date": "2026-12-09",
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "dirty": false,
+  "recordedAt": "2026-12-09T20:17:16-07:00",
+  "commit": "2ecbe54",
+  "load": 17.6,
+  "source": "docs/PRDs/PRD-RX-06-framework-gc-pressure.md (Decisions, Phase 1 baseline)",
+  "note": "Pre-RX-06 baseline of the full Express shim, express-rs only (no Express GC baseline recorded). GC counted after warmup via PerformanceObserver, normalized per 100k requests.",
+  "oha": {
+    "connections": 500,
+    "durationSec": 30,
+    "runs": 3,
+    "flags": "-c 500 -z 30s -w",
+    "aggregate": "median"
+  },
+  "runs": [
+    {
+      "requests": 971083,
+      "rps": 32348,
+      "p99Ms": 22.1,
+      "gcEventsPer100k": 67.9,
+      "gcPauseMsPer100k": 68.6
+    },
+    {
+      "requests": 802253,
+      "rps": 26721,
+      "p99Ms": 30.0,
+      "gcEventsPer100k": 71.4,
+      "gcPauseMsPer100k": 84.9
+    },
+    {
+      "requests": 815055,
+      "rps": 27153,
+      "p99Ms": 31.6,
+      "gcEventsPer100k": 69.9,
+      "gcPauseMsPer100k": 87.4
+    }
+  ],
+  "workloads": [
+    {
+      "key": "shim",
+      "name": "Shim route GET /users/:id",
+      "express": null,
+      "expressRs": {
+        "rps": 27153,
+        "p99Ms": 30.0,
+        "errors": 0,
+        "gcEventsPer100k": 69.9,
+        "gcPauseMsPer100k": 84.9,
+        "jsCalls": 815055
+      }
+    }
+  ]
+}

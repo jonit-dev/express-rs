@@ -1,0 +1,35 @@
+{
+  "suite": "gc-rust-only",
+  "date": "2026-12-09",
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "dirty": false,
+  "recordedAt": "2026-12-09T20:17:16-07:00",
+  "commit": "2ecbe54",
+  "load": null,
+  "source": "docs/PRDs/PRD-RX-06-framework-gc-pressure.md (Decisions, Phase 1 baseline)",
+  "note": "Smoke only (DUR=3): 440,407 static + CORS preflight requests. Full 100k run for RX-06 AC-6 still pending in the PRD. RPS, p99 and load not recorded.",
+  "oha": {
+    "connections": 500,
+    "durationSec": 3,
+    "runs": 1,
+    "flags": "-c 500 -z 3s -w (smoke)",
+    "aggregate": "single"
+  },
+  "workloads": [
+    {
+      "key": "rust-only",
+      "name": "Rust-only (static + CORS preflight)",
+      "express": null,
+      "expressRs": {
+        "rps": null,
+        "p99Ms": null,
+        "errors": null,
+        "gcEventsPer100k": 0,
+        "gcPauseMsPer100k": null,
+        "jsCalls": 0,
+        "requests": 440407
+      }
+    }
+  ]
+}

@@ -37,5 +37,10 @@ const med = (k) => rows.map((r) => r[k]).sort((a, b) => a - b)[rows.length >> 1]
 console.log(`${mode}: ${os.cpus()[0].model}, load ${os.loadavg()[0].toFixed(1)}; oha -c ${conns} -z ${dur}s -w, ${runs} runs\n`)
 console.log('| Run | Requests | RPS | p99 (ms) | GC events / 100k | GC pause ms / 100k | JS calls | non-200 + errors |\n|---|---|---|---|---|---|---|---|')
 rows.forEach((r, i) => console.log(`| ${i + 1} | ${r.n} | ${Math.round(r.rps)} | ${r.p99.toFixed(1)} | ${r.gc.toFixed(1)} | ${r.ms.toFixed(1)} | ${r.js} | ${r.bad} |`))
+const m = { rps: med('rps'), p99Ms: med('p99'), errors: rows.reduce((a, r) => a + r.bad, 0), gcEventsPer100k: med('gc'), gcPauseMsPer100k: med('ms'), jsCalls: med('js') }
 console.log(`| **median** | | ${Math.round(med('rps'))} | ${med('p99').toFixed(1)} | ${med('gc').toFixed(1)} | ${med('ms').toFixed(1)} | ${med('js')} | |`)
+require('./bench/result.js').writeResult(`gc-${mode}`, 'bench/gc.sh', {
+  oha: { connections: +conns, durationSec: +dur, runs: +runs, flags: `-c ${conns} -z ${dur}s -w`, aggregate: 'median' },
+  workloads: [{ key: mode, name: mode === 'rust-only' ? 'Rust-only (static + CORS preflight)' : 'Shim route GET /users/:id', express: null, expressRs: m }],
+})
 JS
