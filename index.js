@@ -842,6 +842,6 @@ function __napiStampBindingTarget(exportsObject, target) {
 // linked import resolves to `undefined`.
 module.exports.__napiBindingTarget = __napiStampBindingTarget(nativeBinding, __napiLoadedBindingTarget)
 module.exports = nativeBinding
-module.exports.callThreadsafeFunction = nativeBinding.callThreadsafeFunction
-module.exports.callWithReturn = nativeBinding.callWithReturn
-module.exports.panic = nativeBinding.panic
+module.exports.Request = nativeBinding.Request
+module.exports.RustServer = nativeBinding.RustServer
+module.exports.headerFfiCalls = nativeBinding.headerFfiCalls

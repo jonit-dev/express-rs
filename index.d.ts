@@ -9,8 +9,28 @@
  */
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
-export declare function callThreadsafeFunction(tsfn: ((arg: number) => void)): void
+/** Opaque request handle. Fields cross into JS only when JS asks for them. */
+export declare class Request {
+  get method(): string
+  /** Path plus query, as Node's `req.url`. */
+  get url(): string
+  get path(): string
+  get rawQuery(): string
+  params(): Record<string, string>
+  header(name: string): string | null
+  /** Flat `[name, value, name, value, ...]` list, lower-case names. */
+  headers(): Array<string>
+  /** Sends the response. `headers` is a flat `[name, value, ...]` list. */
+  reply(status: number, headers: Array<string>, body: string | Buffer): void
+}
 
-export declare function callWithReturn(callback: ((err: Error | null, arg: number) => number)): void
+export declare class RustServer {
+  /** `timeout_ms`: a handler that has not replied by then gets a 500. */
+  constructor(timeoutMs?: number | undefined | null)
+  addRoute(method: string, path: string, handler: Handler): void
+  /** Binds synchronously and returns the bound port. */
+  listen(port: number, host?: string | undefined | null): number
+  close(): void
+}
 
-export declare function panic(): void
+export declare function headerFfiCalls(): number
