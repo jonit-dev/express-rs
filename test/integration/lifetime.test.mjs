@@ -53,3 +53,34 @@ test('200 listen/close cycles on one port: no EADDRINUSE, threads stay bounded',
   }
   assert.ok(peak < 64, `peak threads ${peak}`)
 })
+
+// RX-20 AC-5: req/res kept after the response never show another request's data (no object reuse).
+test('req/res kept past the response keep their own data under 1,000 parallel requests', async () => {
+  const { express, start } = await import('./_target.mjs')
+  const { setTimeout: sleep } = await import('node:timers/promises')
+  const kept = []
+  const app = express()
+  app.get('/k/:id', (req, res) => {
+    res.locals.id = req.params.id
+    res.json({ id: req.params.id })
+    kept.push(
+      sleep(20).then(() => ({
+        id: req.params.id,
+        seen: [req.params.id, req.headers['x-id'], req.query.q, res.locals.id, req.originalUrl],
+      })),
+    )
+  })
+  const s = await start(app)
+  try {
+    await Promise.all(
+      Array.from({ length: 1000 }, (_, i) =>
+        fetch(`${s.base}/k/${i}?q=${i}`, { headers: { 'x-id': String(i) } }).then((r) => r.json()),
+      ),
+    )
+    const all = await Promise.all(kept)
+    assert.equal(all.length, 1000)
+    for (const { id, seen } of all) assert.deepEqual(seen, [id, id, id, id, `/k/${id}?q=${id}`])
+  } finally {
+    await s.close()
+  }
+})

@@ -3,4 +3,17 @@
 One entry per iteration of the `performance-loop` skill (`.claude/skills/performance-loop/SKILL.md`), keep or revert, newest last.
 Numbers come from `bench/results/*.json`. Format and rules: the skill.
 
-<!-- no iterations yet -->
+### 2026-12-09: RX-20 Phase 1 profile — where a JS-handled request spends the JS thread: MEASURE
+- Setup: release `.node` (3.0 MB) at `8fb6578`, Node 24.22.1, Ryzen 9 5900X, load 4–10/24. App: `GET /users/:id` → `res.json({ id, q })` (hello) and `express.json()` + `POST /echo` → `res.json(req.body)` (JSON POST). `oha -c 100`, `--cpu-prof --cpu-prof-interval 200`, `perf record -F 1999` on the same process, `/proc/<pid>/task/*/stat` for user/sys per thread. Profile-load RPS is not a benchmark.
+- JS thread is saturated: 94% user + 3–4% sys of one core at 38.5k RPS (hello) and 25.6k RPS (JSON POST) → about 25 µs of JS-thread time per hello request (fulmine: about 12.7 µs per request end to end). Tokio workers are not the limit (about 1.3 cores, half of it sys).
+- V8 CPU profile, hello (self time of the busy JS thread): calls into Rust (5 per request: `method`, `url`, `header` ×2, `reply`; attributed to the `lib/panic.js` guard frame) 24%; `(program)` (V8/libuv native, includes the TSFN wake) 17%; `lib/response.js` facade 14%; express lib (`res.json`/`send`, ETag, content-type parse) 14%; node core 13% (ETag `crypto` hash 6.5%, `checkInvalidHeaderChar` 1.5%); router layer walk 6%; `lib/request.js` 3%; GC 2%. JSON POST: same shape, plus `fastJson` 9%.
+- perf, JS thread: V8 runtime + JIT code about 52% (`MapUpdater::FindTargetMap`, `GeneralizeField`, `KeyedLoadIC_Megamorphic`, `KeyedStoreIC_Megamorphic`, string-table lookups: shape churn on `req`/`res`), Rust `.node` 7.7%, libc 5.9% (malloc/free), napi glue (`napi_unwrap`, `GlobalHandles::Create`, `FunctionCallbackWrapper`) about 1–2%.
+- Panic guard cost: A/B with the `lib/panic.js` guard removed from `Request` methods: 29,925 → 30,058 RPS (noise). The guard is not the cost; the Rust work behind the 5 calls is.
+- Hop share (RX-21 go/no-go input, PRD-RX-20 Decisions): on the JS thread, the hop is the TSFN wake (sys 3–4%, part of `(program)`) plus the napi boundary (`.node` 7.7% + glue 1–2% + share of malloc) ≈ 10–15% today. About 80% is JS work (facades, express internals, ETag, shape churn). The rule is applied after Phase 2, when the JS share shrinks and the hop share grows.
+- Next (profile order): (1) stable shapes on `req`/`res` (megamorphic ICs, map transitions); (2) ETag without a `crypto.Hash` object per response, byte-identical to `etag`; (3) fewer/cheaper Rust calls per request (pass `method`/`url` with the dispatch, header reads); (4) lazy stream state (AC-3).
+
+### 2026-12-09: req/res built with the app's prototypes, so express's per-request setPrototypeOf is a no-op: KEEP
+- Change: `lib/express.js` `dispatch()` constructs `req`/`res` with `Reflect.construct(..., new.target)` whose prototype is `app.request`/`app.response` (cached per app).
+- Before -> after: hello (`GET /users/:id` → `res.json`, interleaved, oha -c 100, 5 × 5 s, median) 28,035 → 31,691 RPS (+13%), load 6–12/24, base `8fb6578`. Tests 114/114 + 103/103, compat 1259/1261, new AC-5 lifetime test passes on both targets.
+- Cause: `app.handle` (express `application.js:152`, 7.2% self) re-parented every new `req`/`res` (`Object.setPrototypeOf`), a map transition per object per request; V8 then saw megamorphic loads and `MapUpdater` work.
+- Next: ETag without a `crypto.Hash` object per response (6.5%).
