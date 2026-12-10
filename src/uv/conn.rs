@@ -14,12 +14,13 @@ use std::{
     Arc,
   },
   task::{Context, Wake, Waker},
+  time::{Duration, Instant},
 };
 
 use hyper::server::conn::http1;
 
 use super::{
-  ffi::{self, Handle},
+  ffi::{self, Handle, Req},
   stream::{Io, SharedIo, UvStream},
   Server, Svc, WakeQueue,
 };
@@ -27,6 +28,11 @@ use crate::conn::{ConnState, Expired, Timeouts};
 
 /// Node's 16 KiB header cap (`maxHeaderSize`): a larger request head gets 431.
 const MAX_HEAD: usize = 16 * 1024;
+
+/// How long a finished connection waits for the peer to end after our FIN, discarding what it sends (the same wait as
+/// Node's `req._dump()`, but bounded: a hostile client pins a socket for at most this long, and for at most
+/// `LINGER_BYTES` of input). A client still uploading after it gets the reset an immediate close would have sent.
+const LINGER: Duration = Duration::from_secs(2);
 
 type Hyper = http1::Connection<UvStream, Svc>;
 
@@ -58,6 +64,8 @@ impl ConnWake {
 pub struct Idle {
   waiting: Cell<bool>,
   fired: Cell<bool>,
+  /// The request in flight left part of its body to the `Upload` task: the reply must check whether it was read.
+  pub streamed: Cell<bool>,
 }
 
 impl Idle {
@@ -111,6 +119,8 @@ pub struct Conn {
   shutdown: Cell<bool>,
   /// Graceful close asked: only a stalled request head can still expire.
   closing: Cell<bool>,
+  /// Hyper is done and our FIN is out: input is discarded until the peer ends or this deadline.
+  linger_until: Cell<Option<Instant>>,
 }
 
 impl Conn {
@@ -143,6 +153,7 @@ impl Conn {
       closed: Cell::new(false),
       shutdown: Cell::new(false),
       closing: Cell::new(false),
+      linger_until: Cell::new(None),
     }));
     let w = wake.clone();
     let _ = st.on_kill.set(Box::new(move || w.kill()));
@@ -230,11 +241,20 @@ impl Conn {
 
   /// The next moment a timer of this connection could expire (RX-09 rules).
   pub(super) fn deadline(&self, t: &Timeouts) -> Option<std::time::Duration> {
+    if let Some(until) = self.linger_until.get() {
+      return Some(until.saturating_duration_since(Instant::now()));
+    }
     let at = self.st.deadline(t, self.closing.get())?;
     Some(at.saturating_duration_since(tokio::time::Instant::now()))
   }
 
   pub fn expire(&self, t: &Timeouts) {
+    if let Some(until) = self.linger_until.get() {
+      if Instant::now() >= until {
+        self.close();
+      }
+      return;
+    }
     match self.st.expired(t, self.closing.get()) {
       Some(Expired::Headers) => self.close(),
       Some(Expired::KeepAlive) => self.shutdown(),
@@ -242,10 +262,40 @@ impl Conn {
     }
   }
 
+  /// Hyper is done and every write is out: half-close and linger (a close with unread input sends RST, which can
+  /// destroy a reply the client has not read yet), then close. A graceful server close does not wait.
   fn maybe_close(&self) {
-    if self.done.get() && self.io.borrow().inflight() == 0 {
+    if !self.done.get() || self.io.borrow().inflight() != 0 {
+      return;
+    }
+    let lingering = self.linger_until.get().is_some();
+    if self.closing.get() || (lingering && self.io.borrow().linger_over()) || (!lingering && !self.begin_linger()) {
       self.close();
     }
+  }
+
+  /// Sends FIN and keeps reading to discard. False: the peer is gone already or the half-close failed.
+  fn begin_linger(&self) -> bool {
+    if !self.io.borrow_mut().discard_input() {
+      return false;
+    }
+    // SAFETY: the request is zeroed memory of libuv's own size, freed only in `on_shutdown`, which runs once, before
+    // the handle's close callback frees this connection (uv_close cancels a pending shutdown through it).
+    let started = unsafe {
+      let size = ffi::uv_req_size(ffi::UV_SHUTDOWN);
+      let req = ffi::alloc(size);
+      ffi::uv_req_set_data(req, std::ptr::from_ref(self).cast_mut().cast());
+      let rc = ffi::uv_shutdown(req, self.tcp, on_shutdown);
+      if rc < 0 {
+        ffi::free(req, size);
+      }
+      rc >= 0
+    };
+    if started {
+      self.linger_until.set(Some(Instant::now() + LINGER));
+      self.server.arm(LINGER);
+    }
+    started
   }
 
   /// Closes the handle now; pending writes are cancelled and `on_close` frees the connection.
@@ -279,6 +329,21 @@ pub fn guarded(h: *mut Handle, f: impl FnOnce(&Conn)) {
   // SAFETY: data is the Box<Conn> leaked by Conn::start, alive until its close callback.
   let conn = unsafe { &*ffi::uv_handle_get_data(h).cast::<Conn>() };
   if super::contain(|| f(conn)).is_err() {
+    conn.close();
+  }
+}
+
+extern "C" fn on_shutdown(req: *mut Req, status: c_int) {
+  // SAFETY: the data is the connection that started the shutdown; it is freed after this callback (see begin_linger).
+  let conn = unsafe { &*ffi::uv_req_get_data(req).cast::<Conn>() };
+  let r = super::contain(|| {
+    // SAFETY: allocated by begin_linger with this size.
+    unsafe { ffi::free(req, ffi::uv_req_size(ffi::UV_SHUTDOWN)) };
+    if status != 0 {
+      conn.close(); // the FIN failed, or uv_close cancelled it
+    }
+  });
+  if r.is_err() {
     conn.close();
   }
 }

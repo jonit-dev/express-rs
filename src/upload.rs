@@ -41,6 +41,7 @@ impl Upload {
     let (sink_tx, sink_rx) = oneshot::channel();
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let pull = Arc::new(Semaphore::new(0));
+    AbortSlot::set_body_open(&abort, true);
     // Not `tokio::spawn`: the libuv lane calls this from the V8 thread, which has no runtime context.
     crate::server::runtime().spawn(run(body, prefix, abort, sink_rx, pull.clone(), cancel_rx, deadline));
     Self {
@@ -115,10 +116,12 @@ async fn run(
       frame = body.frame(), if !done && queued < PREFETCH => match frame {
         None => {
           done = true;
+          AbortSlot::set_body_open(&abort, false);
           queue.push_back(Ok(None));
         }
         Some(Err(e)) => {
           done = true;
+          AbortSlot::set_body_open(&abort, false);
           AbortSlot::fire(&abort);
           queue.push_back(Err(e.to_string()));
         }

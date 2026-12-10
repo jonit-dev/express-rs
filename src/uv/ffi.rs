@@ -17,6 +17,7 @@ pub const UV_ASYNC: c_int = 1;
 pub const UV_TCP: c_int = 12;
 pub const UV_TIMER: c_int = 13;
 pub const UV_WRITE: c_int = 3;
+pub const UV_SHUTDOWN: c_int = 4;
 pub const UV_EOF: isize = -4095;
 #[cfg(target_os = "linux")]
 pub const UV_EAGAIN: c_int = -11;
@@ -52,6 +53,7 @@ pub type AllocCb = extern "C" fn(*mut Handle, usize, *mut Buf);
 pub type ReadCb = extern "C" fn(*mut Handle, isize, *const Buf);
 pub type ConnectionCb = extern "C" fn(*mut Handle, c_int);
 pub type WriteCb = extern "C" fn(*mut Req, c_int);
+pub type ShutdownCb = extern "C" fn(*mut Req, c_int);
 pub type CloseCb = extern "C" fn(*mut Handle);
 pub type AsyncCb = extern "C" fn(*mut Handle);
 pub type TimerCb = extern "C" fn(*mut Handle);
@@ -73,6 +75,7 @@ extern "C" {
   pub fn uv_read_stop(h: *mut Handle) -> c_int;
   pub fn uv_write(r: *mut Req, h: *mut Handle, bufs: *const Buf, n: u32, cb: WriteCb) -> c_int;
   pub fn uv_try_write(h: *mut Handle, bufs: *const Buf, n: u32) -> c_int;
+  pub fn uv_shutdown(r: *mut Req, h: *mut Handle, cb: ShutdownCb) -> c_int;
   pub fn uv_close(h: *mut Handle, cb: CloseCb);
   pub fn uv_ref(h: *mut Handle);
   pub fn uv_unref(h: *mut Handle);

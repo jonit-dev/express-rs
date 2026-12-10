@@ -32,10 +32,22 @@ pub struct AbortSlot {
   gone: bool,
   /// The request future ended: a later subscription would never fire, so it is not stored.
   done: bool,
+  /// A body upload was spawned and has not read the whole body off the connection: unread bytes may sit in the socket.
+  body_open: bool,
   cb: Option<AbortFn>,
 }
 
 impl AbortSlot {
+  /// Marks the request body as read off the connection (or no longer owed by the client).
+  pub fn set_body_open(slot: &Mutex<AbortSlot>, open: bool) {
+    panic::lock(slot).body_open = open;
+  }
+
+  /// The reply is going out while the client may still be sending the body.
+  pub fn body_open(slot: &Mutex<AbortSlot>) -> bool {
+    panic::lock(slot).body_open
+  }
+
   /// The client is gone: mark it and call the JS watcher once.
   pub fn fire(slot: &Mutex<AbortSlot>) {
     let mut slot = panic::lock(slot);

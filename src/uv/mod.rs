@@ -32,6 +32,7 @@ use std::{
 use http_body_util::Full;
 use hyper::{
   body::{Body, Bytes, Incoming},
+  header::{HeaderValue, CONNECTION},
   http::request::Parts,
   service::Service,
   Method, Response, StatusCode,
@@ -58,7 +59,7 @@ use crate::{
     Stage,
   },
   panic,
-  request::{AbortGuard, Outcome, Reply, Request, RequestBody},
+  request::{AbortGuard, AbortSlot, Outcome, Reply, Request, RequestBody},
   server::{
     bind, build, build_parts, guarded, left, plain, run_stages, runtime, stream_response, ListenInfo, Native, Notify,
     ResBody, JS_DISPATCHES,
@@ -417,7 +418,7 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
     other => other,
   };
   guard.armed = false;
-  Ok(left(match outcome {
+  let mut res = match outcome {
     Ok(Outcome::Reply(reply)) if reply.compress && server.native.compressor().is_some() => {
       Box::pin(compress_reply(&server.native, choice, reply)).await
     }
@@ -425,7 +426,13 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
     // An Err makes hyper drop the connection, as socket.destroy() does in Node.
     Ok(Outcome::Destroy) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
     _ => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
-  }))
+  };
+  // The handler answered before the client finished its upload: say the connection ends, as Node does. The lane
+  // then half-closes and discards the rest of the upload (`Conn::begin_linger`).
+  if idle.streamed.take() && AbortSlot::body_open(&guard.slot) {
+    res.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
+  }
+  Ok(left(res))
 }
 
 /// The body JS gets. What has already arrived (a small POST sent in one go) goes whole, so `req` reads it with no
@@ -472,6 +479,7 @@ async fn take_body(
     .filter(|b| !b.is_empty());
   } else {
     out.stream = Some(body);
+    idle.streamed.set(true);
     out.prefix = frames;
     out.deadline = limit.map(|d| Deadline {
       at: tokio::time::Instant::now() + d,

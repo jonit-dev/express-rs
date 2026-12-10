@@ -25,6 +25,8 @@ use crate::conn::ConnState;
 /// Bytes hyper may leave unread (or libuv may hold unwritten) before the lane pushes back.
 const HIGH_WATER: usize = 64 * 1024;
 const SCRATCH: usize = 64 * 1024;
+/// Input a lingering connection discards (see `Conn::begin_linger`) before it closes anyway.
+pub const LINGER_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct Io {
   tcp: *mut Handle,
@@ -36,6 +38,9 @@ pub struct Io {
   reading: bool,
   inflight: usize,
   werr: Option<io::Error>,
+  /// The connection is over and lingers: input is counted and dropped, hyper reads no more.
+  discard: bool,
+  discarded: usize,
   /// Feeds the connection's timers (RX-09 rules, see `crate::conn`).
   st: Arc<ConnState>,
 }
@@ -54,6 +59,8 @@ impl Io {
       reading: false,
       inflight: 0,
       werr: None,
+      discard: false,
+      discarded: 0,
       st,
     }
   }
@@ -64,6 +71,20 @@ impl Io {
 
   pub fn inflight(&self) -> usize {
     self.inflight
+  }
+
+  /// Switches to discarding input and keeps reading until the peer ends. False: the peer is gone already.
+  pub fn discard_input(&mut self) -> bool {
+    self.discard = true;
+    self.rbuf = Vec::new();
+    self.roff = 0;
+    self.start_reading();
+    !self.eof && self.rerr.is_none()
+  }
+
+  /// A lingering connection has nothing left to wait for: the peer ended or errored, or sent too much.
+  pub fn linger_over(&self) -> bool {
+    self.eof || self.rerr.is_some() || self.discarded > LINGER_BYTES
   }
 
   pub fn start_reading(&mut self) {
@@ -89,6 +110,10 @@ impl Io {
     if nread > 0 {
       // SAFETY: libuv filled `nread` bytes at buf.base, our scratch buffer.
       let data = unsafe { std::slice::from_raw_parts((*buf).base.cast::<u8>(), nread as usize) };
+      if self.discard {
+        self.discarded += nread as usize;
+        return;
+      }
       self.st.note_read();
       // Drop what hyper already took, so the buffer holds unread bytes only (< HIGH_WATER + SCRATCH)
       // even when a pipelining client keeps it from ever draining to empty (agy RX-21 gate).
