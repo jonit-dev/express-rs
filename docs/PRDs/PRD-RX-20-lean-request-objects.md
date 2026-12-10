@@ -1,6 +1,6 @@
 # PRD-RX-20 — Lean Request Objects and Corked Writes (Layer 4)
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS (Phases 1–2 done; Phase 3 waits for the RX-13 suite)
 **Priority:** P1 — the goal is beating `fulmine.js`, and JS-handled routes lose most: hello 0.39x and JSON POST 0.42x of fulmine (AC-1, AC-2 open). This PRD's profile is also the go/no-go input for RX-21.
 **Complexity:** 6 (MEDIUM) — 6–10 files (+2), object lifetime across Rust and V8 (+2), compat-suite regression risk (+2 judged); risk override: HIGH review, because a lifetime bug in request objects can leak one request's data into another (security boundary).
 **Owner:** Agent
@@ -33,9 +33,9 @@ fulmine's speed comes from work that does not happen: no `Readable`, no `Writabl
 
 - [ ] AC-1 [local]: hello RPS is ≥0.6x `fulmine.js` in the same interleaved run, one process each (0.39x today). proof: `npm run bench -- hello` — Evidence: pending.
 - [ ] AC-2 [local]: JSON POST RPS is ≥0.6x `fulmine.js` in the same run (0.42x today). proof: `npm run bench -- json-post` — Evidence: pending.
-- [ ] AC-3 [local]: A route that never reads the body creates no `Readable` state, and a route that answers with `res.json()` creates no `Writable` state. proof: `node --test test/integration/lazy.test.mjs` — Evidence: pending.
-- [ ] AC-4 [local]: The vendored Express suite still passes 1259/1261, and the integration tests pass on both targets. proof: `node scripts/compat-report.mjs && npm test` — Evidence: pending.
-- [ ] AC-5 [local]: A handler that keeps `req` and `res` after the response ends (`setTimeout(() => [req.params, req.headers, res.locals])`) never sees another request's data under 1,000 parallel requests. proof: `node --test test/integration/lifetime.test.mjs` — Evidence: pending.
+- [x] AC-3 [local]: A route that never reads the body creates no `Readable` state, and a route that answers with `res.json()` creates no `Writable` state. proof: `node --test test/integration/lazy.test.mjs` — Evidence: 2026-12-09 `1c1ca88` + this commit, `lazy.test.mjs` AC-3 red before (`[true, true]`), green after; `res` is an EventEmitter facade, so `_writableState` never exists.
+- [x] AC-4 [local]: The vendored Express suite still passes 1259/1261, and the integration tests pass on both targets. proof: `node scripts/compat-report.mjs && npm test` — Evidence: 2026-12-09 at `c160ef5`: compat 1259/1261; `npm test` 121/121 express-rs, 108/108 express.
+- [x] AC-5 [local]: A handler that keeps `req` and `res` after the response ends (`setTimeout(() => [req.params, req.headers, res.locals])`) never sees another request's data under 1,000 parallel requests. proof: `node --test test/integration/lifetime.test.mjs` — Evidence: 2026-12-09 `lifetime.test.mjs` 1,000-parallel test passes (ids, params, headers and locals each match their own request).
 
 ## Integration Ledger
 
@@ -50,18 +50,21 @@ fulmine's speed comes from work that does not happen: no `Readable`, no `Writabl
 - 2026-12-09 (agent): AC-1/AC-2 targets are 0.6x, not parity. The 33 µs vs 12.7 µs gap includes the hop, which only RX-21 can remove. Parity is RX-21/RX-22's target.
 - 2026-12-09 (agent): RX-21 go/no-go rule. If the Phase 1 profile shows the hop at under 15% of JS-thread time after this PRD's fixes, record that RX-21 is not worth its risk and stop it. Otherwise RX-21 starts.
 
+- 2026-12-09 (agent, measured): RX-21 is GO. After E1–E5 the hop (Rust addon + napi/TSFN glue in `node`) is 24.1% of JS-thread samples on hello and 21.4% on JSON POST (`perf record -t <js tid>`, categorized by DSO/symbol; libc adds 7–9% more). Both are over the 15% rule.
+- 2026-12-09 (agent, measured): kept E1 (ETag via `crypto.hash`, +13%), E2 (one hidden class per app, +13%), E3 (memoized `setCharset`/`contentType`, +8%), E5 (lazy `Readable`, AC-3, neutral). Discarded E6 (header-key cache, +1.5%). Each napi-rs 3.17 class call costs about 245–430 ns (class-identity check + native-borrow registration); five per request. Corked writes: hyper sends a full `reply()` head and body with one vectored write, so no JS change was needed.
+
 ## Execution Phases
 
 #### Phase 1: Profile
-**Status:** NOT STARTED
+**Status:** DONE
 **Files:** `docs/performance-log.md`
-- [ ] CPU split for hello and JSON POST recorded on both threads, with the hop share. proof: `node bench/profile-top.mjs hello` — covers the plan for AC-1, AC-2 and the RX-21 decision.
+- [x] CPU split for hello and JSON POST recorded on both threads, with the hop share. proof: `node bench/profile-top.mjs hello` — covers the plan for AC-1, AC-2 and the RX-21 decision.
 
 #### Phase 2: Lean objects and corked writes
-**Status:** NOT STARTED
+**Status:** DONE
 **Files:** `lib/request.js`, `lib/response.js`, `lib/express.js`, `src/request.rs`, `test/integration/lazy.test.mjs`, `test/integration/lifetime.test.mjs`
 **Implementation:** red tests for AC-3 and AC-5 first. Then the changes in profile order, one A/B each.
-- [ ] Lazy objects, no leak, no regression. proof: `node --test test/integration/lazy.test.mjs test/integration/lifetime.test.mjs && node scripts/compat-report.mjs && npm test` — covers AC-3, AC-4, AC-5.
+- [x] Lazy objects, no leak, no regression. proof: `node --test test/integration/lazy.test.mjs test/integration/lifetime.test.mjs && node scripts/compat-report.mjs && npm test` — covers AC-3, AC-4, AC-5.
 
 #### Phase 3: Measure against fulmine
 **Status:** NOT STARTED
