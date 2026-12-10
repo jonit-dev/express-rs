@@ -82,8 +82,8 @@ test('a 401 sent before the upload is read keeps the keep-alive client working',
   }
 })
 
-// The Tokio lane adds it only when hyper sees the body dropped before the reply (about 95% of the time).
-test('the reply to an unread upload carries Connection: close, as Node does', { skip: !onUv }, async () => {
+// Real Express consumes the upload and keeps keep-alive; the Rust lanes drop an unread upload and close cleanly.
+test('the reply to an unread upload carries Connection: close, as Node does', { skip: isExpress }, async () => {
   const s = await server()
   try {
     let closing = 0

@@ -11,7 +11,7 @@ use std::{
 use futures_util::FutureExt;
 use http_body_util::{BodyExt, Full};
 use hyper::{
-  body::{Bytes, Incoming},
+  body::{Body, Bytes, Incoming},
   header::{HeaderName, HeaderValue},
   service::service_fn,
   Method, Response, StatusCode,
@@ -39,7 +39,7 @@ use crate::{
     Stage,
   },
   panic,
-  request::{AbortGuard, Outcome, Reply, Request, RequestBody},
+  request::{AbortGuard, AbortSlot, Outcome, Reply, Request, RequestBody},
   stream::{self, ChanBody},
 };
 
@@ -478,6 +478,19 @@ pub(crate) async fn guarded(fut: impl Future<Output = io::Result<Response<ResBod
   }
 }
 
+fn match_route(shared: &Shared, parts: &hyper::http::request::Parts) -> Option<(usize, Vec<(String, String)>)> {
+  shared.routers.get(&parts.method).and_then(|r| {
+    r.at(parts.uri.path()).ok().map(|m| {
+      let params = m
+        .params
+        .iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect::<Vec<_>>();
+      (*m.value, params)
+    })
+  })
+}
+
 async fn handle(
   shared: Arc<Shared>,
   st: Arc<ConnState>,
@@ -488,16 +501,7 @@ async fn handle(
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
   let (parts, body) = req.into_parts();
-  let found = shared.routers.get(&parts.method).and_then(|r| {
-    r.at(parts.uri.path()).ok().map(|m| {
-      let params = m
-        .params
-        .iter()
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect::<Vec<_>>();
-      (*m.value, params)
-    })
-  });
+  let found = match_route(&shared, &parts);
   let mut native_miss = 0;
   if found.is_none() {
     match run_stages(&shared.native, &parts).await {
@@ -514,6 +518,8 @@ async fn handle(
   let choice = shared.native.compressor().map(|_| Compressor::choose(&parts));
   let head_req = parts.method == Method::HEAD;
 
+  let check_unread =
+    parts.version != hyper::Version::HTTP_2 && body.stream.as_ref().is_some_and(|b| !b.is_end_stream());
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
     slot: Default::default(),
@@ -556,15 +562,21 @@ async fn handle(
     other => other,
   };
   guard.armed = false;
-  match outcome {
+  let mut res = match outcome {
     Ok(Ok(Outcome::Reply(reply))) => {
       let gzip = shared.native.compressor().filter(|_| reply.compress);
-      Ok(left(compress(gzip, choice.as_ref(), build(reply)).await))
+      compress(gzip, choice.as_ref(), build(reply)).await
     }
     // An Err from the service makes hyper drop the connection, as socket.destroy() does in Node.
-    Ok(Ok(Outcome::Destroy)) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
-    _ => Ok(left(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))),
+    Ok(Ok(Outcome::Destroy)) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
+    _ => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+  };
+  if check_unread && AbortSlot::body_open(&guard.slot) {
+    res
+      .headers_mut()
+      .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
   }
+  Ok(left(res))
 }
 
 /// RX-08: the head as JS set it, the body from the stream channel (compressed per chunk when the
