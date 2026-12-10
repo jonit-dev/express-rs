@@ -46,3 +46,7 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 - Change: new `lib/prematch.js`, one call in `dispatch` (`lib/express.js`). Each simple route layer (literal segments, whole-segment `:params`) answers `match()` through a per-router trie walked once per distinct path; candidates still run Express's own `match()`, so results are exact (rewrites, `next('route')`, OPTIONS, case, trailing slash, mounted routers, routes added after listen). Test: `test/integration/prematch.test.mjs` (red before: 988 `match` calls for `/r987/42`; green after: ≤2).
 - Before -> after: 1,000 routes, `GET /r987/42`: 6,473 → 22,491 RPS (paired 3.86x; real Express 5,853, so 3.84x Express). hello 44,367 → 43,476 (paired 0.980x, inside the round spread 33.2k–47.3k). 4–6 rounds × 5 s, order alternated, load 8–9/24, base `31d5060`. Tests 125/125 + 111/111, compat 1259/1261.
 - Next top cost on this row: the router still iterates all 1,000 layers (one cheap `match` call each, about 20 µs per request). Removing the loop needs a compiled dispatch (RX-21 compiled-route table), not a filtered stack: a filtered stack breaks `req.url` rewrites.
+
+### 2026-12-09: pre-match marks candidates with an epoch number instead of a Set: KEEP
+- Change: `lib/prematch.js` — the trie walk stamps candidate layers with `++epoch`; each layer compares one integer instead of a `Set.has`.
+- Before -> after: 1,000 routes 25,489 → 27,739 RPS, paired 1.155x (6 rounds, order alternated, load 6.6–8/24, base `525bd5b`). Prematch tests 4/4; `npm test` below.
