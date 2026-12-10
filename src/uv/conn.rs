@@ -7,7 +7,6 @@ use std::{
   ffi::c_int,
   future::Future,
   net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-  panic::{catch_unwind, AssertUnwindSafe},
   pin::Pin,
   rc::Rc,
   sync::{
@@ -182,24 +181,27 @@ impl Drop for InPoll<'_> {
 pub fn guarded(h: *mut Handle, f: impl FnOnce(&Conn)) {
   // SAFETY: data is the Box<Conn> leaked by Conn::start, alive until its close callback.
   let conn = unsafe { &*ffi::uv_handle_get_data(h).cast::<Conn>() };
-  if catch_unwind(AssertUnwindSafe(|| f(conn))).is_err() {
+  if super::contain(|| f(conn)).is_err() {
     conn.close();
   }
 }
 
 extern "C" fn on_close(h: *mut Handle) {
-  // A panic here is logged by the panic hook and must not unwind into libuv; the handle is freed first.
-  let _ = catch_unwind(AssertUnwindSafe(|| {
-    // SAFETY: the last libuv callback for this handle; every write callback ran before it.
-    let conn = unsafe { Box::from_raw(ffi::uv_handle_get_data(h).cast::<Conn>()) };
+  // A panic here is logged by the panic hook and must not unwind into libuv. Each step has its
+  // own guard, so the server still learns that the connection is gone (`check_drained`).
+  // SAFETY: the last libuv callback for this handle; every write callback ran before it.
+  let conn = unsafe { Box::from_raw(ffi::uv_handle_get_data(h).cast::<Conn>()) };
+  let server = conn.server.clone();
+  let _ = super::contain(|| {
     conn.wake.conn.store(std::ptr::null_mut(), Ordering::Release);
-    let server = conn.server.clone();
     // SAFETY: allocated by accept with this size.
     unsafe { ffi::free(h, ffi::uv_handle_size(ffi::UV_TCP)) };
     server.remove(&*conn);
-    drop(conn);
-    server.check_drained();
-  }));
+    #[cfg(feature = "test-hooks")]
+    crate::panic::fire_uv_close();
+  });
+  let _ = super::contain(move || drop(conn));
+  let _ = super::contain(|| server.check_drained());
 }
 
 /// The peer of an accepted socket; unspecified when libuv cannot say.

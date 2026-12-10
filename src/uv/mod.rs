@@ -9,6 +9,7 @@
 mod conn;
 mod ffi;
 mod stream;
+mod tier0;
 
 use std::{
   cell::{Cell, RefCell},
@@ -41,11 +42,13 @@ use tokio::sync::oneshot;
 use self::{
   conn::{peer_addr, Conn, ConnWake},
   ffi::Handle,
+  tier0::{AppRefs, NotFound, Routes, Tier0},
 };
 use crate::{
+  native::cors::CorsSpec,
   panic,
   request::{AbortSlot, Outcome, Request, RequestBody},
-  server::{bind, build, plain, ListenInfo, Notify},
+  server::{bind, build, plain, ListenInfo, Notify, JS_DISPATCHES},
 };
 
 /// Buffered request body cap on this lane (the Tokio lane streams larger ones).
@@ -73,6 +76,16 @@ impl WakeQueue {
   }
 }
 
+/// `catch_unwind` for libuv callbacks. They run on the V8 thread, so a caught panic also clears that thread's
+/// panic mark: otherwise the next ordinary native error would be reported as `ERR_RX_PANIC`.
+pub(crate) fn contain<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
+  let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+  if r.is_err() {
+    crate::panic::take_panic();
+  }
+  r
+}
+
 extern "C" fn on_async(h: *mut Handle) {
   // SAFETY: data is the Arc<WakeQueue> leaked by Server::start, released in on_async_closed.
   let queue = unsafe { &*ffi::uv_handle_get_data(h).cast::<WakeQueue>() };
@@ -81,7 +94,7 @@ extern "C" fn on_async(h: *mut Handle) {
     let conn = w.conn();
     if !conn.is_null() {
       // SAFETY: the pointer is nulled before the connection is freed, on this thread.
-      if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*conn).drive() })).is_err() {
+      if contain(|| unsafe { (*conn).drive() }).is_err() {
         // SAFETY: as above; a panic ends only this connection.
         unsafe { (*conn).close() };
       }
@@ -90,11 +103,14 @@ extern "C" fn on_async(h: *mut Handle) {
 }
 
 extern "C" fn on_async_closed(h: *mut Handle) {
-  // SAFETY: the Arc leaked by Server::start; the handle memory came from ffi::alloc.
-  unsafe {
-    drop(Arc::from_raw(ffi::uv_handle_get_data(h).cast::<WakeQueue>()));
-    ffi::free(h, ffi::uv_handle_size(ffi::UV_ASYNC));
-  }
+  // A panic here would unwind into libuv; the hook has logged it, and a leaked handle is the worst outcome.
+  let _ = contain(|| {
+    // SAFETY: the Arc leaked by Server::start; the handle memory came from ffi::alloc.
+    unsafe {
+      drop(Arc::from_raw(ffi::uv_handle_get_data(h).cast::<WakeQueue>()));
+      ffi::free(h, ffi::uv_handle_size(ffi::UV_ASYNC));
+    }
+  });
 }
 
 /// One listening server. Lives on the loop thread; connections and the listener hold an `Rc`.
@@ -109,6 +125,7 @@ pub struct Server {
   finished: Cell<bool>,
   drained: RefCell<Vec<Notify>>,
   queue: Arc<WakeQueue>,
+  tier0: Tier0,
 }
 
 impl Server {
@@ -147,6 +164,7 @@ impl Server {
 
   /// Calls the JS dispatch with the request, on this stack. False: it could not run.
   fn call_js(&self, request: Request) -> bool {
+    JS_DISPATCHES.fetch_add(1, Ordering::Relaxed);
     let env = self.env;
     // SAFETY: we are on the loop (V8) thread inside a libuv callback, as napi_make_callback requires.
     unsafe {
@@ -187,7 +205,7 @@ impl Server {
 }
 
 extern "C" fn on_listener_closed(h: *mut Handle) {
-  let _ = std::panic::catch_unwind(|| {
+  let _ = contain(|| {
     // SAFETY: the Rc leaked by listen(); the handle memory came from ffi::alloc.
     let server = unsafe {
       let server = Rc::from_raw(ffi::uv_handle_get_data(h).cast::<Server>());
@@ -200,7 +218,7 @@ extern "C" fn on_listener_closed(h: *mut Handle) {
 }
 
 extern "C" fn on_connection(h: *mut Handle, status: i32) {
-  let _ = std::panic::catch_unwind(|| {
+  let _ = contain(|| {
     if status < 0 {
       return;
     }
@@ -227,8 +245,8 @@ extern "C" fn on_connection(h: *mut Handle, status: i32) {
 }
 
 extern "C" fn on_refused(h: *mut Handle) {
-  // SAFETY: allocated by on_connection with this size.
-  unsafe { ffi::free(h, ffi::uv_handle_size(ffi::UV_TCP)) };
+  // SAFETY: allocated by on_connection with this size. Freeing cannot panic; the guard is for the contract.
+  let _ = contain(|| unsafe { ffi::free(h, ffi::uv_handle_size(ffi::UV_TCP)) });
 }
 
 /// hyper's service: one JS dispatch per request.
@@ -268,6 +286,9 @@ async fn handle(
   req: hyper::Request<Incoming>,
 ) -> io::Result<Response<Full<Bytes>>> {
   let (parts, body) = req.into_parts();
+  if let Some(res) = server.tier0.answer(&parts) {
+    return Ok(res);
+  }
   let buffered = if body.is_end_stream() {
     None
   } else {
@@ -309,6 +330,8 @@ async fn handle(
 pub struct UvServer {
   handler: napi_ref,
   server: Option<Rc<Server>>,
+  /// Filled by `addCors` / `setTier0` before `listen()`, which hands it to the `Server`.
+  tier0: Tier0,
 }
 
 #[napi]
@@ -318,6 +341,7 @@ impl UvServer {
     Self {
       handler: ptr::null_mut(),
       server: None,
+      tier0: Tier0::default(),
     }
   }
 
@@ -330,6 +354,43 @@ impl UvServer {
       let value = ToNapiValue::to_napi_value(env.raw(), handler)?;
       check(sys::napi_create_reference(env.raw(), value, 1, &mut self.handler))
     }
+  }
+
+  /// A leading `cors()` layer: its preflight is answered without JS.
+  #[napi(catch_unwind)]
+  pub fn add_cors(&mut self, spec: CorsSpec) {
+    self.tier0.cors.get_or_insert(spec); // the first leading cors() layer answers, as in Express
+  }
+
+  /// Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).
+  /// `paths`: the route paths when the app holds only simple routes, which enables the native 404.
+  #[napi(catch_unwind)]
+  pub fn set_tier0(
+    &mut self,
+    env: Env,
+    router: Object<'_>,
+    settings: Object<'_>,
+    paths: Option<Vec<String>>,
+  ) -> Result<()> {
+    // SAFETY: both are live objects of this env.
+    let app = unsafe {
+      let (r, s) = (
+        ToNapiValue::to_napi_value(env.raw(), router)?,
+        ToNapiValue::to_napi_value(env.raw(), settings)?,
+      );
+      AppRefs::new(env.raw(), r, s).ok_or_else(|| Error::from_reason("cannot reference the app"))?
+    };
+    let layers = app
+      .read()
+      .ok_or_else(|| Error::from_reason("cannot read the app router"))?
+      .0;
+    self.tier0.not_found = paths.map(|paths| {
+      let mut routes = Routes::default();
+      paths.iter().for_each(|p| routes.insert(p));
+      NotFound { routes, layers }
+    });
+    self.tier0.app = Some(app);
+    Ok(())
   }
 
   /// Drops this object's reference to the JS dispatch (a strong root to the whole app).
@@ -358,7 +419,7 @@ impl UvServer {
       check(sys::napi_get_reference_value(env.raw(), self.handler, &mut value))?;
       check(sys::napi_create_reference(env.raw(), value, 1, &mut own))?;
     }
-    let server = start(env.raw(), own, std_listener)?;
+    let server = start(env.raw(), own, std_listener, std::mem::take(&mut self.tier0))?;
     self.server = Some(server);
     Ok(ListenInfo {
       address: local.ip().to_string(),
@@ -438,7 +499,7 @@ fn check(status: sys::napi_status) -> Result<()> {
 }
 
 /// Registers the listening socket and the wake handle on Node's loop.
-fn start(env: napi_env, handler: napi_ref, std_listener: std::net::TcpListener) -> Result<Rc<Server>> {
+fn start(env: napi_env, handler: napi_ref, std_listener: std::net::TcpListener, tier0: Tier0) -> Result<Rc<Server>> {
   // SAFETY: loop-thread FFI; every handle is zeroed memory of libuv's own size, freed in its close callback.
   unsafe {
     let (mut lp, mut name, mut ctx) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
@@ -481,6 +542,7 @@ fn start(env: napi_env, handler: napi_ref, std_listener: std::net::TcpListener) 
       finished: Cell::new(false),
       drained: RefCell::new(Vec::new()),
       queue,
+      tier0,
     });
     let l = ffi::alloc(ffi::uv_handle_size(ffi::UV_TCP));
     ffi::uv_handle_set_data(l, Rc::into_raw(server.clone()).cast_mut().cast());

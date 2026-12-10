@@ -118,3 +118,18 @@ test('header injection: an array value changed after setHeader is checked again 
     await s.close()
   }
 })
+
+// agy RX-21 core gate #3: listen() must not create the router early. Express builds it on first use, with
+// the routing settings of that moment, so settings enabled after listen() still apply.
+test('case sensitive routing enabled after listen() applies to routes added later', async () => {
+  const app = express()
+  const s = await start(app)
+  try {
+    app.enable('case sensitive routing')
+    app.get('/Users', (req, res) => res.send('ok'))
+    assert.equal((await fetch(`${s.base}/Users`)).status, 200)
+    assert.equal((await fetch(`${s.base}/users`)).status, 404)
+  } finally {
+    await s.close()
+  }
+})
