@@ -66,3 +66,31 @@ test('a chunked JSON body (no Content-Length) still parses', async () => {
     await s.close()
   }
 })
+
+test('AC-7: urlencoded keeps body-parser depth and parameterLimit (CVE-2024-45590)', async () => {
+  const app = express()
+  app.use(express.urlencoded({ extended: true }))
+  app.post('/echo', (req, res) => res.json({ keys: Object.keys(req.body).length }))
+  app.use((err, req, res, next) => res.status(err.status).json({ type: err.type }))
+  const s = await start(app)
+  try {
+    const before = streams()
+    const deep = `${'a'.repeat(1)}${'[b]'.repeat(40)}=1`
+    let r = await post(s.base, deep, 'application/x-www-form-urlencoded')
+    assert.equal(r.status, 400)
+    assert.deepEqual(await r.json(), { type: 'querystring.parse.rangeError' })
+    const many = Array.from({ length: 1001 }, (_, i) => `k${i}=1`).join('&')
+    r = await post(s.base, many, 'application/x-www-form-urlencoded')
+    assert.equal(r.status, 413)
+    assert.deepEqual(await r.json(), { type: 'parameters.too.many' })
+    r = await post(
+      s.base,
+      Array.from({ length: 1000 }, (_, i) => `k${i}=1`).join('&'),
+      'application/x-www-form-urlencoded',
+    )
+    assert.deepEqual(await r.json(), { keys: 1000 })
+    if (!isExpress) assert.equal(streams() - before, 0)
+  } finally {
+    await s.close()
+  }
+})
