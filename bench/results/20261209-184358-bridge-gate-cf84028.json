@@ -1,0 +1,46 @@
+{
+  "suite": "bridge-gate",
+  "date": "2026-12-09",
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "dirty": false,
+  "recordedAt": "2026-12-09T18:43:58-07:00",
+  "commit": "cf84028",
+  "load": 26,
+  "node": "v24.22.1",
+  "source": "docs/PRDs/done/PRD-RX-01-rust-v8-bridge-go-no-go.md (Decisions, gate table)",
+  "note": "Bare Rust bridge (no Express shim) vs stock express. Machine loaded (load avg 26 on 24 threads); PRD calls the ratio indicative. p99 not recorded. RSS is 10-20 s mean to last-10 s mean, run 3.",
+  "oha": {
+    "connections": 500,
+    "durationSec": 30,
+    "runs": 3,
+    "flags": "-c 500 -z 30s -w",
+    "aggregate": "median"
+  },
+  "workloads": [
+    {
+      "key": "bridge",
+      "name": "Bare bridge GET /users/:id",
+      "express": {
+        "rps": 12394,
+        "p99Ms": null,
+        "errors": 0,
+        "runsRps": [10959, 12394, 15206],
+        "rssMb": {
+          "early": 125,
+          "late": 117
+        }
+      },
+      "expressRs": {
+        "rps": 76003,
+        "p99Ms": null,
+        "errors": 0,
+        "runsRps": [74140, 76003, 77490],
+        "rssMb": {
+          "early": 163,
+          "late": 161
+        }
+      }
+    }
+  ]
+}

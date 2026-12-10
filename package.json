@@ -31,6 +31,7 @@
     "test": "node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs' && TARGET=express node --test 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'",
     "lint": "biome check . && cargo fmt --check && cargo clippy -- -D warnings",
     "format": "biome check --write . && cargo fmt",
+    "dashboard": "npm --prefix dashboard install --no-audit --no-fund --silent && npm --prefix dashboard run dev",
     "check": "npm run lint && cargo test --lib && npm run build:debug && npm test"
   },
   "devDependencies": {

@@ -1,0 +1,63 @@
+{
+  "suite": "workloads",
+  "date": "2026-12-09",
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "dirty": false,
+  "recordedAt": "2026-12-09T20:28:05-07:00",
+  "commit": "575882e",
+  "load": 21.1,
+  "source": "docs/PRDs/done/PRD-RX-03-rust-native-hot-path-middleware.md (Phase 3 table)",
+  "note": "Rerun after the composition fixes. The PRD kept the CPU/load line from the first run, so load 21.1 is carried over, not re-measured.",
+  "oha": {
+    "connections": 100,
+    "durationSec": 10,
+    "runs": 3,
+    "flags": "-c 100 -z 10s",
+    "aggregate": "median"
+  },
+  "workloads": [
+    {
+      "key": "static",
+      "name": "Static asset (3.1 KB CSS)",
+      "express": {
+        "rps": 12570,
+        "p99Ms": 15.5,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 75351,
+        "p99Ms": 4.5,
+        "errors": 0
+      }
+    },
+    {
+      "key": "json",
+      "name": "JSON POST echo",
+      "express": {
+        "rps": 14607,
+        "p99Ms": 10.3,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 28716,
+        "p99Ms": 6.4,
+        "errors": 0
+      }
+    },
+    {
+      "key": "api",
+      "name": "CORS + gzip + JSON + route",
+      "express": {
+        "rps": 9771,
+        "p99Ms": 16.5,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 22320,
+        "p99Ms": 7.1,
+        "errors": 0
+      }
+    }
+  ]
+}
