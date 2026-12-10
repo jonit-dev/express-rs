@@ -107,3 +107,4 @@ These FRs contradict decisions recorded in the roadmap or a PRD. The new PRDs fo
 | [RX-21 libuv lane: spike and core](PRDs/PRD-RX-21-libuv-lane-spike-and-core.md) | FR-2.1 (C6), beat-fulmine (Layer 2) | P1 |
 | [RX-22 libuv lane: parity and cutover](PRDs/PRD-RX-22-libuv-lane-parity-and-cutover.md) | FR-4.1, FR-4.3, FR-4.5 on the new lane | P1 |
 | [RX-23 Offload pool with batched return](PRDs/PRD-RX-23-offload-pool-batched-return.md) | FR-3.1..FR-3.3 on the new lane, beat-fulmine (Layer 3) | P1 |
+| [RX-24 100k idle streams in less RAM than Go](PRDs/PRD-RX-24-stream-ram-beat-go.md) | FR-4.2 at scale, beat Go `net/http` on RAM per stream | P2 |

@@ -40,6 +40,7 @@
 | RX-21 | [libuv lane: spike and core](PRD-RX-21-libuv-lane-spike-and-core.md) (Layer 2) | Agent | 2–4 days | RX-20 (go), RX-15 | One binary on Node 22/24/26 + musl; hello and JSON POST ≥1.0x fulmine |
 | RX-22 | [libuv lane: parity and cutover](PRD-RX-22-libuv-lane-parity-and-cutover.md) (Layer 2) | Agent | 2–3 days | RX-21, RX-23, RX-09 | Integration + compat suites green on the lane; default for plain HTTP |
 | RX-23 | [Offload pool with batched return](PRD-RX-23-offload-pool-batched-return.md) (Layer 3) | Agent | 1–2 days | RX-21, RX-15 | Native middleware on the lane; CORS + gzip + JSON ≥1.5x fulmine |
+| RX-24 | [100k idle streams in less RAM than Go](PRD-RX-24-stream-ram-beat-go.md) | Agent | 1–2 days | RX-16, RX-22 (RX-18 for WebSockets) | 100k idle SSE and WebSocket streams: RSS below Go `net/http`; CPU recorded |
 
 ## Order
 
@@ -72,6 +73,7 @@ flowchart LR
     RX14["RX-14 static"]
     RX16["RX-16 SSE memory"]
     RX18["RX-18 WebSockets"]
+    RX24["RX-24 stream RAM vs Go"]
   end
   subgraph W6["Wave 6 · opt-in"]
     RX17["RX-17 app.inject()"]
@@ -83,6 +85,8 @@ flowchart LR
   RX15 --> RX21 --> RX23 --> RX22 --> RX05
   RX20 -. "no-go: skip RX-21/22,<br/>keep RX-23 Phase 1" .-> RX05
   RX05 --> RX12 & RX14 & RX16 & RX18
+  RX16 --> RX24
+  RX18 -.-> RX24
   RX22 --> RX17 & RX19 & RX06
 ```
 
@@ -94,7 +98,7 @@ flowchart LR
 4. **RX-15** — after RX-20, because both edit `lib/request.js`. It owns fulmine's 1,000-route headline row.
 5. **RX-21 → RX-23 → RX-22** — the libuv lane, one at a time (all edit `src/server.rs`).
 6. **RX-05** — launch with the head-to-head numbers. On an RX-21 no-go, launch after RX-23 Phase 1.
-7. **Wave 5** (RX-12, RX-14, RX-16, RX-18), then **wave 6** (RX-17, RX-19, RX-06 Phases 2–3).
+7. **Wave 5** (RX-12, RX-14, RX-16, RX-18, then RX-24 after RX-16), then **wave 6** (RX-17, RX-19, RX-06 Phases 2–3).
 
 **Parallel lanes:** inside waves 2 and 3, run one PRD at a time, because they share `lib/request.js` and `src/server.rs`. RX-13 (bench files only) can run beside RX-11. In wave 5, RX-14 and RX-16 can run in parallel (different modules). RX-12 and RX-18 both edit the listener code, so they run in sequence.
 
