@@ -5,3 +5,4 @@ compat-report*.json
 .claude/worktrees/
 .afk/
 bench/go-workloads/go-workloads
+bench/go-sse/go-sse

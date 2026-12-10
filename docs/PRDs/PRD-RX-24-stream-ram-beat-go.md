@@ -1,6 +1,6 @@
 # PRD-RX-24 — 100k Idle Streams in Less RAM than Go
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS (Phase 1 harness ready; 100k baseline pending)
 **Priority:** P2 — the one row where express-rs can plausibly beat Go `net/http` (AC-3, AC-4). It backs the AI-streaming pitch: LLM token streams are many idle connections, so RAM per connection decides the box size. No user is blocked today.
 **Complexity:** 5 (MEDIUM) — 1–5 files (+1), per-connection state across Rust and V8 at 100k scale (+2), Go baseline across a build boundary (+1 judged), OS limits for 100k sockets (+1 judged); risk override: none.
 **Owner:** Agent
@@ -69,10 +69,10 @@ The 100k-stream test needs care on one machine: one source/destination IP pair g
 ## Execution Phases
 
 #### Phase 1: Go baseline at 100k
-**Status:** NOT STARTED
+**Status:** IN PROGRESS (harness ready; 100k baseline pending)
 **Files:** `bench/sse-hold.mjs`, `bench/go-sse/main.go`, `bench/go-sse/go.mod`
 **Implementation:** add the `go` and `fulmine` targets, the multi-address client, `VmRSS` reads and the 15 s heartbeat. Run all four targets at 100k on the current default lane to get the starting gap.
-- [ ] Four targets hold 100k streams and report per-stream RAM. proof: `cd bench/go-sse && go build ./... && N=100000 HOLD=60 node bench/sse-hold.mjs go express fulmine express-rs` — covers AC-1, AC-2.
+- [ ] Four targets hold 100k streams and report per-stream RAM. proof: `cd bench/go-sse && go build ./... && N=100000 HOLD=60 node bench/sse-hold.mjs go express fulmine express-rs` — covers AC-1, AC-2. (Harness & Go server implemented and smoke-tested at `N=100 HOLD=4 HEARTBEAT_MS=1000`; full `N=100000 HOLD=60` run pending.)
 
 #### Phase 2: Cut per-stream memory on the libuv lane
 **Status:** NOT STARTED
