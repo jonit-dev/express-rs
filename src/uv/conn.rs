@@ -322,6 +322,16 @@ impl Conn {
       unsafe { ffi::uv_close(self.tcp, on_close) };
     }
   }
+
+  /// Aborts a failed connection immediately: drops hyper's future (firing `AbortGuard`) and closes the handle.
+  pub fn abort(&self) {
+    self.aborted.set(true);
+    self.done.set(true);
+    if let Ok(mut slot) = self.fut.try_borrow_mut() {
+      *slot = None;
+    }
+    self.close();
+  }
 }
 
 /// Sets `in_poll` for the scope of one poll, and clears it on drop (unwind included).

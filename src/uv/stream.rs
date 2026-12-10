@@ -254,7 +254,7 @@ extern "C" fn on_read(h: *mut Handle, nread: isize, buf: *const Buf) {
 }
 
 impl Conn {
-  /// A write finished (or failed): free its share of the in-flight count, then re-poll.
+  /// A write finished (or failed): free its share of the in-flight count, then re-poll (or abort on error).
   pub fn write_done(&self, len: usize, status: i32) {
     {
       let mut io = self.io.borrow_mut();
@@ -266,7 +266,11 @@ impl Conn {
         io.st.note_write();
       }
     }
-    self.drive();
+    if status < 0 {
+      self.abort();
+    } else {
+      self.drive();
+    }
   }
 }
 
@@ -289,15 +293,18 @@ impl Read for UvStream {
       }
       return Poll::Ready(Ok(()));
     }
-    match io.rerr.take() {
-      Some(e) => Poll::Ready(Err(e)),
-      None if io.eof => Poll::Ready(Ok(())),
-      None => {
-        io.start_reading();
-        // uv_read_start failed: no read callback will come, so report it now instead of parking.
-        io.rerr.take().map_or(Poll::Pending, |e| Poll::Ready(Err(e)))
-      }
+    if let Some(e) = io.rerr.take().or_else(|| io.werr.take()) {
+      return Poll::Ready(Err(e));
     }
+    if io.eof {
+      return Poll::Ready(Ok(()));
+    }
+    if io.failed {
+      return Poll::Ready(Err(io::Error::new(io::ErrorKind::ConnectionAborted, "failed")));
+    }
+    io.start_reading();
+    // uv_read_start failed: no read callback will come, so report it now instead of parking.
+    io.rerr.take().map_or(Poll::Pending, |e| Poll::Ready(Err(e)))
   }
 }
 
@@ -307,8 +314,11 @@ impl Write for UvStream {
     if io.closed.get() {
       return Poll::Ready(Err(io::Error::new(io::ErrorKind::ConnectionAborted, "closed")));
     }
-    if let Some(e) = io.werr.take() {
+    if let Some(e) = io.werr.take().or_else(|| io.rerr.take()) {
       return Poll::Ready(Err(e));
+    }
+    if io.failed {
+      return Poll::Ready(Err(io::Error::new(io::ErrorKind::ConnectionAborted, "failed")));
     }
     // Backpressure: the write callback re-polls the connection once libuv has drained.
     if io.inflight >= HIGH_WATER {
