@@ -94,7 +94,10 @@ export declare class RustServer {
   close(): void
 }
 
-/** Test-only lane (chosen by `lib/express.js`, not a user option): same JS surface as `RustServer`. */
+/**
+ * Test-only lane (chosen by `lib/express.js`, not a user option): same JS surface as `RustServer`.
+ * It owns `handler`; each started `Server` takes its own reference, so neither deletes the other's.
+ */
 export declare class UvServer {
   constructor()
   /** The JS dispatch every request goes to (the Express shim's single entry point). */
