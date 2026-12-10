@@ -1,0 +1,54 @@
+{
+  "suite": "alpine-install",
+  "date": "2026-12-10",
+  "recordedAt": "2026-12-10T06:08:27.652Z",
+  "commit": "bed6917",
+  "dirty": true,
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "load": 6.7,
+  "node": "v24.22.1",
+  "source": "bench/alpine-install.sh",
+  "image": "node:22-alpine",
+  "tarballKb": 1488,
+  "lane": "tokio",
+  "pass": true,
+  "steps": {
+    "node": "v22.24.0 | 10.9.9 | x86_64",
+    "warm": {
+      "ms": 1573,
+      "code": 0,
+      "tail": "added 96 packages in 2s"
+    },
+    "install": {
+      "ms": 964,
+      "code": 0,
+      "tail": "added 96 packages in 896ms"
+    },
+    "request": {
+      "ms": 162,
+      "code": 0,
+      "tail": "200 {\"id\":\"7\"}"
+    },
+    "fulmineNoGit": {
+      "ms": 1742,
+      "code": 254,
+      "tail": "npm error code ENOENT | npm error syscall spawn git | npm error path git"
+    },
+    "fulmineGit": {
+      "ms": 15166,
+      "code": 0,
+      "tail": "added 59 packages in 15s"
+    },
+    "fulmineLoad": {
+      "ms": 74,
+      "code": 0,
+      "tail": ""
+    },
+    "fulmineRequest": {
+      "ms": 63,
+      "code": 1,
+      "tail": "\t\tthrow new Error('This version of uWS.js (v20.70.0) supports only Node.js versions 22, 24 and 26 on (glibc) Linux, macOS and Windows, on Tier 1 platforms (https://github.com/nodejs/node/blob/master/BUILDING.md#platform-list).\\n\\n' + e.toString()); | Error: This version of uWS.js (v20.70.0) supports only Node.js versions 22, 24 and 26 on (glibc) Linux, macOS and Windows, on Tier 1 platforms (https://github.com/nodejs/node/blob/master/BUILDING.md#platform-list). | Error: Error loading shared library ld-linux-x86-64.so.2: No such file or directory (needed by /f/node_modules/uWebSockets.js/uws_linux_x64_127.node)"
+    }
+  }
+}

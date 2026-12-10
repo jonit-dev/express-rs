@@ -1,6 +1,6 @@
 # PRD-RX-13 — Positioning Benchmark Suite
 
-**Status:** IN PROGRESS (Phase 1 and Phase 2 built, AC-1..AC-4 proven by smoke runs; AC-5 waits for the official run)
+**Status:** DONE (official run 2026-12-09 at `bed6917`)
 **Priority:** P1 — no launch claim in [functional-requirements.md](../functional-requirements.md) has proof until AC-1..AC-5 measure the four positioning workloads.
 **Complexity:** 3 (LOW) — 1–5 files (+1), external packages under test (`fulmine.js`, Docker images) (+1), new bench workloads judged as a new module (+1); risk override: none.
 **Owner:** Agent
@@ -38,7 +38,7 @@ The suite reports a miss. It does not fail the build on a miss: RX-14, RX-15 and
 - [x] AC-2 [local]: Every route parses its input and serializes a fresh body per request on all three targets. `json-post` rejects an invalid body with 400 on all three. proof: `node --test test/bench/routes.test.mjs` — Evidence: 2026-12-09, `node --test test/bench/routes.test.mjs`: 18 tests, 18 pass, 0 fail (6 per target: hello, routes-1000, realistic-stack, static-br with br and gzip, json-post with five invalid bodies -> 400).
 - [x] AC-3 [local]: `json-post` reports results for 1 core and 4 cores, and the equal-core row reports RPS per GiB of RSS for both servers. proof: `npm run bench` table rows `json-post@1c`, `json-post@4c`, `equal-core` — Evidence: 2026-12-09, same smoke run: `json-post@1c` 11,939 / 13,159 / 53,763 rps, `json-post@4c` 14,006 / 30,022 / 54,482 rps (express / express-rs / fulmine), `equal-core` (4c) fulmine `cluster: 4` 193,101 rps vs express-rs 23,712 rps = 494,079 vs 180,047 rps per GiB RSS. Smoke, not official numbers: `DUR=2 RUNS=1 N=300 HOLD=2`, Ryzen 9 5900X, load 7 to 9. After the `stop` fix: `DUR=2 RUNS=1 npm run bench -- hello json-post` 5 of 5 exit 0, last run json-post@1c 15,985 / 23,063 / 58,341 rps, json-post@4c 15,466 / 29,439 / 43,822 rps, equal-core express-rs 32,220 rps vs fulmine cluster=4 130,785 rps (smoke, not official).
 - [x] AC-4 [local]: `alpine-install` records the `npm i` wall time and a served request in `node:22-alpine` for `express-rs`, and the install result for `fulmine.js`. proof: `npm run bench -- alpine-install` — Evidence: 2026-12-09, `bench/alpine-install.sh` (builds the musl `.node` in `rust:1.96-alpine`, 3.0 MB release, about 1 min): node:22-alpine v22.24.0, express-rs `npm i --offline` of the 2 tarballs (1,484 KiB) 1,243 ms and 1,484 ms in two runs (<5 s), one request `200 {"id":"7"}`. fulmine.js 5.34.4: `npm i` without git exits 254 (`spawn git ENOENT`); with git added it installs in 18 s and `require` works, but starting a server throws "This version of uWS.js (v20.70.0) supports only Node.js versions 22, 24 and 26 on (glibc) Linux ...". Single runs; the install time is network-light (offline cache) but not an official number.
-- [ ] AC-5 [local]: The measured row for each of the four FR targets is copied into [functional-requirements.md](../functional-requirements.md) with commit, CPU and flags. proof: diff of `docs/functional-requirements.md` — Evidence: pending the official run (orchestrator, quiet machine). `docs/functional-requirements.md` holds the five row groups with a \"pending official run\" marker.
+- [x] AC-5 [local]: The measured row for each of the four FR targets is copied into [functional-requirements.md](../functional-requirements.md) with commit, CPU and flags. proof: diff of `docs/functional-requirements.md` — Evidence: 2026-12-09, official `npm run bench` at `bed6917`, rows copied with commit, CPU, load and flags into the FR doc suite table; raw `bench/results/20261210-060703-workloads-bed6917.json` and `...-060827-alpine-install-bed6917.json`.
 
 ## Integration Ledger
 
@@ -78,7 +78,7 @@ The suite reports a miss. It does not fail the build on a miss: RX-14, RX-15 and
 - [x] Suite prints the full table for three targets. proof: `node --test test/bench/routes.test.mjs && npm run bench` — covers AC-1, AC-2, AC-3.
 
 #### Phase 2: Alpine install and record
-**Status:** IN PROGRESS (Alpine row done; FR doc numbers wait for the official run)
+**Status:** DONE
 **Files:** `bench/alpine-install.sh`, `docs/functional-requirements.md`
 **Implementation:** build the musl binary, `npm pack` both packages, time `npm i` in `node:22-alpine`, serve one request. Try `fulmine.js` in the same container. Copy the four rows into the FR doc.
-- [ ] Alpine row done (AC-4); FR doc numbers pending the official run (AC-5). proof: `npm run bench -- alpine-install` — covers AC-4, AC-5.
+- [x] Alpine row done (AC-4); FR doc numbers from the official run (AC-5). proof: `npm run bench -- alpine-install` — covers AC-4, AC-5.

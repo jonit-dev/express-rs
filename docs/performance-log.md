@@ -50,3 +50,7 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 ### 2026-12-09: pre-match marks candidates with an epoch number instead of a Set: KEEP
 - Change: `lib/prematch.js` — the trie walk stamps candidate layers with `++epoch`; each layer compares one integer instead of a `Set.has`.
 - Before -> after: 1,000 routes 25,489 → 27,739 RPS, paired 1.155x (6 rounds, order alternated, load 6.6–8/24, base `525bd5b`). Prematch tests 4/4; `npm test` below.
+
+### 2026-12-09: realistic-stack memory (official run: 417 MiB RSS vs express 108): RECORDED, no change
+- Measured on `bed6917`: under 6 × 5 s of load, `heapUsed` oscillates 48–107 MiB and RSS plateaus at about 430 MiB (no leak). `heapTotal` is about 159 MiB. With `MALLOC_ARENA_MAX=2`, RSS falls 438 → 337 MiB at the same RPS: glibc gives each of the 24 Tokio threads its own arena. Express sits at 107–126 MiB.
+- Next: a Rust global allocator (mimalloc) or fewer Tokio threads would remove most of the arena part; the V8 part needs a heap profile. Owner: RX-16 / RX-24 (memory rows), after the libuv lane.
