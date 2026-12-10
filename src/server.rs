@@ -25,6 +25,7 @@ use napi::{
 };
 use napi_derive::napi;
 use tokio::sync::oneshot;
+use tokio_rustls::TlsAcceptor;
 
 use crate::{
   async_queue::AsyncQueue,
@@ -40,6 +41,7 @@ use crate::{
   raw_stream::{self, Prefixed, StreamHandoff},
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
   stream::{self, ChanBody},
+  tls::{self, TlsSpec},
 };
 
 /// A one-shot body (`res.end(body)`, native stages) or a streamed one (RX-08).
@@ -200,6 +202,7 @@ struct Shared {
   /// A handler that has not replied by then gets a 500 (bridge benchmarks only; Node has none).
   timeout: Option<Duration>,
   timeouts: Arc<Timeouts>,
+  encrypted: bool,
 }
 
 #[napi]
@@ -344,6 +347,20 @@ impl RustServer {
   /// Binds synchronously and returns the bound address.
   #[napi(catch_unwind)]
   pub fn listen(&mut self, port: u32, host: Option<String>) -> Result<ListenInfo> {
+    self.bind_and_serve(port, host, None)
+  }
+
+  /// Validates TLS credentials, binds synchronously, and serves HTTPS / HTTP/2 via ALPN.
+  #[napi(catch_unwind)]
+  pub fn listen_tls(&mut self, port: u32, host: Option<String>, tls: TlsSpec) -> Result<ListenInfo> {
+    if self.shared.is_some() {
+      return Err(Error::from_reason("already listening"));
+    }
+    let acceptor = tls::build_acceptor(&tls).map_err(Error::from_reason)?;
+    self.bind_and_serve(port, host, Some(acceptor))
+  }
+
+  fn bind_and_serve(&mut self, port: u32, host: Option<String>, acceptor: Option<TlsAcceptor>) -> Result<ListenInfo> {
     if self.shared.is_some() {
       return Err(Error::from_reason("already listening"));
     }
@@ -365,6 +382,7 @@ impl RustServer {
       abort_notify: RwLock::new(self.abort_notify.take()),
       timeout: self.timeout,
       timeouts: self.timeouts.clone(),
+      encrypted: acceptor.is_some(),
     });
     let life = Arc::new(Lifecycle::default());
     let (closed_tx, closed_rx) = mpsc::channel();
@@ -372,7 +390,7 @@ impl RustServer {
       let _guard = runtime().enter();
       tokio::net::TcpListener::from_std(std_listener)?
     };
-    runtime().spawn(accept_loop(listener, shared.clone(), life.clone(), closed_tx));
+    runtime().spawn(accept_loop(listener, shared.clone(), life.clone(), closed_tx, acceptor));
     self.shared = Some(shared);
     self.life = Some(life);
     self.closed = Some(closed_rx);
@@ -455,6 +473,7 @@ async fn accept_loop(
   shared: Arc<Shared>,
   life: Arc<Lifecycle>,
   closed: mpsc::Sender<()>,
+  acceptor: Option<TlsAcceptor>,
 ) {
   let mut stop = life.stop.subscribe();
   loop {
@@ -465,7 +484,11 @@ async fn accept_loop(
         let Ok((stream, peer)) = accepted else { continue };
         let _ = stream.set_nodelay(true);
         life.live.send_modify(|n| *n += 1);
-        tokio::spawn(serve_plain(stream, peer, shared.clone(), life.clone()));
+        if let Some(acc) = acceptor.clone() {
+          tokio::spawn(serve_tls(stream, peer, shared.clone(), life.clone(), acc));
+        } else {
+          tokio::spawn(serve_plain(stream, peer, shared.clone(), life.clone()));
+        }
       }
     }
   }
@@ -519,18 +542,41 @@ async fn peek_proto(io: &mut conn::Tracked, st: &Arc<ConnState>, t: &Arc<Timeout
   }
 }
 
-async fn serve_h2(
-  io: conn::Tracked,
-  prefix: Bytes,
-  peer: SocketAddr,
-  shared: Arc<Shared>,
-  st: Arc<ConnState>,
-  life: Arc<Lifecycle>,
-) {
+async fn serve_h2_io<I>(io: I, peer: SocketAddr, shared: Arc<Shared>, st: Arc<ConnState>, life: Arc<Lifecycle>)
+where
+  I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
   let (sh, st2) = (shared.clone(), st.clone());
   let svc = service_fn(move |req| guarded(handle(sh.clone(), st2.clone(), peer, None, req)));
-  let conn = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-    .serve_connection(TokioIo::new(Prefixed::new(io, prefix)), svc);
+  let conn = hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(io), svc);
+  conn::serve(conn, |c| c.graceful_shutdown(), st, shared.timeouts.clone(), life).await;
+}
+
+async fn serve_tls(
+  stream: tokio::net::TcpStream,
+  peer: SocketAddr,
+  shared: Arc<Shared>,
+  life: Arc<Lifecycle>,
+  acceptor: TlsAcceptor,
+) {
+  let st = ConnState::new();
+  let io = conn::Tracked::from_parts(stream, st.clone());
+  let Some(tls) = tls::handshake(acceptor, io, &st, &shared.timeouts, &life).await else {
+    // Drop `io` before decrementing `life.live`, matching `conn::serve`.
+    life.live.send_modify(|n| *n -= 1);
+    return;
+  };
+  let alpn = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+  if alpn.as_deref() == Some(b"h2") {
+    st.set_h2();
+    Box::pin(serve_h2_io(tls, peer, shared, st, life)).await;
+    return;
+  }
+  let (sh, st2) = (shared.clone(), st.clone());
+  let svc = service_fn(move |req| guarded(handle(sh.clone(), st2.clone(), peer, None, req)));
+  let mut builder = hyper::server::conn::http1::Builder::new();
+  builder.max_buf_size(MAX_HEAD);
+  let conn = builder.serve_connection(TokioIo::new(tls), svc);
   conn::serve(conn, |c| c.graceful_shutdown(), st, shared.timeouts.clone(), life).await;
 }
 
@@ -542,7 +588,7 @@ async fn serve_plain(stream: tokio::net::TcpStream, peer: SocketAddr, shared: Ar
       drop(io);
       life.live.send_modify(|n| *n -= 1);
     }
-    Proto::H2(prefix) => Box::pin(serve_h2(io, prefix, peer, shared, st, life)).await,
+    Proto::H2(prefix) => Box::pin(serve_h2_io(Prefixed::new(io, prefix), peer, shared, st, life)).await,
     Proto::H1(prefix) => serve_http1(io, prefix, peer, shared, st, life).await,
   }
 }
@@ -749,6 +795,26 @@ fn match_route(shared: &Shared, parts: &hyper::http::request::Parts) -> Option<(
   })
 }
 
+/// Strips HTTP/1.1 connection-specific headers forbidden in HTTP/2 responses (RFC 9113 §8.2.2).
+fn strip_h2_headers(headers: &mut hyper::HeaderMap) {
+  if let hyper::header::Entry::Occupied(entry) = headers.entry(hyper::header::CONNECTION) {
+    let (_, values) = entry.remove_entry_mult();
+    let values: Vec<_> = values.collect();
+    for val in values {
+      if let Ok(list) = val.to_str() {
+        for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+          if let Ok(hdr) = HeaderName::from_bytes(name.as_bytes()) {
+            headers.remove(hdr);
+          }
+        }
+      }
+    }
+  }
+  for name in ["keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te"] {
+    headers.remove(name);
+  }
+}
+
 async fn handle(
   shared: Arc<Shared>,
   st: Arc<ConnState>,
@@ -760,11 +826,20 @@ async fn handle(
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
   let (parts, body) = req.into_parts();
+  let h2 = parts.version == hyper::Version::HTTP_2;
+  if h2 {
+    st.set_h2();
+  }
   let found = match_route(&shared, &parts);
   let mut native_miss = 0;
   if found.is_none() {
     match run_stages(&shared.native, &parts).await {
-      Ok(res) => return Ok(left(res)),
+      Ok(mut res) => {
+        if h2 {
+          strip_h2_headers(res.headers_mut());
+        }
+        return Ok(left(res));
+      }
       Err(miss) => native_miss = miss,
     }
   }
@@ -780,7 +855,7 @@ async fn handle(
     is_h11,
     req_close,
     head_req,
-    parts.version != hyper::Version::HTTP_2 && body.stream.as_ref().is_some_and(|b| !b.is_end_stream()),
+    !h2 && body.stream.as_ref().is_some_and(|b| !b.is_end_stream()),
   );
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
@@ -788,40 +863,52 @@ async fn handle(
     armed: true,
     _active: active,
   };
-  let status = dispatch_handle(
-    &shared,
-    idx,
-    Request::new(parts, body, peer, params, tx, guard.slot.clone(), native_miss),
-  );
+  let request =
+    Request::new(parts, body, peer, params, tx, guard.slot.clone(), native_miss).with_encrypted(shared.encrypted);
+  let status = dispatch_handle(&shared, idx, request);
   JS_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
   if status != Status::Ok {
     guard.armed = false;
     return Ok(left(plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")));
   }
+  await_outcome(&shared, &choice, flags, h2, handoff, rx, guard).await
+}
 
-  // A dropped sender (handler threw) or a timeout (handler never replied) both become 500.
+async fn await_outcome(
+  shared: &Shared,
+  choice: &Option<Choice>,
+  flags: StreamFlags,
+  h2: bool,
+  handoff: Option<Arc<Mutex<Option<StreamHandoff>>>>,
+  rx: oneshot::Receiver<Outcome>,
+  mut guard: AbortGuard,
+) -> io::Result<Response<ResBody>> {
   // The timeout covers the head only: a stream lives until the client or the handler ends it.
-  let reply = async {
-    match shared.timeout {
-      Some(t) => tokio::time::timeout(t, rx).await,
-      None => Ok(rx.await),
-    }
+  let outcome = match shared.timeout {
+    Some(t) => tokio::time::timeout(t, rx).await,
+    None => Ok(rx.await),
   };
-  let outcome = match reply.await {
-    Ok(Ok(Outcome::Stream(head, rx))) => {
-      if let Some(slot) = handoff {
-        match stream_or_handoff(&shared.native, &choice, flags, head, rx, guard) {
-          Ok(h) => {
-            *panic::lock(&slot) = Some(h);
-            return Err(io::Error::other("raw-stream-handoff"));
+  if let Ok(Ok(Outcome::Stream(head, rx))) = outcome {
+    if let Some(slot) = handoff {
+      match stream_or_handoff(&shared.native, choice, flags, head, rx, guard) {
+        Ok(h) => {
+          *panic::lock(&slot) = Some(h);
+          return Err(io::Error::other("raw-stream-handoff"));
+        }
+        Err(mut res) => {
+          if h2 {
+            strip_h2_headers(res.headers_mut());
           }
-          Err(res) => return Ok(res),
+          return Ok(res);
         }
       }
-      return Ok(stream_response(&shared.native, &choice, head_req, head, rx, guard));
     }
-    other => other,
-  };
+    let mut res = stream_response(&shared.native, choice, flags.head_req, head, rx, guard);
+    if h2 {
+      strip_h2_headers(res.headers_mut());
+    }
+    return Ok(res);
+  }
   guard.armed = false;
   let mut res = match outcome {
     Ok(Ok(Outcome::Reply(reply))) => build_reply(&shared.native, choice.as_ref(), reply).await,
@@ -829,7 +916,9 @@ async fn handle(
     Ok(Ok(Outcome::Destroy)) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
     _ => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
   };
-  if flags.check_unread && AbortSlot::body_open(&guard.slot) {
+  if h2 {
+    strip_h2_headers(res.headers_mut());
+  } else if flags.check_unread && AbortSlot::body_open(&guard.slot) {
     res
       .headers_mut()
       .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
