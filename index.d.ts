@@ -19,7 +19,10 @@ export declare class Request {
   get httpVersion(): string
   get remoteAddress(): string
   get remotePort(): number
-  /** The body Rust buffered before dispatch, once; None when it must be streamed. */
+  /**
+   * The body Rust buffered before dispatch, once; None when it must be streamed.
+   * A plain copy (napi_create_buffer_copy): no finalizer for V8 to track (RX-06).
+   */
   takeBody(): Buffer | null
   /** True when the request has no body left to read. */
   get bodyEmpty(): boolean

@@ -162,9 +162,14 @@ impl Request {
   }
 
   /// The body Rust buffered before dispatch, once; None when it must be streamed.
+  /// A plain copy (napi_create_buffer_copy): no finalizer for V8 to track (RX-06).
   #[napi]
-  pub fn take_body(&mut self) -> Option<Buffer> {
-    self.prebuffered.take().map(|b| b.to_vec().into())
+  pub fn take_body<'env>(&mut self, env: &'env Env) -> Result<Option<BufferSlice<'env>>> {
+    self
+      .prebuffered
+      .take()
+      .map(|b| BufferSlice::copy_from(env, b))
+      .transpose()
   }
 
   /// True when the request has no body left to read.

@@ -13,6 +13,7 @@
       "!test/express-compat/test",
       "!test/express-compat/examples",
       "!test/native/fixtures",
+      "!bench/public",
       "!docs"
     ]
   },
