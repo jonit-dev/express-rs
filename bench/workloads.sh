@@ -100,7 +100,7 @@ fi
 # CORS + compression + JSON (RX-23 AC-3): a gzip client reads a 40-item JSON body.
 want api && row api api - - "${TARGETS[@]}" -- -H origin:https://app.example -H accept-encoding:gzip "$BASE/api/items/7"
 if want sse-10k; then
-  RESULT_JSON=$OUT/sse.json node bench/sse-hold.mjs express express-rs fulmine >"$OUT/sse.log"
+  RESULT_JSON=$OUT/sse.json node bench/sse-hold.mjs "${TARGETS[@]}" >"$OUT/sse.log"
 fi
 
 node - "$OUT" "$RUNS" "$CONNS" "$DUR" "$CORES" "$SNAP" <<'JS'

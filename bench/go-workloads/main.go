@@ -2,6 +2,7 @@ package main
 
 import (
 	"compress/gzip"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,6 +62,10 @@ func main() {
 		os.Exit(1)
 	}
 	workload := os.Args[1]
+	if workload == "tls" {
+		serveTLS()
+		return
+	}
 	handler, ok := buildWorkload(workload)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "unknown workload %s\n", workload)
@@ -80,6 +85,43 @@ func main() {
 	_ = os.Stdout.Sync()
 
 	srv := &http.Server{Handler: handler}
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}
+
+func serveTLS() {
+	cert, err := tls.LoadX509KeyPair(os.Getenv("TLS_CERT"), os.Getenv("TLS_KEY"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /users/{id}", handleHello)
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "3928"
+	}
+	protos := []string{"h2", "http/1.1"}
+	srv := &http.Server{Handler: mux}
+	if os.Getenv("PROTO") == "h1" {
+		protos = []string{"http/1.1"}
+		srv.TLSNextProto = make(map[string]func(*http.Server, *tls.Conn, http.Handler))
+	}
+	tlsCfg := &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   protos,
+	}
+	srv.TLSConfig = tlsCfg
+	tcpLn, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ln := tls.NewListener(tcpLn, tlsCfg)
+
+	fmt.Println("ready")
+	_ = os.Stdout.Sync()
+
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}

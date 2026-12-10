@@ -3,23 +3,31 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
+import http2 from 'node:http2'
+import https from 'node:https'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
+import { createTestCerts } from '../integration/_certs.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const APP = path.join(ROOT, 'bench', 'workloads-app.mjs')
+const TLS_APP = path.join(ROOT, 'bench', 'tls-app.mjs')
 const GO_DIR = path.join(ROOT, 'bench', 'go-workloads')
 const PUBLIC_CSS = fs.readFileSync(path.join(ROOT, 'bench', 'public', 'app.css'))
 const TARGETS = ['express', 'express-rs', 'fulmine', 'go']
+const TLS_TARGETS = ['express', 'express-rs', 'go']
 
 const children = new Set()
 let tmpDir = ''
 let goBin = ''
 let addonPath = ''
+let certFile = ''
+let keyFile = ''
+let tlsCa = ''
 
 function resolveAddonPath() {
   if (process.env.NAPI_RS_NATIVE_LIBRARY_PATH) return process.env.NAPI_RS_NATIVE_LIBRARY_PATH
@@ -43,6 +51,12 @@ before(() => {
   goBin = path.join(tmpDir, 'go-workloads')
   execFileSync('go', ['build', '-o', goBin, '.'], { cwd: GO_DIR, stdio: 'pipe' })
   addonPath = resolveAddonPath()
+  const certs = createTestCerts()
+  certFile = path.join(tmpDir, 'cert.pem')
+  keyFile = path.join(tmpDir, 'key.pem')
+  fs.writeFileSync(certFile, certs.cert)
+  fs.writeFileSync(keyFile, certs.ecPkcs8Key)
+  tlsCa = certs.ca
 })
 
 after(async () => {
@@ -239,5 +253,86 @@ for (const target of TARGETS) {
       testStaticCompressed(target, 'gzip'))
     test('json-post: 201 valid + increasing id + 400 invalid schema', () => testJsonPost(target))
     test('api: cors + gzip + 40-item JSON', () => testApi(target))
+  })
+}
+
+async function bootTls(target, proto) {
+  const port = await freePort()
+  const env = { ...process.env, PORT: String(port), TARGET: target, PROTO: proto, TLS_CERT: certFile, TLS_KEY: keyFile }
+  if (addonPath) env.NAPI_RS_NATIVE_LIBRARY_PATH = addonPath
+  const cmd = target === 'go' ? goBin : process.execPath
+  const args = target === 'go' ? ['tls'] : [TLS_APP]
+  const child = spawn(cmd, args, { cwd: ROOT, env })
+  children.add(child)
+  let errOut = ''
+  child.stderr.on('data', (d) => {
+    errOut += d
+  })
+  await new Promise((resolve, reject) => {
+    child.stdout.on('data', (d) => d.toString().includes('ready') && resolve())
+    child.once('exit', (code) => reject(new Error(`${target} tls-${proto} exited (${code}): ${errOut}`)))
+  })
+  return {
+    port,
+    stop: async () => {
+      children.delete(child)
+      await stopChild(child)
+    },
+  }
+}
+
+const httpsJson = (port, reqPath) =>
+  new Promise((resolve, reject) => {
+    const req = https.request({ host: '127.0.0.1', port, path: reqPath, ca: tlsCa, servername: 'localhost' }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+const h2Json = (client, reqPath) =>
+  new Promise((resolve, reject) => {
+    const req = client.request({ ':path': reqPath })
+    const chunks = []
+    let status = 0
+    req.on('response', (h) => {
+      status = Number(h[':status'])
+    })
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => resolve({ status, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }))
+    req.on('error', reject)
+    req.end()
+  })
+
+async function testTls(target, proto) {
+  const s = await bootTls(target, proto)
+  try {
+    if (proto === 'h1') {
+      const a = await httpsJson(s.port, '/users/42?q=x')
+      const b = await httpsJson(s.port, '/users/43?q=y')
+      assert.deepEqual([a.status, a.body.id, a.body.q, b.status, b.body.id, b.body.q], [200, '42', 'x', 200, '43', 'y'])
+      assert.ok(b.body.n > a.body.n)
+      return
+    }
+    const client = http2.connect(`https://127.0.0.1:${s.port}`, { ca: tlsCa, servername: 'localhost' })
+    try {
+      const a = await h2Json(client, '/users/42?q=x')
+      const b = await h2Json(client, '/users/43?q=y')
+      assert.deepEqual([a.status, a.body.id, a.body.q, b.status, b.body.id, b.body.q], [200, '42', 'x', 200, '43', 'y'])
+      assert.ok(b.body.n > a.body.n)
+    } finally {
+      client.close()
+    }
+  } finally {
+    await s.stop()
+  }
+}
+
+for (const target of TLS_TARGETS) {
+  describe(`fairness tls: ${target}`, () => {
+    test('tls-h1: HTTPS/1.1 parses :id and ?q with strictly increasing n', () => testTls(target, 'h1'))
+    test('tls-h2: HTTP/2 ALPN parses :id and ?q with strictly increasing n', () => testTls(target, 'h2'))
   })
 }

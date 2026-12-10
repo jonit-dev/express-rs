@@ -34,7 +34,8 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
 export TLS_KEY TLS_CERT
 
 URL="https://127.0.0.1:$PORT/users/42?q=x"
-TARGETS=(express express-rs)
+TARGETS=(express express-rs go)
+(cd bench/go-workloads && go build -o "$OUT/go-workloads" .)
 WANT=("$@"); [ ${#WANT[@]} -gt 0 ] || WANT=(tls-h1 tls-h2)
 want() { [[ " ${WANT[*]} " == *" $1 "* ]]; }
 
@@ -43,7 +44,11 @@ row() {
   echo "$key" >>"$OUT/rows.txt"
   for run in $(seq "$RUNS"); do
     for t in "${TARGETS[@]}"; do
-      TARGET=$t PROTO=$proto PORT=$PORT setsid node bench/tls-app.mjs >"$OUT/log" 2>&1 & PID=$!
+      if [ "$t" = go ]; then
+        PROTO=$proto PORT=$PORT TLS_CERT=$TLS_CERT TLS_KEY=$TLS_KEY setsid "$OUT/go-workloads" tls >"$OUT/log" 2>&1 & PID=$!
+      else
+        TARGET=$t PROTO=$proto PORT=$PORT setsid node bench/tls-app.mjs >"$OUT/log" 2>&1 & PID=$!
+      fi
       until up; do
         kill -0 "$PID" 2>/dev/null || { cat "$OUT/log" >&2; exit 1; }; sleep 0.1
       done
@@ -83,14 +88,17 @@ const results = []
 for (const key of rows) {
   const e = stat(key, 'express')
   const r = stat(key, 'express-rs')
+  const g = stat(key, 'go')
   const ratio = r.rps / e.rps
-  const errs = e.errors + r.errors
-  table.push(`| ${key} | ${Math.round(e.rps)} / ${Math.round(r.rps)} | ${e.p99Ms.toFixed(1)} / ${r.p99Ms.toFixed(1)} | ${e.rssMb.toFixed(0)} / ${r.rssMb.toFixed(0)} | ${ratio.toFixed(2)}x | ${errs ? `${errs} errors` : 'ok'} |`)
-  results.push({ key, express: e, expressRs: r, vsExpress: ratio, pass: errs === 0 })
+  const vsGo = g ? r.rps / g.rps : null
+  const errs = e.errors + r.errors + (g?.errors ?? 0)
+  const trio = (fn) => `${fn(e)} / ${fn(r)} / ${g ? fn(g) : '-'}`
+  table.push(`| ${key} | ${trio((s) => Math.round(s.rps))} | ${trio((s) => s.p99Ms.toFixed(1))} | ${trio((s) => s.rssMb.toFixed(0))} | ${ratio.toFixed(2)}x | ${vsGo != null ? `${vsGo.toFixed(2)}x` : '-'} | ${errs ? `${errs} errors` : 'ok'} |`)
+  results.push({ key, express: e, expressRs: r, ...(g && { go: g }), vsExpress: ratio, ...(vsGo != null && { vsGo }), pass: errs === 0 })
 }
 if (table.length) {
-  console.log('\nTargets in each cell: express / express-rs.\n')
-  console.log('| Row | RPS | p99 (ms) | RSS (MiB) | express-rs vs express | Status |\n|---|---|---|---|---|---|')
+  console.log('\nTargets in each cell: express / express-rs / go.\n')
+  console.log('| Row | RPS | p99 (ms) | RSS (MiB) | express-rs vs express | express-rs vs go | Status |\n|---|---|---|---|---|---|---|')
   console.log(table.join('\n'))
   console.log(`\nCPU: ${os.cpus()[0].model} (${os.cpus().length} threads), load ${os.loadavg()[0].toFixed(1)}, Node ${process.version}. oha --insecure [-http2] -c ${conns} -z ${dur}s -w (warm-up -c 50 -z 2s), median of ${runs} runs; snapshot ${snap}.`)
   if (process.env.RECORD !== '0') {
