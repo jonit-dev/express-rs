@@ -2,6 +2,8 @@
 
 **Goal:** a drop-in `express@5` replacement. A Rust core (`hyper` + `tokio` + `matchit`, bridged to V8 through `napi` v3) carries the HTTP work. A thin JS shim keeps the Express 5 API. Users change one import line.
 
+**Requirements:** [`../functional-requirements.md`](../functional-requirements.md) (FR list, positioning, acceptance benchmarks, conflicts with earlier decisions).
+
 **Name:** `express-rs` (npm, free on 2026-12-09). Repo: https://github.com/jonit-dev/express-rs.
 
 **Ownership:** agents build and decide everything. João touches one step: the npm publish OTP in RX-05.
@@ -25,6 +27,13 @@
 | RX-10 | [Types, async context, tracing, supertest](PRD-RX-10-ecosystem-types-async-context-testing.md) | Agent | 4–8 h | RX-07 | `tsc` strict fixture green; ALS and OTel match Node; `supertest(app)` works |
 | RX-11 | [Production hardening](PRD-RX-11-production-hardening.md) | Agent | 3–5 h | RX-02 (AC-6 after RX-03) | No panic kills the process; trust proxy and ReDoS parity with Express |
 | RX-12 | [Native TLS and HTTP/2](PRD-RX-12-native-tls-http2.md) | Agent | 1–2 days | RX-05, RX-08, RX-09 | HTTPS + h2 via ALPN; release matrix builds |
+| RX-13 | [Positioning benchmark suite](PRD-RX-13-positioning-benchmark-suite.md) | Agent | 3–6 h | RX-03, RX-08 | `npm run bench`: 4 FR workloads vs express and fulmine.js |
+| RX-14 | [Static and compression throughput](PRD-RX-14-static-compression-throughput.md) | Agent | 4–8 h | RX-13 | static-br ≥15x or ceiling recorded |
+| RX-15 | [JSON POST throughput and native pre-match](PRD-RX-15-json-post-throughput-native-prematch.md) | Agent | 1–2 days | RX-13 (RX-06 pool) | json-post ≥5x, p99 −50%; compat 1259/1261 holds |
+| RX-16 | [SSE per-stream memory](PRD-RX-16-sse-per-stream-memory.md) | Agent | 4–8 h | RX-13 | 10k SSE ≥60% lower RSS or floor recorded |
+| RX-17 | [`app.inject()`](PRD-RX-17-app-inject.md) | Agent | 1–2 h | RX-10 | In-memory dispatch, typed |
+| RX-18 | [WebSockets](PRD-RX-18-websockets.md) | Agent | 1–2 days | RX-08, RX-09 | `ws` and `socket.io` on the same port |
+| RX-19 | [Opt-in native middleware](PRD-RX-19-opt-in-native-middleware.md) | Agent | 1–2 days | RX-08, RX-13 | Rate limit, cache, multipart; none in benchmarks |
 
 ## Order
 
@@ -35,7 +44,13 @@ RX-00 → RX-01 ──(go/no-go)──→ RX-02 → RX-03 ─┐
                                     │         ├─ RX-09 ─────┼─→ RX-05 (launch) → RX-12
                                     │         └─ RX-10 ─────┤
                                     └─ RX-11 ───────────────┘
+
+RX-03 + RX-08 → RX-13 ─┬─ RX-14 (static)        RX-10 → RX-17
+                       ├─ RX-15 (JSON POST)     RX-08 + RX-09 → RX-18
+                       ├─ RX-16 (SSE memory)    RX-08 + RX-13 → RX-19
 ```
+
+RX-13..RX-19 (added 2026-12-09) come from the functional requirements doc. RX-14, RX-15 and RX-16 close the acceptance-benchmark gaps that RX-13 measures.
 
 RX-04 can start after RX-02 on routing/req/res files. Body-parser and static test files wait for RX-03. RX-06 runs after RX-04 so it has a compat baseline, and before RX-05 so the README numbers are final.
 
@@ -47,10 +62,10 @@ Each item needs a demand signal or a measured gap first. Reasons recorded 2026-1
 
 | Item | Why not now | Revisit when |
 |---|---|---|
-| Native Rust multipart parser | After RX-08, `busboy`/`multer` stream uploads to disk with bounded V8 memory. A native parser is a new API, not drop-in. | A profile shows multipart parsing as a top cost. |
-| WebSockets | `ws` and `socket.io` need `server.on('upgrade', (req, socket, head))` with a Node `Duplex` socket. A Rust-native WS API is not drop-in. | After RX-05. Decide between an `upgrade` socket facade and a native API. |
-| Native rate limiting | YAGNI (also rejected in RX-06). Users already run `express-rate-limit` or limit at the proxy. | Users ask for it. |
-| Native response cache | Cache invalidation is app semantics. AGENTS.md rule 3 bans response caches in benchmark routes, so it adds no honest speed claim. | Users ask for it. |
+| ~~Native Rust multipart parser~~ → RX-19 (2026-12-09, FR-4.4) | After RX-08, `busboy`/`multer` stream uploads to disk with bounded V8 memory. A native parser is a new API, not drop-in. | A profile shows multipart parsing as a top cost. |
+| ~~WebSockets~~ → RX-18 (2026-12-09, FR-4.2) | `ws` and `socket.io` need `server.on('upgrade', (req, socket, head))` with a Node `Duplex` socket. A Rust-native WS API is not drop-in. | After RX-05. Decide between an `upgrade` socket facade and a native API. |
+| ~~Native rate limiting~~ → RX-19 (2026-12-09, FR-3.4) | YAGNI (also rejected in RX-06). Users already run `express-rate-limit` or limit at the proxy. | Users ask for it. |
+| ~~Native response cache~~ → RX-19 (2026-12-09, FR-3.4) | Cache invalidation is app semantics. AGENTS.md rule 3 bans response caches in benchmark routes, so it adds no honest speed claim. | Users ask for it. |
 | HAProxy PROXY protocol | Most proxies send `X-Forwarded-For`, which Express already handles (RX-11). | A user runs behind a TCP-only load balancer. |
 
 ## Human touchpoints

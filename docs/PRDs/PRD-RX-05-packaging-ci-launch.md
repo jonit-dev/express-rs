@@ -13,7 +13,7 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 ## Solution
 
 - **Release workflow** (`.github/workflows/release.yml`, from the `napi new` template): build matrix for `linux-x64-gnu`, `linux-x64-musl`, `linux-arm64-gnu`, `linux-arm64-musl`, `darwin-arm64`, `darwin-x64`, `win32-x64-msvc`. Each job runs the RX-02 integration suite against its own binary. The publish job runs only on a version tag.
-- **Benchmarks** (`benchmarks/`): `npm run bench` installs `express@5.3.0`, `ultimate-express` and our package, starts each on the same JSON route and RX-03 workloads, runs `oha`, and prints one Markdown table. Fresh payload per request (AGENTS.md rule).
+- **Benchmarks:** owned by [PRD-RX-13](PRD-RX-13-positioning-benchmark-suite.md) since 2026-12-09. `npm run bench` runs its suite (`express@5.3.0`, `fulmine.js`, express-rs). AC-3 here only checks the run time. Fresh payload per request (AGENTS.md rule).
 - **README:** the one-line import swap first, then the benchmark chart (image generated from the table), then the compatibility pass rate from RX-04 and the skipped list link.
 
 ## Non-Goals
@@ -46,7 +46,7 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 | Capability | Reachable consumer/trigger | Replaces / disposition | Evidence |
 |---|---|---|---|
 | Prebuilt install | `npm install <pkg>` → optionalDependencies → `index.js` platform loader | New | AC-1, AC-2 |
-| Reproducible benchmark | `npm run bench` → `benchmarks/run.mjs` | New | AC-3 |
+| Reproducible benchmark | `npm run bench` → `bench/workloads.sh` (RX-13) | Owned by RX-13 | AC-3 |
 
 ## Execution Phases
 
@@ -60,7 +60,7 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 
 #### Phase 2: Benchmarks and README
 **Status:** NOT STARTED
-**Files:** `benchmarks/package.json`, `benchmarks/run.mjs`, `README.md`, `scripts/check-readme.mjs`
+**Files:** `README.md`, `scripts/check-readme.mjs` (the bench suite comes from RX-13)
 **Implementation:** one command, one table; README order: swap line, chart, compat rate.
 - [ ] Bench reproduces in ≤60 s. proof: `npm run bench` — covers AC-3.
 - [ ] README samples run. proof: `node scripts/check-readme.mjs` — covers AC-4.
