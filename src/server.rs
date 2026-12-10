@@ -24,7 +24,7 @@ use napi::{
 use napi_derive::napi;
 use tokio::sync::{oneshot, watch};
 
-use crate::request::{Reply, Request};
+use crate::request::{AbortGuard, Reply, Request};
 
 type Handler = ThreadsafeFunction<Request, (), Request, Status, false>;
 
@@ -211,19 +211,23 @@ async fn handle(
   };
 
   let (tx, rx) = oneshot::channel();
+  let mut guard = AbortGuard { slot: Default::default(), armed: true };
   let status = {
     let handlers = shared.handlers.read().unwrap();
     match handlers.get(idx) {
-      Some(h) => h.call(Request::new(parts, body, peer, params, tx), ThreadsafeFunctionCallMode::NonBlocking),
+      Some(h) => h.call(Request::new(parts, body, peer, params, tx, guard.slot.clone()), ThreadsafeFunctionCallMode::NonBlocking),
       None => Status::Closing,
     }
   };
   if status != Status::Ok {
+    guard.armed = false;
     return Ok(plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable"));
   }
 
   // A dropped sender (handler threw) or a timeout (handler never replied) both become 500.
-  match tokio::time::timeout(shared.timeout, rx).await {
+  let outcome = tokio::time::timeout(shared.timeout, rx).await;
+  guard.armed = false;
+  match outcome {
     Ok(Ok(reply)) => Ok(build(reply)),
     _ => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")),
   }

@@ -16,18 +16,42 @@
 | RX-01 | [Rust↔V8 bridge and go/no-go benchmark](done/PRD-RX-01-rust-v8-bridge-go-no-go.md) | Agent | 2–4 h | RX-00 | ✅ GO 2026-12-09 (6.13x) |
 | RX-02 | [Express 5 shim and middleware pipeline](done/PRD-RX-02-express5-shim-middleware.md) | Agent | 4–8 h | RX-01 | ✅ DONE 2026-12-09 |
 | RX-03 | [Rust-native hot-path middleware](PRD-RX-03-rust-native-hot-path-middleware.md) | Agent | 6–12 h | RX-02 | 3 workloads benchmarked vs Express |
-| RX-04 | [Express test suite grind](PRD-RX-04-express-test-suite-grind.md) | Agent (overnight loop) | 1–2 days | RX-02 (RX-03 for body/static files) | ≥85% pass on in-scope files |
+| RX-04 | [Express test suite grind](done/PRD-RX-04-express-test-suite-grind.md) | Agent (overnight loop) | 1–2 days | RX-02 (RX-03 for body/static files) | ✅ DONE 2026-12-09 (99.8%) |
 | RX-05 | [Packaging, CI and launch assets](PRD-RX-05-packaging-ci-launch.md) | Agent (João: npm OTP only) | 3–6 h | RX-04, RX-06 | Prebuilt install on all targets without cargo; `npm run bench` reproducible |
 | RX-06 | [Framework GC pressure](PRD-RX-06-framework-gc-pressure.md) | Agent | 4–8 h | RX-02, RX-03, RX-04 (runs before RX-05) | GC count and pause per 100k requests down ≥30%; compat rate not lower |
+| RX-07 | [Client disconnect propagation](PRD-RX-07-client-disconnect-propagation.md) | Agent | 3–5 h | RX-02 | `res` `close` within 50 ms of abort; same events as Node; 0 TSFNs when unused |
+| RX-08 | [Streaming, backpressure and SSE](PRD-RX-08-streaming-backpressure-sse.md) | Agent | 1–2 days | RX-07 | SSE events arrive before `end()`; 1 GiB pipe/upload under 64 MiB RSS; 10k idle streams |
+| RX-09 | [Graceful shutdown and server lifecycle](PRD-RX-09-graceful-shutdown-server-lifecycle.md) | Agent | 3–6 h | RX-07 | `close` after drain; non-blocking; `closeAllConnections`; Node timeouts |
+| RX-10 | [Types, async context, tracing, supertest](PRD-RX-10-ecosystem-types-async-context-testing.md) | Agent | 4–8 h | RX-07 | `tsc` strict fixture green; ALS and OTel match Node; `supertest(app)` works |
+| RX-11 | [Production hardening](PRD-RX-11-production-hardening.md) | Agent | 3–5 h | RX-02 (AC-6 after RX-03) | No panic kills the process; trust proxy and ReDoS parity with Express |
+| RX-12 | [Native TLS and HTTP/2](PRD-RX-12-native-tls-http2.md) | Agent | 1–2 days | RX-05, RX-08, RX-09 | HTTPS + h2 via ALPN; release matrix builds |
 
 ## Order
 
 ```
 RX-00 → RX-01 ──(go/no-go)──→ RX-02 → RX-03 ─┐
-                                    └──────→ RX-04 → RX-06 → RX-05
+                                    ├──────→ RX-04 → RX-06 ─┐
+                                    ├─ RX-07 ─┬─ RX-08 ─────┤
+                                    │         ├─ RX-09 ─────┼─→ RX-05 (launch) → RX-12
+                                    │         └─ RX-10 ─────┤
+                                    └─ RX-11 ───────────────┘
 ```
 
 RX-04 can start after RX-02 on routing/req/res files. Body-parser and static test files wait for RX-03. RX-06 runs after RX-04 so it has a compat baseline, and before RX-05 so the README numbers are final.
+
+RX-07..RX-11 (added 2026-12-09) are the production basics. Launch order inside them: RX-07 → RX-08 → RX-09 → RX-10, RX-11 in parallel. RX-07, RX-09 and RX-10 can run in parallel with RX-03/RX-04. They touch `lib/response.js` and `src/server.rs` too, so run them in sequence, not as parallel lanes. RX-08 and RX-03 both touch compression; whichever lands second owns the SSE flush.
+
+## Backlog (not PRDs yet)
+
+Each item needs a demand signal or a measured gap first. Reasons recorded 2026-12-09:
+
+| Item | Why not now | Revisit when |
+|---|---|---|
+| Native Rust multipart parser | After RX-08, `busboy`/`multer` stream uploads to disk with bounded V8 memory. A native parser is a new API, not drop-in. | A profile shows multipart parsing as a top cost. |
+| WebSockets | `ws` and `socket.io` need `server.on('upgrade', (req, socket, head))` with a Node `Duplex` socket. A Rust-native WS API is not drop-in. | After RX-05. Decide between an `upgrade` socket facade and a native API. |
+| Native rate limiting | YAGNI (also rejected in RX-06). Users already run `express-rate-limit` or limit at the proxy. | Users ask for it. |
+| Native response cache | Cache invalidation is app semantics. AGENTS.md rule 3 bans response caches in benchmark routes, so it adds no honest speed claim. | Users ask for it. |
+| HAProxy PROXY protocol | Most proxies send `X-Forwarded-For`, which Express already handles (RX-11). | A user runs behind a TCP-only load balancer. |
 
 ## Human touchpoints
 
@@ -44,6 +68,8 @@ The source roadmap assigned human reviews at RX-00, RX-01 and RX-02/03. Each one
 - ⚠️ **`ultimate-express` already exists** (uWebSockets.js core, Express-compatible, claims ~5–9x). The differentiators must be HTTP/2, Rust-native middleware and a pure-npm prebuilt install. RX-05 benchmarks against it on purpose.
 - ⚠️ **Per-request `ThreadsafeFunction` calls are the likely bottleneck.** RX-01 must profile the FFI boundary before it accepts a sub-3x result.
 - ⚠️ **RX-06 pooling and slab ids can leak data across requests.** Users keep `req`/`res` after the response ends. RX-06 rejects pooling of user-visible objects and adds generation ids plus a cross-request leak test (AC-3). Framework GC can approach zero, but user handler GC cannot while handlers run on V8. Expected RPS gain is small (GC is 2.1% of CPU today).
+- ⚠️ **hyper may not report an HTTP/1 client close while a handler runs.** RX-07 Phase 1 spikes this first and has a fallback (poll the read half for EOF).
+- ⚠️ **Streaming must not slow the buffered path.** RX-08 keeps the one-shot `reply()` and gates on ≤3% RPS loss.
 - ⚠️ **"10x–20x" is a headline, not a gate.** Only routes that never enter JS (static, CORS preflight) can reach it. The README reports measured numbers per workload.
 
 ## Location note

@@ -23,6 +23,10 @@ export declare class Request {
   get bodyEmpty(): boolean
   /** Streams the body into `sink` chunk by chunk, then `null`. Reads only when JS asks. */
   readBody(sink: BodySink): void
+  /** True once the client disconnected before the response was sent. */
+  get clientGone(): boolean
+  /** Calls `cb` once if the client disconnects before the reply (at once if it already has). */
+  onAbort(cb: AbortFn): void
   /** Drops the unread body so hyper can discard it. */
   discardBody(): void
   params(): Record<string, string>

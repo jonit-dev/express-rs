@@ -1,7 +1,10 @@
 use std::{
   collections::HashMap,
   net::SocketAddr,
-  sync::atomic::{AtomicU64, Ordering},
+  sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+  },
 };
 
 use http_body_util::BodyExt;
@@ -18,6 +21,34 @@ use tokio::{runtime::Handle, sync::oneshot};
 
 /// Receives `(err, chunk)`; `chunk` is `null` at the end of the body.
 type BodySink = ThreadsafeFunction<Option<Buffer>>;
+// Weak: a pending abort watcher must not keep the Node process alive.
+type AbortFn = ThreadsafeFunction<(), (), (), Status, false, true>;
+
+/// Shared between the JS-owned request and the server's per-request future.
+#[derive(Default)]
+pub struct AbortSlot {
+  gone: bool,
+  cb: Option<AbortFn>,
+}
+
+/// Dropped with the per-request future. Still armed means the client left before the reply.
+pub struct AbortGuard {
+  pub slot: Arc<Mutex<AbortSlot>>,
+  pub armed: bool,
+}
+
+impl Drop for AbortGuard {
+  fn drop(&mut self) {
+    if !self.armed {
+      return;
+    }
+    let mut slot = self.slot.lock().unwrap();
+    slot.gone = true;
+    if let Some(cb) = slot.cb.take() {
+      cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
+    }
+  }
+}
 
 /// Counts header materializations across the FFI (RX-02 AC-5).
 pub static HEADER_FFI_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -38,6 +69,7 @@ pub struct Request {
   body: Option<Incoming>,
   peer: SocketAddr,
   rt: Handle,
+  abort: Arc<Mutex<AbortSlot>>,
 }
 
 impl Request {
@@ -47,8 +79,9 @@ impl Request {
     peer: SocketAddr,
     params: Vec<(String, String)>,
     reply: oneshot::Sender<Reply>,
+    abort: Arc<Mutex<AbortSlot>>,
   ) -> Self {
-    Self { parts, params, reply: Some(reply), body: Some(body), peer, rt: Handle::current() }
+    Self { parts, params, reply: Some(reply), body: Some(body), peer, rt: Handle::current(), abort }
   }
 }
 
@@ -124,6 +157,23 @@ impl Request {
       }
       sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
     });
+  }
+
+  /// True once the client disconnected before the response was sent.
+  #[napi(getter)]
+  pub fn client_gone(&self) -> bool {
+    self.abort.lock().unwrap().gone
+  }
+
+  /// Calls `cb` once if the client disconnects before the reply (at once if it already has).
+  #[napi]
+  pub fn on_abort(&self, cb: AbortFn) {
+    let mut slot = self.abort.lock().unwrap();
+    if slot.gone {
+      cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
+    } else {
+      slot.cb = Some(cb);
+    }
   }
 
   /// Drops the unread body so hyper can discard it.

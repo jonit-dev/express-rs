@@ -32,6 +32,11 @@ After RX-02, every request enters JS. The common Express middleware (`express.st
 - [ ] AC-4 [local]: A CORS preflight is answered with 0 JS calls. A gzip or br response decodes to the original body. proof: `node --test test/native/cors-compression.test.mjs` — Evidence: pending.
 - [ ] AC-5 [local]: A JS middleware registered before `express.static` still runs first. proof: `node --test test/native/order.test.mjs` — Evidence: pending.
 - [ ] AC-6 [local]: `oha` results for three workloads (static asset, JSON POST echo, CORS + gzip + JSON + route) vs `express@5.3.0` with the npm `cors` and `compression` packages, recorded in a table in this PRD. proof: `bench/workloads.sh` — Evidence: pending.
+- [ ] AC-7 [local]: Native `urlencoded()` keeps `body-parser`'s limits: `depth` (default 32) and `parameterLimit` (default 1000). Deeper nesting and extra parameters behave like `express@5.3.0` (CVE-2024-45590). proof: `node --test test/native/body.test.mjs` on both targets — Evidence: pending.
+
+## Decisions
+
+- 2026-12-09 (agent, from RX-04): the Express compat suite already passes at 1259/1261 (99.8%) with Express's JS `body-parser` and `serve-static`. Every native stage must keep `node scripts/compat-report.mjs` at that rate; a drop blocks this PRD.
 
 ## Integration Ledger
 
@@ -53,7 +58,7 @@ After RX-02, every request enters JS. The common Express middleware (`express.st
 **Status:** NOT STARTED
 **Files:** `src/native/body.rs`, `src/native/cors.rs`, `src/native/compress.rs`, `test/native/body.test.mjs`, `test/native/cors-compression.test.mjs`
 **Implementation:** `async-compression` (or `tower-http` layers if they fit the hyper 1 service without a tower stack rewrite; record the choice under `## Decisions`).
-- [ ] Body parse limits and CORS/compression behave like Express. proof: `node --test test/native/` — covers AC-3, AC-4.
+- [ ] Body parse limits and CORS/compression behave like Express. proof: `node --test test/native/` — covers AC-3, AC-4, AC-7.
 
 #### Phase 3: Workload benchmarks
 **Status:** NOT STARTED

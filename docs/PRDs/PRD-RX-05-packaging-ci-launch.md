@@ -4,7 +4,7 @@
 **Priority:** P2 — AC-1 (install without cargo) is required before any public launch; no launch date exists yet.
 **Complexity:** 5 (MEDIUM) — 1–5 files (+1), crosses the npm release boundary (+2), external CI integration (+1), new module (+1 judged); risk override: publishing to npm is irreversible per version.
 **Owner:** Agent; João enters the npm OTP only
-**Depends on:** PRD-RX-04, PRD-RX-06 (README numbers come after the GC work)
+**Depends on:** PRD-RX-04, PRD-RX-06 (README numbers come after the GC work), PRD-RX-07..RX-11 (production basics before a public launch)
 
 ## Context
 
