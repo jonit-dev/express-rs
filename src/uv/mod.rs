@@ -157,8 +157,9 @@ impl Server {
 
   pub fn add(&self, c: *const Conn) {
     self.conns.borrow_mut().push(c);
-    if self.armed.get().is_none() {
-      self.rearm(); // the first connection: its head deadline starts the timer
+    // SAFETY: the connection is live until its close callback, after `remove`.
+    if let Some(d) = unsafe { (*c).deadline(&self.timeouts) } {
+      self.arm(d); // its head deadline; `arm` only moves the timer earlier
     }
   }
 

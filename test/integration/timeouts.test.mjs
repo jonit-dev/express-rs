@@ -131,3 +131,31 @@ test('requestTimeout errors a body reader that has no close/aborted listener', a
     server.close()
   }
 })
+
+// A slow second request must not leave the connection without an idle timer once it finishes.
+test('keepAliveTimeout still closes a connection whose later request outlived the timeout', async () => {
+  const app = express()
+  app.get('/fast', (req, res) => res.send('ok'))
+  app.get('/slow', (req, res) => setTimeout(() => res.send('ok'), 1000))
+  const server = await listen(app, { keepAliveTimeout: 300, keepAliveTimeoutBuffer: 0 })
+  try {
+    const { port } = server.address()
+    const r = await new Promise((resolve) => {
+      const s = net.connect(port, '127.0.0.1', () => s.write('GET /fast HTTP/1.1\r\nhost: x\r\n\r\n'))
+      let replies = 0
+      let secondAt
+      s.on('data', (c) => {
+        for (const _ of String(c).matchAll(/HTTP\/1\.1 200/g)) replies++
+        if (replies === 1 && !secondAt) {
+          secondAt = 0
+          s.write('GET /slow HTTP/1.1\r\nhost: x\r\n\r\n')
+        } else if (replies === 2 && !secondAt) secondAt = performance.now()
+      })
+      s.on('close', () => resolve(performance.now() - secondAt))
+      setTimeout(() => (s.destroy(), resolve(Number.POSITIVE_INFINITY)), 4000).unref()
+    })
+    near(r, 300)
+  } finally {
+    server.close()
+  }
+})

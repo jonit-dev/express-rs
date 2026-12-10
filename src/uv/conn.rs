@@ -111,8 +111,6 @@ pub struct Conn {
   shutdown: Cell<bool>,
   /// Graceful close asked: only a stalled request head can still expire.
   closing: Cell<bool>,
-  /// The server's timer already covers this connection's idle (keep-alive) deadline, which only moves later.
-  idle_armed: Cell<bool>,
 }
 
 impl Conn {
@@ -145,7 +143,6 @@ impl Conn {
       closed: Cell::new(false),
       shutdown: Cell::new(false),
       closing: Cell::new(false),
-      idle_armed: Cell::new(false),
     }));
     let w = wake.clone();
     let _ = st.on_kill.set(Box::new(move || w.kill()));
@@ -205,13 +202,13 @@ impl Conn {
     self.arm_timer();
   }
 
-  /// A connection that has served a request has a keep-alive deadline, earlier than the head deadline the timer was
-  /// armed with for a new connection. Arm once: later requests only push the deadline back, and an early tick is cheap.
+  /// A connection that went idle has a keep-alive deadline, earlier than the head deadline the timer was armed with
+  /// for a new connection. `arm` only moves the timer earlier (and restarts it after it stopped while every
+  /// connection had a request in flight), so calling it at every idle turn is cheap and never misses a deadline.
   fn arm_timer(&self) {
-    if self.idle_armed.get() || !self.st.is_idle() || self.st.in_head() || self.closed.get() {
+    if !self.st.is_idle() || self.st.in_head() || self.closed.get() {
       return;
     }
-    self.idle_armed.set(true);
     if let Some(d) = self.deadline(&self.server.timeouts) {
       self.server.arm(d);
     }
