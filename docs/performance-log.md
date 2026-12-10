@@ -17,3 +17,9 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 - Before -> after: hello (`GET /users/:id` → `res.json`, interleaved, oha -c 100, 5 × 5 s, median) 28,035 → 31,691 RPS (+13%), load 6–12/24, base `8fb6578`. Tests 114/114 + 103/103, compat 1259/1261, new AC-5 lifetime test passes on both targets.
 - Cause: `app.handle` (express `application.js:152`, 7.2% self) re-parented every new `req`/`res` (`Object.setPrototypeOf`), a map transition per object per request; V8 then saw megamorphic loads and `MapUpdater` work.
 - Next: ETag without a `crypto.Hash` object per response (6.5%).
+
+### 2026-12-09: ETag with one-shot crypto.hash() instead of a Hash object per response: KEEP
+- Change: new `lib/etag.js` (the `etag` 1.8.1 algorithm with `crypto.hash('sha1', …)`), installed in the require cache before express loads (`lib/express.js`). Test: `test/integration/etag.test.mjs` (same bytes and errors as the package for strings, Unicode, buffers, weak/strong, `fs.Stats`).
+- Before -> after: hello 33,111 → 37,577 RPS (+13%), interleaved 5 × 5 s, load 8/24, base `ca9ca91`. Tests 117/117 + 106/106, compat 1259/1261.
+- Cause: `crypto.createHash()` builds a native Hash object (a C++ BaseObject with a weak handle) per response, plus `update`/`digest` calls; `crypto.hash()` is one call.
+- Next: cheaper Rust calls per request (`method`/`url` with the dispatch; `header` ×2), then lazy `Readable` state (AC-3).
