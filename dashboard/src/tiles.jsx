@@ -1,4 +1,18 @@
-import { fmtInt, fmtMs, fmtX, isLoaded, speedup } from './data.js'
+import { WorkloadCard } from './bars.jsx'
+import {
+  concurrencyLabel,
+  fmtInt,
+  fmtMb,
+  fmtMs,
+  fmtX,
+  friendlyName,
+  isLoaded,
+  medianVs,
+  rssOf,
+  speedup,
+  speedupVs,
+  worstVs,
+} from './data.js'
 import { Meter, Prov, Status } from './parts.jsx'
 
 const Pair = ({ label, a, b }) => (
@@ -10,21 +24,47 @@ const Pair = ({ label, a, b }) => (
   </div>
 )
 
+const StatRow = ({ label, val, detail, muted }) => (
+  <div className="pair">
+    <dt>{label}</dt>
+    <dd className={muted ? 'base' : ''}>
+      {muted ? val : <strong>{val}</strong>}
+      {detail && <span className="detail">{detail}</span>}
+    </dd>
+  </div>
+)
+
+function BaselineSummary({ label, ratio, target }) {
+  if (!target) return <StatRow label={label} val="n/r" muted />
+  const detail = `${fmtInt(target.rps)} rps · ${fmtMs(target.p99Ms)} · ${fmtMb(rssOf(target))}`
+  return <StatRow label={label} val={fmtX(ratio)} detail={detail} />
+}
+
 export function Hero({ run }) {
-  const worst = run.workloads.reduce((m, w) => (speedup(w) < speedup(m) ? w : m))
+  const rows = (run?.workloads ?? []).filter((w) => speedup(w) != null)
+  if (!rows.length) return null
+  const worst = rows.reduce((m, w) => (speedup(w) < speedup(m) ? w : m))
   const x = speedup(worst)
   const ok = x >= 1
+  const fulMed = medianVs(run, 'fulmine')
+  const goMed = medianVs(run, 'go')
   return (
     <article className={`card hero ${ok ? '' : 'card--bad'}`}>
-      <p className="eyebrow">Worst-case speedup, hard floor 1.00x</p>
+      <p className="eyebrow">Worst-case speedup vs express@5.3.0 (floor 1.00x)</p>
       <p className="hero-value">{fmtX(x)}</p>
       <Status level={ok ? 'ok' : 'bad'}>
-        {ok ? 'Never slower than Express' : 'Slower than Express'}: {worst.name}
+        {ok ? 'Never slower than Express' : 'Slower than Express'}: {friendlyName(worst)}
       </Status>
       <Meter value={x} />
       <dl>
         <Pair label="RPS" a={fmtInt(worst.express.rps)} b={fmtInt(worst.expressRs.rps)} />
         <Pair label="p99" a={fmtMs(worst.express.p99Ms)} b={fmtMs(worst.expressRs.p99Ms)} />
+        {fulMed != null && (
+          <StatRow label="vs fulmine.js" val={`med ${fmtX(fulMed)} · worst ${fmtX(worstVs(run, 'fulmine'))}`} />
+        )}
+        {goMed != null && (
+          <StatRow label="vs Go net/http" val={`med ${fmtX(goMed)} · worst ${fmtX(worstVs(run, 'go'))}`} />
+        )}
       </dl>
       <Prov run={run} />
     </article>
@@ -33,25 +73,107 @@ export function Hero({ run }) {
 
 export function SpeedTile({ w, run }) {
   const x = speedup(w)
-  const ok = x >= 1
+  const ok = x == null || x >= 1
   const { express: e, expressRs: r } = w
   return (
     <article className={`card tile ${ok ? '' : 'card--bad'}`}>
-      <h3>{w.name}</h3>
+      <div>
+        <h3>{friendlyName(w)}</h3>
+        <p className="card-sub">{concurrencyLabel(w.key)}</p>
+      </div>
       <p className="value">{fmtX(x)}</p>
       <Status level={ok ? 'ok' : 'bad'}>{ok ? 'faster than Express' : 'slower than Express'}</Status>
-      <Meter value={x} />
+      <Meter value={x ?? 0} />
       <dl>
-        <Pair label="RPS" a={fmtInt(e.rps)} b={fmtInt(r.rps)} />
-        <Pair label="p99" a={fmtMs(e.p99Ms)} b={fmtMs(r.p99Ms)} />
-        <Pair label="errors" a={fmtInt(e.errors)} b={fmtInt(r.errors)} />
+        <Pair label="RPS" a={fmtInt(e?.rps)} b={fmtInt(r?.rps)} />
+        <Pair label="p99" a={fmtMs(e?.p99Ms)} b={fmtMs(r?.p99Ms)} />
+        <Pair label="RSS" a={fmtMb(rssOf(e))} b={fmtMb(rssOf(r))} />
+        <Pair label="errors" a={fmtInt(e?.errors)} b={fmtInt(r?.errors)} />
+        <BaselineSummary label="vs fulmine" ratio={speedupVs(w, 'fulmine')} target={w.fulmine} />
+        <BaselineSummary label="vs Go" ratio={speedupVs(w, 'go')} target={w.go} />
       </dl>
       <Prov run={run} />
     </article>
   )
 }
 
+const ssePair = (row) => (row ? `${fmtMb(row.idleRssMb)} → ${fmtMb(row.heldRssMb)}` : 'n/r')
+
+export function SseTile({ run }) {
+  const sse = run?.sse
+  if (!sse) return null
+  const rows = sse.rows ?? {}
+  const rs = rows['express-rs']
+  const ratio = (base) => (rs?.heldRssMb != null && base?.heldRssMb > 0 ? rs.heldRssMb / base.heldRssMb : null)
+  const ve = sse.vsExpress ?? ratio(rows.express)
+  const vf = sse.vsFulmine ?? ratio(rows.fulmine)
+  const vg = sse.vsGo ?? ratio(rows.go)
+  return (
+    <article className={`card tile ${sse.pass ? '' : 'card--bad'}`}>
+      <h3>SSE {fmtInt(sse.streams)} idle streams</h3>
+      <p className="value">{fmtMb(rs?.heldRssMb)}</p>
+      <Status level={sse.pass ? 'ok' : 'bad'}>
+        {fmtX(ve)} vs Express · {sse.pass ? 'within <=0.40x goal' : 'above <=0.40x goal'}
+      </Status>
+      <dl>
+        <StatRow label="express" val={ssePair(rows.express)} muted={!rows.express} />
+        <StatRow label="express-rs" val={ssePair(rs)} muted={!rs} />
+        <StatRow label="fulmine.js" val={ssePair(rows.fulmine)} muted={!rows.fulmine} />
+        <StatRow label="Go net/http" val={ssePair(rows.go)} muted={!rows.go} />
+        <StatRow label="vs express" val={fmtX(ve)} muted={ve == null} />
+        <StatRow label="vs fulmine" val={fmtX(vf)} muted={vf == null} />
+        <StatRow label="vs Go" val={fmtX(vg)} muted={vg == null} />
+      </dl>
+      <Prov run={run} />
+    </article>
+  )
+}
+
+export function TlsTile({ w, run }) {
+  const x = speedup(w)
+  const ok = x == null || x >= 1
+  const { express: e, expressRs: r } = w
+  return (
+    <article className={`card tile ${ok ? '' : 'card--bad'}`}>
+      <div>
+        <h3>{friendlyName(w)}</h3>
+        <p className="card-sub">TLS listener</p>
+      </div>
+      <p className="value">{fmtX(x)}</p>
+      <Status level={ok ? 'ok' : 'bad'}>{ok ? 'faster than Express' : 'slower than Express'}</Status>
+      <Meter value={x ?? 0} />
+      <dl>
+        <Pair label="RPS" a={fmtInt(e?.rps)} b={fmtInt(r?.rps)} />
+        <Pair label="p99" a={fmtMs(e?.p99Ms)} b={fmtMs(r?.p99Ms)} />
+        <Pair label="RSS" a={fmtMb(rssOf(e))} b={fmtMb(rssOf(r))} />
+        <Pair label="errors" a={fmtInt(e?.errors)} b={fmtInt(r?.errors)} />
+      </dl>
+      <Prov run={run} />
+    </article>
+  )
+}
+
+export function TlsSection({ run }) {
+  if (!run?.workloads?.length) return null
+  return (
+    <section aria-labelledby="h-tls">
+      <h2 id="h-tls">TLS &amp; HTTP/2: express vs express-rs</h2>
+      <div className="grid kpis">
+        {run.workloads.map((w) => (
+          <TlsTile key={w.key} w={w} run={run} />
+        ))}
+      </div>
+      <div className="grid compares" style={{ marginTop: 16 }}>
+        {run.workloads.map((w) => (
+          <WorkloadCard key={w.key} w={w} run={run} />
+        ))}
+      </div>
+    </section>
+  )
+}
+
 export function CompatTile({ run }) {
+  if (!run?.compat) return null
   const { express: e, expressRs: r } = run.compat
   const pct = (c) => `${((c.passed / c.total) * 100).toFixed(1)}%`
   return (
@@ -70,23 +192,28 @@ export function CompatTile({ run }) {
 }
 
 export function ErrorsTile({ runs }) {
-  const sum = (side) => runs.flatMap((run) => run.workloads).reduce((n, w) => n + (w[side]?.errors ?? 0), 0)
-  const [e, r] = [sum('express'), sum('expressRs')]
+  const valid = runs.filter(Boolean)
+  if (!valid.length) return null
+  const sum = (side) => valid.flatMap((run) => run.workloads ?? []).reduce((n, w) => n + (w[side]?.errors ?? 0), 0)
+  const has = (side) => valid.some((run) => (run.workloads ?? []).some((w) => w[side] != null))
+  const [e, r, f, g] = ['express', 'expressRs', 'fulmine', 'go'].map((s) => (has(s) ? sum(s) : null))
   return (
     <article className="card tile">
       <h3>Non-2xx responses and socket errors</h3>
       <p className="value">{fmtInt(r)}</p>
       <Status level={r === 0 ? 'ok' : 'bad'}>{r === 0 ? 'clean on express-rs' : 'errors on express-rs'}</Status>
       <dl>
-        <Pair label="all shown runs" a={fmtInt(e)} b={fmtInt(r)} />
+        <Pair label="express → express-rs" a={fmtInt(e)} b={fmtInt(r)} />
+        <Pair label="fulmine → Go" a={fmtInt(f)} b={fmtInt(g)} />
       </dl>
-      <Prov run={runs[0]} />
+      <Prov run={valid[0]} />
     </article>
   )
 }
 
 export function GcTile({ run }) {
-  const g = run.workloads[0].expressRs
+  const g = run?.workloads?.[0]?.expressRs
+  if (!g) return null
   return (
     <article className="card tile">
       <h3>GC pause per 100k requests</h3>
@@ -103,7 +230,8 @@ export function GcTile({ run }) {
 }
 
 export function RustOnlyTile({ run }) {
-  const g = run.workloads[0].expressRs
+  const g = run?.workloads?.[0]?.expressRs
+  if (!g) return null
   return (
     <article className="card tile">
       <h3>Rust-only routes: JS calls</h3>
@@ -120,7 +248,8 @@ export function RustOnlyTile({ run }) {
 }
 
 export function MemoryTile({ run }) {
-  const w = run.workloads[0]
+  const w = run?.workloads?.[0]
+  if (!w) return null
   const [e, r] = [w.express.rssMb.late, w.expressRs.rssMb.late]
   return (
     <article className="card tile">
@@ -142,12 +271,16 @@ export function NotesTile({ runs }) {
     <aside className="card tile notes">
       <h3>How to read this</h3>
       <p>
-        Red means express-rs is slower than express@5.3.0 on that workload. That is a hard failure. Grey bars are
-        Express, blue bars are express-rs, both measured with the same oha flags on the same machine.
+        Red means express-rs is slower than express@5.3.0 on that workload (hard floor 1.00x). Grey bars are Express,
+        blue are express-rs, amber are fulmine.js, and cyan are Go net/http.
+      </p>
+      <p>
+        On <code>static-br</code> and <code>static-gzip</code>, express-rs uses its built-in mtime-validated encoded
+        static cache; Express, fulmine.js, and Go use their standard static + dynamic compression stacks.
       </p>
       <p>
         {loaded} of {runs.length} runs were taken on a loaded machine (1-minute load at least half the thread count).
-        Ratios are indicative, not exact. n/r means the number was not recorded.
+        Ratios are indicative, not exact. n/r means not recorded.
       </p>
     </aside>
   )

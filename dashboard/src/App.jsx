@@ -1,8 +1,19 @@
 import { useEffect, useState } from 'react'
-import { Legend, WorkloadCard } from './bars.jsx'
-import { isLoaded, latestOf, runs, runsOf, shortCpu, speedup } from './data.js'
+import { EqualCoreCard, Legend, WorkloadCard } from './bars.jsx'
+import { BASELINE_LABELS, BASELINES, isLoaded, latestOf, runs, runsOf, shortCpu, speedupVs, TARGETS } from './data.js'
 import { HistoryChart } from './history.jsx'
-import { CompatTile, ErrorsTile, GcTile, Hero, MemoryTile, NotesTile, RustOnlyTile, SpeedTile } from './tiles.jsx'
+import {
+  CompatTile,
+  ErrorsTile,
+  GcTile,
+  Hero,
+  MemoryTile,
+  NotesTile,
+  RustOnlyTile,
+  SpeedTile,
+  SseTile,
+  TlsSection,
+} from './tiles.jsx'
 
 const THEMES = ['system', 'light', 'dark']
 
@@ -25,7 +36,7 @@ function Header({ workloadRuns, picked, onPick }) {
         <p className="eyebrow">Internal benchmark dashboard</p>
         <h1>
           <span>express</span>
-          <b>-rs</b> vs express@5.3.0
+          <b>-rs</b> vs express · fulmine.js · Go
         </h1>
       </div>
       <div className="controls">
@@ -35,6 +46,7 @@ function Header({ workloadRuns, picked, onPick }) {
             {workloadRuns.map((r, i) => (
               <option key={r.recordedAt} value={i}>
                 {r.commit} · {r.date}
+                {r.lane ? ` · ${r.lane}` : ''}
                 {isLoaded(r) ? ' · loaded' : ''}
               </option>
             ))}
@@ -86,48 +98,78 @@ function RunsTable() {
   )
 }
 
+function presentTargets(run, bridge) {
+  const workloads = [...(run?.workloads ?? []), ...(bridge?.workloads ?? [])]
+  return TARGETS.filter(
+    (t) =>
+      workloads.some((w) => w[t.key] != null) ||
+      (t.key === 'fulmine' && run?.equalCore?.fulmineCluster != null) ||
+      (t.key === 'go' && run?.equalCore?.go != null),
+  )
+}
+
 export default function App() {
   const workloadRuns = runsOf('workloads')
-  const [picked, setPicked] = useState(workloadRuns.length - 1)
+  const [picked, setPicked] = useState(Math.max(0, workloadRuns.length - 1))
+  const [baseline, setBaseline] = useState('express')
   const run = workloadRuns[picked]
   const bridge = latestOf('bridge-gate')
-  const shown = [run, bridge]
-  const history = runs.filter((r) => r.workloads?.some((w) => speedup(w) != null))
+  const tls = latestOf('tls')
+  const shown = [run, bridge, tls].filter(Boolean)
+  const history = runs.filter((r) => r.workloads?.some((w) => BASELINES.some((b) => speedupVs(w, b) != null)))
+  const activeHistory = history.filter((r) => r.workloads?.some((w) => speedupVs(w, baseline) != null))
+  const targets = presentTargets(run, bridge)
   return (
     <>
       <Header workloadRuns={workloadRuns} picked={picked} onPick={setPicked} />
       <main>
-        <section className="grid kpis" aria-label="Key performance indicators">
-          <Hero run={run} />
-          <CompatTile run={latestOf('compat')} />
-          <ErrorsTile runs={shown} />
-          {run.workloads.map((w) => (
-            <SpeedTile key={w.key} w={w} run={run} />
-          ))}
-          <SpeedTile w={bridge.workloads[0]} run={bridge} />
-          <GcTile run={latestOf('gc-shim')} />
-          <RustOnlyTile run={latestOf('gc-rust-only')} />
-          <MemoryTile run={bridge} />
-          <NotesTile runs={runs} />
-        </section>
-        <section aria-labelledby="h-compare">
-          <h2 id="h-compare">Per workload: express vs express-rs</h2>
-          <Legend />
-          <div className="grid compares">
+        {run && (
+          <section className="grid kpis" aria-label="Key performance indicators">
+            <Hero run={run} />
+            <CompatTile run={latestOf('compat')} />
+            <ErrorsTile runs={shown} />
+            <SseTile run={run} />
             {run.workloads.map((w) => (
-              <WorkloadCard key={w.key} w={w} run={run} />
+              <SpeedTile key={w.key} w={w} run={run} />
             ))}
-            <WorkloadCard w={bridge.workloads[0]} run={bridge} />
-          </div>
-        </section>
+            {bridge && <SpeedTile w={bridge.workloads[0]} run={bridge} />}
+            <GcTile run={latestOf('gc-shim')} />
+            <RustOnlyTile run={latestOf('gc-rust-only')} />
+            <MemoryTile run={bridge} />
+            <NotesTile runs={runs} />
+          </section>
+        )}
+        {run && (
+          <section aria-labelledby="h-compare">
+            <h2 id="h-compare">Per workload: express vs express-rs · fulmine.js · Go</h2>
+            <Legend targets={targets} />
+            <div className="grid compares">
+              {run.workloads.map((w) => (
+                <WorkloadCard key={w.key} w={w} run={run} />
+              ))}
+              <EqualCoreCard eq={run.equalCore} run={run} />
+              {bridge && <WorkloadCard w={bridge.workloads[0]} run={bridge} />}
+            </div>
+          </section>
+        )}
+        <TlsSection run={tls} />
         <section aria-labelledby="h-history">
-          <h2 id="h-history">Speedup history across runs</h2>
+          <div className="section-head">
+            <h2 id="h-history">Speedup history across runs</h2>
+            <fieldset className="seg" aria-label="History baseline">
+              {BASELINES.map((b) => (
+                <button key={b} type="button" aria-pressed={baseline === b} onClick={() => setBaseline(b)}>
+                  vs {BASELINE_LABELS[b]}
+                </button>
+              ))}
+            </fieldset>
+          </div>
           <div className="card">
-            <HistoryChart runs={history} />
+            <HistoryChart runs={history} baseline={baseline} />
             <p className="caption">
               Points are runs in recording order, each with its own commit and load (hover for detail).{' '}
-              {history.filter(isLoaded).length} of {history.length} runs were taken on a loaded machine, so read ratios
-              as indicative.
+              {activeHistory.filter(isLoaded).length} of {activeHistory.length} runs were taken on a loaded machine, so
+              read ratios as indicative.
             </p>
           </div>
         </section>
