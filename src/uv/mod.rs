@@ -73,12 +73,15 @@ pub struct WakeQueue {
 impl WakeQueue {
   pub fn push(&self, w: Arc<ConnWake>) {
     let mut pending = panic::lock(&self.pending);
-    pending.push(w);
     let h = self.handle.load(Ordering::Acquire);
-    if !h.is_null() {
-      // SAFETY: the handle is closed only after `handle` is nulled under this lock.
-      unsafe { ffi::uv_async_send(h) };
+    // A finished server drains nothing: a wake queued now (a pool task ending after close) would hold its
+    // ConnWake, which holds this queue, forever.
+    if h.is_null() {
+      return;
     }
+    pending.push(w);
+    // SAFETY: the handle is closed only after `handle` is nulled under this lock.
+    unsafe { ffi::uv_async_send(h) };
   }
 }
 
@@ -154,12 +157,14 @@ impl Server {
     if !self.listener_closed.get() || !self.conns.borrow().is_empty() || self.finished.replace(true) {
       return;
     }
-    {
-      let _lock = panic::lock(&self.queue.pending);
+    let stale = {
+      let mut pending = panic::lock(&self.queue.pending);
       let h = self.queue.handle.swap(ptr::null_mut(), Ordering::AcqRel);
       // SAFETY: the async handle is live; its close callback frees it.
       unsafe { ffi::uv_close(h, on_async_closed) };
-    }
+      std::mem::take(&mut *pending) // libuv cancels the pending on_async: drop these wakes here
+    };
+    drop(stale);
     // SAFETY: env is valid on the loop thread, which is where close callbacks run.
     unsafe {
       sys::napi_delete_reference(self.env, self.handler);
@@ -369,11 +374,11 @@ async fn compress_reply(native: &Native, choice: Option<Choice>, reply: Reply) -
   match c.plan(head, body, choice) {
     Plan::Plain(head, body) => Response::from_parts(head, Full::new(body)),
     Plan::Encode(head, body, enc) => {
-      let out = runtime()
-        .spawn_blocking(move || compress::encode(enc, &body))
-        .await
-        .unwrap_or_default();
-      Response::from_parts(head, Full::new(out))
+      match runtime().spawn_blocking(move || compress::encode(enc, &body)).await {
+        Ok(out) => Response::from_parts(head, Full::new(out)),
+        // The encoder panicked: the head already says br/gzip, so fail the request instead of a corrupt 200.
+        Err(_) => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+      }
     }
   }
 }

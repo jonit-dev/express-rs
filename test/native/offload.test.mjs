@@ -44,10 +44,17 @@ test('AC-2: hello keeps p99 under 2x idle while 2 MiB responses are brotli-compr
     await helloP99(s.base) // warm-up
     // Idle: the worst of three passes. Loaded: the median of three passes.
     const idle = Math.max(await helloP99(s.base), await helloP99(s.base), await helloP99(s.base))
-    load = spawn(process.execPath, [client, s.base, 'load'], { stdio: 'inherit' })
+    load = spawn(process.execPath, [client, s.base, 'load'], { stdio: ['ignore', 'pipe', 'inherit'] })
+    let bigs = 0
+    load.stdout.on('data', (d) => {
+      bigs += String(d).split('\n').filter(Boolean).length
+    })
     await new Promise((r) => setTimeout(r, 300)) // let the downloads ramp up
     const loaded = median([await helloP99(s.base), await helloP99(s.base), await helloP99(s.base)])
-    t.diagnostic(`hello p99 ${loaded.toFixed(2)} ms under load, ${idle.toFixed(2)} ms idle`)
+    t.diagnostic(`hello p99 ${loaded.toFixed(2)} ms under load, ${idle.toFixed(2)} ms idle, ${bigs} brotli /big`)
+    // The load must really have run: still alive, and good brotli downloads completed during the window.
+    assert.equal(load.exitCode, null, 'the /big load client exited (a bad reply)')
+    assert.ok(bigs > 0, 'no brotli /big download completed during the measurement')
     // 1 ms of slack: an idle p99 under a millisecond is scheduler noise on a shared machine. Compression on the
     // thread that serves hello would add tens of milliseconds, so the check still fails for that.
     assert.ok(loaded < 2 * idle + 1, `hello p99 ${loaded.toFixed(2)} ms under load vs ${idle.toFixed(2)} ms idle`)

@@ -53,6 +53,12 @@ The Tokio lane (TLS, HTTP/2) also pays one TSFN call per JS-handled request toda
 
 ## Decisions
 
+- 2026-12-10 (agent, agy Neon High gate on `5eb9e82`: FIX, 4 findings, all fixed):
+  1. `WakeQueue::push` drops a wake once the server has finished, and `check_drained` drops the wakes libuv cancels: a pool task ending after close no longer leaks a `ConnWake` <-> `WakeQueue` cycle. Not reproducible deterministically (a race with close), so no test.
+  2. AC-2 proof hardened: the load client exits 1 on any `/big` reply that is not a 200 with a non-empty brotli body, and the test requires it alive with >= 1 good download in the window. Red check: `/big` returning 501 fails the test.
+  3. `runBatch` fails a request that throws before the app could answer (500, a second reply is refused), so it no longer waits for GC. No test: node:test fails any test whose code raises an uncaught exception, which this path rethrows on purpose.
+  4. A panicking encoder answers 500 instead of a 200 whose head already says br/gzip with an empty body (uv `compress_reply` and `Compressor::apply`). Not reachable without a test hook.
+
 - 2026-12-10 (agent, after the lane review): the uv lane hops to the pool only when a static stage could serve the request (GET/HEAD under its mount, checked without I/O); other requests go straight to JS. A root-mounted `express.static` still needs the stat for every GET, as JS serve-static did before (reviewer measured ~0.96x, within noise, on static + dynamic route). This also makes the helper `cfg(unix)`, which fixes `cargo clippy --target x86_64-pc-windows-msvc -D warnings`.
 - 2026-12-10 (agent, verification on the release build, smoke, load 3): hello on the Tokio lane at 1 core is now 1.12x express (was 0.85x before batching, RX-21 A/B), unpinned 2.73x. json-post@1c stays ~0.99x express (reviewer 16,857 vs 17,110): the owner's hard-gate row is still open for RX-22.
 

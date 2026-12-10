@@ -80,9 +80,11 @@ impl Compressor {
       Plan::Encode(head, bytes, enc) => {
         // Big bodies compress off the runtime threads so other connections keep moving.
         let out = if bytes.len() > 256 * 1024 {
-          tokio::task::spawn_blocking(move || encode(enc, &bytes))
-            .await
-            .unwrap_or_default()
+          match tokio::task::spawn_blocking(move || encode(enc, &bytes)).await {
+            Ok(out) => out,
+            // The encoder panicked: the head already says br/gzip, so fail the request instead of a corrupt 200.
+            Err(_) => return crate::server::plain(hyper::StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+          }
         } else {
           encode(enc, &bytes)
         };
