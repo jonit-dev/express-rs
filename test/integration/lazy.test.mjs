@@ -79,3 +79,32 @@ test('RX-20 AC-3: a route that never reads the body or streams the reply creates
     await s.close()
   }
 })
+
+// agy RX-20 gate: a Readable read on the prototype must not leave one shared stream state there.
+test('reading a Readable property on app.request does not share stream state between requests', {
+  timeout: 10_000,
+}, async () => {
+  const app = express()
+  void app.request.readable
+  void IncomingProto(app).destroyed
+  app.post('/echo', (req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => res.send(Buffer.concat(chunks).toString()))
+  })
+  const s = await start(app)
+  try {
+    const big = (tag) => tag.repeat(100_000) // past the Rust-buffered size: streamed through Readable
+    const [a, b] = await Promise.all(
+      ['A', 'B'].map(async (t) => (await fetch(`${s.base}/echo`, { method: 'POST', body: big(t) })).text()),
+    )
+    assert.equal(a, big('A'))
+    assert.equal(b, big('B'))
+  } finally {
+    await s.close()
+  }
+})
+
+function IncomingProto(app) {
+  return Object.getPrototypeOf(app.request)
+}
