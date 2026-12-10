@@ -5,13 +5,13 @@
 #   (static-br runs a br and a gzip row; json-post runs @1c, @4c and the equal-core row)
 # Env: CONNS (100), DUR (10), RUNS (3), PORT, CORES (4, the json-post@Nc and equal-core size),
 #      N and HOLD (sse-10k: 10000 streams, 60 s), SERVER_CPUS / OHA_CPUS (taskset lists for pinned rows),
-#      LANE (tokio by default; LANE=uv runs the express-rs target on the RX-21 libuv lane).
+#      LANE (auto by default — uses lib/lane.js pickLane; LANE=uv or LANE=tokio forces a lane).
 # The suite benchmarks a snapshot of lib/ + the release .node copied to a temp dir before it starts, so a
 # rebuild in the working tree cannot change the numbers. Run `npm run build` first; this script never builds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PORT=${PORT:-3918}; RUNS=${RUNS:-3}; DUR=${DUR:-10}; CONNS=${CONNS:-100}; CORES=${CORES:-4}
-LANE=${LANE:-tokio}; export LANE
+LANE=${LANE:-auto}; export LANE
 OUT=$(mktemp -d); PID=""
 up() { (exec 3<>/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; }
 # stop: kill the whole process group, then wait until it is gone and the port is closed, so the next target can bind.

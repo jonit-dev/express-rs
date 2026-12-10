@@ -75,7 +75,7 @@ const [file, image, tgzKb] = process.argv.slice(2)
 const r = JSON.parse(require('node:fs').readFileSync(file, 'utf8').trim().split('\n').at(-1))
 const ok = (x) => (x.code === 0 ? 'ok' : `exit ${x.code}`)
 const goal = r.install.code === 0 && r.install.ms < 5000 && r.request.code === 0
-console.log(`${image}, ${r.node.replaceAll('\n', ' ')}, tarballs ${tgzKb} KiB, LANE=${process.env.LANE ?? 'tokio'}\n`)
+console.log(`${image}, ${r.node.replaceAll('\n', ' ')}, tarballs ${tgzKb} KiB, LANE=${process.env.LANE ?? 'auto'}\n`)
 console.log('| Step | Result | Wall (ms) | Detail |\n|---|---|---|---|')
 console.log(`| express-rs \`npm i\` (offline, warm cache) | ${ok(r.install)} ${goal ? '(pass, <5 s)' : '(fail)'} | ${r.install.ms} | ${r.install.tail} |`)
 console.log(`| express-rs one request | ${ok(r.request)} | ${r.request.ms} | ${r.request.tail} |`)
@@ -84,6 +84,6 @@ console.log(`| fulmine.js \`npm i\`, git added | ${ok(r.fulmineGit)} | ${r.fulmi
 console.log(`| fulmine.js \`require\` | ${ok(r.fulmineLoad)} | ${r.fulmineLoad.ms} | ${r.fulmineLoad.tail} |`)
 console.log(`| fulmine.js one request | ${ok(r.fulmineRequest)} | ${r.fulmineRequest.ms} | ${r.fulmineRequest.tail} |`)
 require('./bench/result.js').writeResult('alpine-install', 'bench/alpine-install.sh', {
-  image, tarballKb: Number(tgzKb), lane: process.env.LANE ?? 'tokio', pass: goal, steps: r,
+  image, tarballKb: Number(tgzKb), lane: process.env.LANE ?? 'auto', pass: goal, steps: r,
 })
 JS
