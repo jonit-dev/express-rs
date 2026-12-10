@@ -110,33 +110,32 @@ not run on GitHub yet.
 
 ## Benchmarks
 
-Measured 2026-12-10 (UTC; the run is named 2026-12-09 in the PRDs) at commit `bed6917`, working tree dirty, Tokio lane.
-CPU: AMD Ryzen 9 5900X 12-Core Processor (24 threads), load 7.2, Node v24.22.1.
+Measured 2026-12-10 (UTC) at commit `ba4ab74`, working tree dirty, `auto` lane (libuv lane on 1 core without native static/compression; Tokio lane otherwise).
+CPU: AMD Ryzen 9 5900X 12-Core Processor (24 threads), load 7.8, Node v24.22.1.
 Load: `oha -c 100 -z 10s -w` after a `-c 50 -z 2s` warm-up, median of 3 interleaved runs, one process per server.
-`fulmine.js` is 5.34.4. Raw data: [`bench/results/20261210-060703-workloads-bed6917.json`](bench/results/20261210-060703-workloads-bed6917.json).
+`fulmine.js` is 5.34.4. Raw data: [`bench/results/20261210-192711-workloads-ba4ab74.json`](bench/results/20261210-192711-workloads-ba4ab74.json).
 Reproduce with `npm run build && npm run bench` (needs `oha`).
 
 | Workload (requests per second)                          | `express@5.3.0` | express-rs | `fulmine.js` | express-rs vs express | express-rs vs fulmine |
 | ------------------------------------------------------- | --------------- | ---------- | ------------ | --------------------- | --------------------- |
-| `hello` (`GET /users/:id?q=x`, `res.json`)              | 21,766          | 44,820     | 93,311       | ✅ 2.06x              | ❌ 0.48x              |
-| `routes-1000` (1,000 routes, late one hit)              | 5,713           | 28,672     | 64,352       | ✅ 5.02x              | ❌ 0.45x              |
-| `realistic-stack` (helmet, cors, cookies, json, morgan) | 11,602          | 11,669     | 24,712       | ⚠️ 1.01x              | ❌ 0.47x              |
-| `static-br` (static file, `accept-encoding: br`)        | 9,874           | 74,066     | 15,387       | ✅ 7.50x              | ✅ 4.81x              |
-| `static-gzip` (same file, gzip)                         | 9,747           | 73,647     | 22,050       | ✅ 7.56x              | ✅ 3.34x              |
-| `json-post@4c` (POST + schema check, 4 cores pinned)    | 17,098          | 28,792     | 59,999       | ✅ 1.68x              | ❌ 0.48x              |
-| `json-post@1c` (same, 1 core pinned)                    | 17,111          | 16,473     | 56,222       | ❌ 0.96x              | ❌ 0.29x              |
+| `hello` (`GET /users/:id?q=x`, `res.json`)              | 24,105          | 61,282     | 97,799       | ✅ 2.54x              | ❌ 0.63x              |
+| `routes-1000` (1,000 routes, late one hit)              | 5,824           | 33,285     | 65,531       | ✅ 5.71x              | ❌ 0.51x              |
+| `realistic-stack` (helmet, cors, cookies, json, morgan) | 11,447          | 12,432     | 23,435       | ✅ 1.09x              | ❌ 0.53x              |
+| `static-br` (static file, `accept-encoding: br`)        | 9,538           | 65,402     | 14,884       | ✅ 6.86x              | ✅ 4.39x              |
+| `static-gzip` (same file, gzip)                         | 9,564           | 71,110     | 22,338       | ✅ 7.44x              | ✅ 3.18x              |
+| `api` (cors + gzip + 40-item JSON)                      | 9,696           | 28,007     | 19,726       | ✅ 2.89x              | ✅ 1.42x              |
+| `json-post@4c` (POST + schema check, 4 cores pinned)    | 16,647          | 30,207     | 57,262       | ✅ 1.81x              | ❌ 0.53x              |
+| `json-post@1c` (same, 1 core pinned, libuv lane)        | 15,973          | 19,267     | 56,902       | ✅ 1.21x              | ❌ 0.34x              |
 
-> **PLACEHOLDER: 1-core rows refreshed after RX-22** (libuv lane). The `json-post@1c` row above is the Tokio lane, which pays a thread hop per JS request.
+Other rows from the same run:
 
-Other rows from the same run, all against us today:
-
-- **Equal cores (4):** `fulmine.js` with `cluster: 4` serves 201,106 rps in 398 MiB. express-rs, one process on 4 cores, serves 27,582 rps in 158 MiB.
-- **10,000 held SSE streams, RSS:** `express` 261 MiB, express-rs 367 MiB, `fulmine.js` 110 MiB.
-- **Alpine install** (`node:22-alpine`, offline warm cache): express-rs `npm i` takes 964 ms and serves a request.
+- **Equal cores (4):** `fulmine.js` with `cluster: 4` serves 183,254 rps in 399 MiB. express-rs, one process on 4 cores, serves 30,862 rps in 270 MiB.
+- **10,000 held SSE streams, RSS:** `express` 251 MiB, express-rs 374 MiB, `fulmine.js` 112 MiB.
+- **Alpine install** (`node:22-alpine`, offline warm cache): express-rs `npm i` takes 1,146 ms and serves a request.
   `fulmine.js` needs `git` to install and cannot serve on musl.
 
-On routes that your JS handles, expect 0.96x to 5x `express` and 0.3x to 0.5x of `fulmine.js` today.
-The gap to `fulmine.js` is the thread hop between Rust and Node. Order of work: [`docs/PRDs/ROADMAP.md`](docs/PRDs/ROADMAP.md).
+On routes that your JS handles, expect 1.09x to 5.71x `express` and 0.34x to 0.63x of `fulmine.js` today (up to 1.42x on CORS + gzip + JSON, and 3.18x–4.39x on native static files).
+Order of work: [`docs/PRDs/ROADMAP.md`](docs/PRDs/ROADMAP.md).
 Design: [`docs/architecture.md`](docs/architecture.md). Requirements: [`docs/functional-requirements.md`](docs/functional-requirements.md).
 
 ## Limitations
@@ -144,4 +143,4 @@ Design: [`docs/architecture.md`](docs/architecture.md). Requirements: [`docs/fun
 - No TLS and no HTTP/2 yet (planned: [RX-12](docs/PRDs/PRD-RX-12-native-tls-http2.md)). Put a reverse proxy in front for HTTPS.
 - No WebSockets yet (planned: [RX-18](docs/PRDs/PRD-RX-18-websockets.md)). SSE works.
 - Not on npm yet (see Install).
-- Windows (`win32-x64-msvc`) is a release target but has no CI run yet. The libuv lane under test (RX-21/RX-22) is unix-only.
+- Windows (`win32-x64-msvc`) is a release target but has no CI run yet. The libuv lane (1-core HTTP/1.1 without native static/compression, RX-21/RX-22) is unix-only; Windows uses the Tokio lane.
