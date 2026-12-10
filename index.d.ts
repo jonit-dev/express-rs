@@ -23,6 +23,8 @@ export declare class Request {
   get bodyEmpty(): boolean
   /** Streams the body into `sink` chunk by chunk, then `null`. Reads only when JS asks. */
   readBody(sink: BodySink): void
+  /** Bit i set: native static stage i confirmed this path is not a file (RX-03). */
+  get nativeMiss(): number
   /** True once the client disconnected before the response was sent. */
   get clientGone(): boolean
   /** Calls `cb` once if the client disconnects before the reply (at once if it already has). */
@@ -47,6 +49,12 @@ export declare class RustServer {
   addRoute(method: string, path: string, handler: Handler): void
   /** Handler for every request no route matched (the Express shim's single entry point). */
   setFallback(handler: Handler): void
+  /** Appends a native `express.static` stage (call in Express order, before listen). */
+  addStatic(spec: StaticSpec): void
+  /** `ext\ttype` lines; native stages use them for Content-Type. */
+  setMimeTypes(table: string): void
+  /** Mirrors `app.enabled('x-powered-by')` on native responses. */
+  setPoweredBy(on: boolean): void
   /** Binds synchronously and returns the bound address. */
   listen(port: number, host?: string | undefined | null): ListenInfo
   /** `server.ref()` / `server.unref()`: whether the handlers keep the Node event loop alive. */
@@ -64,4 +72,18 @@ export interface ListenInfo {
   address: string
   family: string
   port: number
+}
+
+export interface StaticSpec {
+  /** Mount path without a trailing slash; "" for the root. */
+  mount: string
+  /** Absolute root directory. */
+  root: string
+  /** Full Cache-Control value, or None when cacheControl is off. */
+  cacheControl?: string
+  etag: boolean
+  lastModified: boolean
+  caseSensitive: boolean
+  /** Larger files pass to JS, which streams them. */
+  maxBytes: number
 }

@@ -26,11 +26,11 @@ After RX-02, every request enters JS. The common Express middleware (`express.st
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: A static file hit returns correct bytes, `Content-Type` and `ETag`, and a repeat with `If-None-Match` returns `304`, with 0 JS calls. proof: `node --test test/native/static.test.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: `GET /..%2f..%2fetc/passwd` and similar traversal paths return 403 or 404 and never read outside `dir`. proof: `node --test test/native/static.test.mjs` — Evidence: pending.
+- [x] AC-1 [local]: A static file hit returns correct bytes, `Content-Type` and `ETag`, and a repeat with `If-None-Match` returns `304`, with 0 JS calls. proof: `node --test test/native/static.test.mjs` — Evidence: 2026-12-09 `node --test test/native/static.test.mjs` (both targets): bytes, `text/plain; charset=utf-8`, `W/"d-…"` ETag, Last-Modified, Cache-Control, 304 on If-None-Match (raw socket: fetch adds `Cache-Control: no-cache`); `jsDispatchCount()` delta 0 for every native hit.
+- [x] AC-2 [local]: `GET /..%2f..%2fetc/passwd` and similar traversal paths return 403 or 404 and never read outside `dir`. proof: `node --test test/native/static.test.mjs` — Evidence: 2026-12-09 same file: 9 traversal forms (`../`, `%2e%2e`, `%2f`, `%5c`, `%00`, mounted) → 403/404, never `OUTSIDE-ROOT`; Rust unit test `rejects_traversal_and_odd_paths`.
 - [ ] AC-3 [local]: A JSON body over `limit` returns 413, malformed JSON returns 400, and valid JSON reaches `req.body`. proof: `node --test test/native/body.test.mjs` — Evidence: pending.
 - [ ] AC-4 [local]: A CORS preflight is answered with 0 JS calls. A gzip or br response decodes to the original body. proof: `node --test test/native/cors-compression.test.mjs` — Evidence: pending.
-- [ ] AC-5 [local]: A JS middleware registered before `express.static` still runs first. proof: `node --test test/native/order.test.mjs` — Evidence: pending.
+- [x] AC-5 [local]: A JS middleware registered before `express.static` still runs first. proof: `node --test test/native/order.test.mjs` — Evidence: 2026-12-09 `node --test test/native/order.test.mjs` (both targets): a JS layer before static runs first; a JS answer wins.
 - [ ] AC-6 [local]: `oha` results for three workloads (static asset, JSON POST echo, CORS + gzip + JSON + route) vs `express@5.3.0` with the npm `cors` and `compression` packages, recorded in a table in this PRD. proof: `bench/workloads.sh` — Evidence: pending.
 - [ ] AC-7 [local]: Native `urlencoded()` keeps `body-parser`'s limits: `depth` (default 32) and `parameterLimit` (default 1000). Deeper nesting and extra parameters behave like `express@5.3.0` (CVE-2024-45590). proof: `node --test test/native/body.test.mjs` on both targets — Evidence: pending.
 
@@ -38,21 +38,24 @@ After RX-02, every request enters JS. The common Express middleware (`express.st
 
 - 2026-12-09 (agent, from RX-04): the Express compat suite already passes at 1259/1261 (99.8%) with Express's JS `body-parser` and `serve-static`. Every native stage must keep `node scripts/compat-report.mjs` at that rate; a drop blocks this PRD.
 
+- 2026-12-09 (agent): order rule simplified. Rust runs only the **leading run** of native layers (walked from `app.router.stack` at listen). A native-capable layer after any JS layer just runs as the real JS middleware; no mid-chain FFI stage. Correct order by construction, less code.
+- 2026-12-09 (agent): native static serves plain file hits only (≤1 MiB). Ranges, If-Match/If-Unmodified-Since, directories, dot paths, `..`, bad encodings and big files **pass** to the real `serve-static` layer, which stays in the stack. A confirmed miss sets a bit so that layer skips its second `stat`. Content-Type comes from the `mime-types` copy `send` uses (sent to Rust at listen), so `.js` is `text/javascript` as in Express. Options with no native equivalent (`setHeaders`, `extensions`, `fallthrough: false`, unknown keys) keep the layer in JS.
+
 ## Integration Ledger
 
 | Capability | Reachable consumer/trigger | Replaces / disposition | Evidence |
 |---|---|---|---|
-| Native static | `app.use(express.static(dir))` → `src/native/static.rs` (fill `file:line`) | Replaces JS path for marked middleware | AC-1 |
+| Native static | `app.use(express.static(dir))` → `lib/native.js` `registerNative` at listen → `RustServer.addStatic` → `run_stages` in `src/server.rs` → `src/native/static_files.rs` `serve` | Replaces JS path for marked middleware | AC-1 |
 | Native body parse | `app.use(express.json())` → `src/native/body.rs` | Same | AC-3 |
 | Native CORS/compression | `app.use(cors())`, `app.use(compression())` → `src/native/{cors,compress}.rs` | Same | AC-4 |
 
 ## Execution Phases
 
 #### Phase 1: Native static
-**Status:** NOT STARTED
+**Status:** DONE (2026-12-09)
 **Files:** `src/native/static.rs`, `src/native/mod.rs`, `lib/middleware.js`, `test/native/static.test.mjs`, `test/native/order.test.mjs`
 **Implementation:** marker detection in `app.use`; native-prefix rule; traversal guard.
-- [ ] Static served natively and safely, ordering kept. proof: `node --test test/native/static.test.mjs test/native/order.test.mjs` — covers AC-1, AC-2, AC-5.
+- [x] Static served natively and safely, ordering kept. proof: `node --test test/native/static.test.mjs test/native/order.test.mjs` — covers AC-1, AC-2, AC-5.
 
 #### Phase 2: Body parsers, CORS, compression
 **Status:** NOT STARTED

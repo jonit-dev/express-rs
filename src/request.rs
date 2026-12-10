@@ -76,6 +76,7 @@ pub struct Request {
   peer: SocketAddr,
   rt: Handle,
   abort: Arc<Mutex<AbortSlot>>,
+  native_miss: u32,
 }
 
 impl Request {
@@ -86,6 +87,7 @@ impl Request {
     params: Vec<(String, String)>,
     reply: oneshot::Sender<Outcome>,
     abort: Arc<Mutex<AbortSlot>>,
+    native_miss: u32,
   ) -> Self {
     Self {
       parts,
@@ -95,6 +97,7 @@ impl Request {
       peer,
       rt: Handle::current(),
       abort,
+      native_miss,
     }
   }
 }
@@ -174,6 +177,12 @@ impl Request {
       }
       sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
     });
+  }
+
+  /// Bit i set: native static stage i confirmed this path is not a file (RX-03).
+  #[napi(getter)]
+  pub fn native_miss(&self) -> u32 {
+    self.native_miss
   }
 
   /// True once the client disconnected before the response was sent.

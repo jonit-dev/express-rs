@@ -24,7 +24,10 @@ use napi::{
 use napi_derive::napi;
 use tokio::sync::{oneshot, watch};
 
-use crate::request::{AbortGuard, Outcome, Reply, Request};
+use crate::{
+  native::static_files::{self, StaticSpec},
+  request::{AbortGuard, Outcome, Reply, Request},
+};
 
 type Handler = ThreadsafeFunction<Request, (), Request, Status, false>;
 type Notify = ThreadsafeFunction<(), (), (), Status, false>;
@@ -74,9 +77,19 @@ fn runtime() -> &'static tokio::runtime::Runtime {
   })
 }
 
+/// RX-03 native stages: the leading run of native middleware, in Express order.
+#[derive(Default)]
+struct Native {
+  statics: Vec<StaticSpec>,
+  /// Extension (no dot, lower case) to Content-Type, built from send's mime-types in JS.
+  mime: HashMap<String, String>,
+  powered_by: bool,
+}
+
 struct Shared {
   routers: HashMap<Method, matchit::Router<usize>>,
   fallback: Option<usize>,
+  native: Native,
   // Cleared on close so the TSFNs release the Node event loop.
   handlers: RwLock<Vec<Handler>>,
   timeout: Duration,
@@ -87,6 +100,7 @@ pub struct RustServer {
   routers: HashMap<Method, matchit::Router<usize>>,
   handlers: Vec<Handler>,
   fallback: Option<usize>,
+  native: Native,
   timeout: Duration,
   shared: Option<Arc<Shared>>,
   shutdown: Option<watch::Sender<bool>>,
@@ -105,6 +119,7 @@ impl RustServer {
       routers: HashMap::new(),
       handlers: Vec::new(),
       fallback: None,
+      native: Native::default(),
       timeout: Duration::from_millis(timeout_ms.unwrap_or(300_000) as u64),
       shared: None,
       shutdown: None,
@@ -142,6 +157,28 @@ impl RustServer {
     Ok(())
   }
 
+  /// Appends a native `express.static` stage (call in Express order, before listen).
+  #[napi]
+  pub fn add_static(&mut self, spec: StaticSpec) {
+    self.native.statics.push(spec);
+  }
+
+  /// `ext\ttype` lines; native stages use them for Content-Type.
+  #[napi]
+  pub fn set_mime_types(&mut self, table: String) {
+    self.native.mime = table
+      .lines()
+      .filter_map(|l| l.split_once('\t'))
+      .map(|(e, t)| (e.to_owned(), t.to_owned()))
+      .collect();
+  }
+
+  /// Mirrors `app.enabled('x-powered-by')` on native responses.
+  #[napi]
+  pub fn set_powered_by(&mut self, on: bool) {
+    self.native.powered_by = on;
+  }
+
   /// Binds synchronously and returns the bound address.
   #[napi]
   pub fn listen(&mut self, port: u32, host: Option<String>) -> Result<ListenInfo> {
@@ -161,6 +198,7 @@ impl RustServer {
     let shared = Arc::new(Shared {
       routers: std::mem::take(&mut self.routers),
       fallback: self.fallback,
+      native: std::mem::take(&mut self.native),
       handlers: RwLock::new(std::mem::take(&mut self.handlers)),
       timeout: self.timeout,
     });
@@ -287,6 +325,13 @@ async fn handle(
       (*m.value, params)
     })
   });
+  let mut native_miss = 0;
+  if found.is_none() {
+    match run_stages(&shared.native, &parts).await {
+      Ok(res) => return Ok(res),
+      Err(miss) => native_miss = miss,
+    }
+  }
   let Some((idx, params)) = found.or_else(|| shared.fallback.map(|f| (f, Vec::new()))) else {
     return Ok(plain(StatusCode::NOT_FOUND, "Not Found"));
   };
@@ -300,7 +345,7 @@ async fn handle(
     let handlers = shared.handlers.read().unwrap();
     match handlers.get(idx) {
       Some(h) => h.call(
-        Request::new(parts, body, peer, params, tx, guard.slot.clone()),
+        Request::new(parts, body, peer, params, tx, guard.slot.clone(), native_miss),
         ThreadsafeFunctionCallMode::NonBlocking,
       ),
       None => Status::Closing,
@@ -321,6 +366,23 @@ async fn handle(
     Ok(Ok(Outcome::Destroy)) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
     _ => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")),
   }
+}
+
+/// Runs native stages in order. Ok = served without JS; Err = bitmask of static stages that
+/// confirmed a miss, so their JS layers can skip the same lookup.
+async fn run_stages(
+  native: &Native,
+  parts: &hyper::http::request::Parts,
+) -> std::result::Result<Response<Full<Bytes>>, u32> {
+  let mut miss = 0u32;
+  for (i, spec) in native.statics.iter().enumerate().take(32) {
+    match static_files::serve(spec, parts, &native.mime, native.powered_by).await {
+      static_files::Outcome::Served(res) => return Ok(res),
+      static_files::Outcome::Miss => miss |= 1 << i,
+      static_files::Outcome::Pass => {}
+    }
+  }
+  Err(miss)
 }
 
 fn build(reply: Reply) -> Response<Full<Bytes>> {
