@@ -28,9 +28,13 @@
   "scripts": {
     "build": "napi build --platform --release",
     "build:debug": "napi build --platform",
-    "test": "node --test test/bridge.test.mjs 'test/integration/*.test.mjs' && TARGET=express node --test 'test/integration/*.test.mjs'"
+    "test": "node --test test/bridge.test.mjs 'test/integration/*.test.mjs' && TARGET=express node --test 'test/integration/*.test.mjs'",
+    "lint": "biome check . && cargo fmt --check && cargo clippy -- -D warnings",
+    "format": "biome check --write . && cargo fmt",
+    "check": "npm run lint && cargo test --lib && npm run build:debug && npm test"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@napi-rs/cli": "3.12.0",
     "after": "^0.8.2",
     "connect-redis": "^8.0.1",

@@ -1,8 +1,8 @@
-import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { isExpress } from './_target.mjs'
 
 const entry = isExpress ? 'express' : fileURLToPath(new URL('../../lib/express.js', import.meta.url))
@@ -23,12 +23,15 @@ test('a server whose listen() result is dropped keeps serving after GC', async (
     })
   `
   // nothing references the returned server; only the event loop can keep it alive
-  const { stdout } = await promisify(execFile)(process.execPath, ['--expose-gc', '-e', script], { timeout: 10000, cwd: fileURLToPath(new URL('../..', import.meta.url)) })
+  const { stdout } = await promisify(execFile)(process.execPath, ['--expose-gc', '-e', script], {
+    timeout: 10000,
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+  })
   assert.equal(stdout.trim(), 'alive')
 })
 
 test('200 listen/close cycles on one port: no EADDRINUSE, threads stay bounded', async () => {
-  const { express, start } = await import('./_target.mjs')
+  const { express } = await import('./_target.mjs')
   const { readFileSync } = await import('node:fs')
   const threads = () => Number(/Threads:\s+(\d+)/.exec(readFileSync('/proc/self/status', 'utf8'))[1])
   const port = 20000 + ((process.pid + 7) % 20000)

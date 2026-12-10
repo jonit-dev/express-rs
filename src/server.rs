@@ -66,7 +66,12 @@ pub fn js_dispatch_count() -> i64 {
 /// One Tokio runtime per process, shared by every server (test suites open thousands).
 fn runtime() -> &'static tokio::runtime::Runtime {
   static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-  RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime"))
+  RT.get_or_init(|| {
+    tokio::runtime::Builder::new_multi_thread()
+      .enable_all()
+      .build()
+      .expect("tokio runtime")
+  })
 }
 
 struct Shared {
@@ -113,8 +118,8 @@ impl RustServer {
     if self.shared.is_some() {
       return Err(Error::from_reason("addRoute after listen"));
     }
-    let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes())
-      .map_err(|e| Error::from_reason(e.to_string()))?;
+    let method =
+      Method::from_bytes(method.to_ascii_uppercase().as_bytes()).map_err(|e| Error::from_reason(e.to_string()))?;
     let idx = self.handlers.len();
     self
       .routers
@@ -175,6 +180,9 @@ impl RustServer {
   }
 
   /// `server.ref()` / `server.unref()`: whether the handlers keep the Node event loop alive.
+  // napi 3.17 marks refer/unref deprecated (refcount note), but they are the only way to
+  // call napi_ref/unref_threadsafe_function, which is exactly event-loop keep-alive.
+  #[allow(deprecated)]
   #[napi]
   pub fn set_ref(&mut self, env: Env, on: bool) -> Result<()> {
     let apply = |h: &mut Handler| if on { h.refer(&env) } else { h.unref(&env) };
@@ -271,7 +279,11 @@ async fn handle(
   let (parts, body) = req.into_parts();
   let found = shared.routers.get(&parts.method).and_then(|r| {
     r.at(parts.uri.path()).ok().map(|m| {
-      let params = m.params.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect::<Vec<_>>();
+      let params = m
+        .params
+        .iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect::<Vec<_>>();
       (*m.value, params)
     })
   });
@@ -280,11 +292,17 @@ async fn handle(
   };
 
   let (tx, rx) = oneshot::channel();
-  let mut guard = AbortGuard { slot: Default::default(), armed: true };
+  let mut guard = AbortGuard {
+    slot: Default::default(),
+    armed: true,
+  };
   let status = {
     let handlers = shared.handlers.read().unwrap();
     match handlers.get(idx) {
-      Some(h) => h.call(Request::new(parts, body, peer, params, tx, guard.slot.clone()), ThreadsafeFunctionCallMode::NonBlocking),
+      Some(h) => h.call(
+        Request::new(parts, body, peer, params, tx, guard.slot.clone()),
+        ThreadsafeFunctionCallMode::NonBlocking,
+      ),
       None => Status::Closing,
     }
   };
@@ -321,8 +339,9 @@ fn build(reply: Reply) -> Response<Full<Bytes>> {
 fn plain(status: StatusCode, msg: &'static str) -> Response<Full<Bytes>> {
   let mut res = Response::new(Full::new(Bytes::from_static(msg.as_bytes())));
   *res.status_mut() = status;
-  res
-    .headers_mut()
-    .insert(hyper::header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+  res.headers_mut().insert(
+    hyper::header::CONTENT_TYPE,
+    HeaderValue::from_static("text/plain; charset=utf-8"),
+  );
   res
 }

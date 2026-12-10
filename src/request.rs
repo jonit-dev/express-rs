@@ -87,7 +87,15 @@ impl Request {
     reply: oneshot::Sender<Outcome>,
     abort: Arc<Mutex<AbortSlot>>,
   ) -> Self {
-    Self { parts, params, reply: Some(reply), body: Some(body), peer, rt: Handle::current(), abort }
+    Self {
+      parts,
+      params,
+      reply: Some(reply),
+      body: Some(body),
+      peer,
+      rt: Handle::current(),
+      abort,
+    }
   }
 }
 
@@ -156,7 +164,10 @@ impl Request {
             }
           }
           Err(e) => {
-            sink.call(Err(Error::from_reason(e.to_string())), ThreadsafeFunctionCallMode::NonBlocking);
+            sink.call(
+              Err(Error::from_reason(e.to_string())),
+              ThreadsafeFunctionCallMode::NonBlocking,
+            );
             return;
           }
         }
@@ -231,7 +242,11 @@ impl Request {
     };
     // Drop an unread body first so hyper closes instead of stalling keep-alive (RFC 9112 9.6).
     self.body = None;
-    let _ = tx.send(Outcome::Reply(Reply { status: status as u16, headers, body }));
+    let _ = tx.send(Outcome::Reply(Reply {
+      status: status as u16,
+      headers,
+      body,
+    }));
     Ok(())
   }
 

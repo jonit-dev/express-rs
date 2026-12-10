@@ -1,9 +1,11 @@
-import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { test } from 'node:test'
 import { express, isExpress, start } from './_target.mjs'
 
-test('AC-5: a route that never reads headers materializes no headers across the FFI', { skip: isExpress && 'express-rs only' }, async () => {
+test('AC-5: a route that never reads headers materializes no headers across the FFI', {
+  skip: isExpress && 'express-rs only',
+}, async () => {
   const { headerFfiCalls } = createRequire(import.meta.url)('../../index.js')
   const app = express()
   app.get('/plain', (req, res) => res.json({ id: Number(req.query.id) }))

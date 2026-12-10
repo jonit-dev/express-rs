@@ -2,8 +2,23 @@
 
 Drop-in `express@5` replacement. Rust core (`hyper` + `tokio` + `matchit`) bridged to V8 with `napi` v3. PRDs: `docs/PRDs/`.
 
-Toolchain: Node 24 (`nvm use 24`), Rust 1.96. Build: `npx napi build --platform` (debug) or `npm run build` (release).
-Versions are pinned exactly in `Cargo.toml` (`=x.y.z`) and `package.json`. Do not bump a pin without a PRD decision.
+Toolchain: Node 24 (`nvm use 24`), Rust 1.96. Build: `npm run build:debug` or `npm run build` (release).
+Pins are exact in `Cargo.toml` (`=x.y.z`) and `package.json`. Bump a pin only with a PRD decision.
+Gate before every commit: `npm run check` (Biome, rustfmt, clippy `-D warnings`, cargo unit tests, node tests).
+
+## How to work
+
+1. **Think first.** State assumptions. If a request has two readings, name both. Push back when a simpler way exists. When confused, say what is unclear and ask.
+2. **Simplicity.** Minimum code for the ask. No speculative features, single-use abstractions, unrequested options, or handling of impossible cases. If 200 lines can be 50, rewrite.
+3. **Surgical.** Touch only what the task needs. Match the existing style. Do not "improve" nearby code. Remove only orphans your change made; mention other dead code.
+4. **Goal-driven.** Turn the task into a check: bug → failing test first; refactor → tests green before and after. For multi-step work, write `step → verify: check` lines.
+5. **One commit per finished PRD** (or phase), with its evidence in the PRD. Stage files by path: other agents work in this repo.
+
+Guardrails the tools enforce (do not disable a rule to pass; fix the code or record why in the PRD):
+
+- KISS: Biome cognitive complexity ≤ 15 and ≤ 60 lines per function; clippy `cognitive_complexity` ≤ 15, `too_many_lines` ≤ 80.
+- YAGNI/DRY: no unused variables or imports (Biome, rustc). `noUnusedFunctionParameters` is off on purpose: Express reads middleware arity (4 params = error handler).
+- Do not edit `test/express-compat/test` or `examples` (vendored, checked by `--check-vendored`) or the generated `index.js`/`index.d.ts`.
 
 ## Rule 1: napi v3 only
 
@@ -64,8 +79,8 @@ Every benchmark route parses its input (for example `:id`) and serializes a fres
 No pre-allocated static response bodies, no response caches, no skipped work in the Rust path that the Express baseline does.
 Both servers run on the same machine with the same `oha` flags. Report the CPU model and flags with every number.
 
-## Workflow
+## PRD workflow
 
-- Red-green: write the failing test first. Tests use `node --test`.
+- Tests use `node --test`; every integration test also runs on real Express (`TARGET=express`).
 - Each PRD ends with a hard gate. Do not start the next PRD on a red gate.
 - Record decisions under `## Decisions` in the owning PRD, with the date.

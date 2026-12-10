@@ -1,8 +1,8 @@
-import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { createRequire } from 'node:module'
+import { after, test } from 'node:test'
+import { promisify } from 'node:util'
 
 const require = createRequire(import.meta.url)
 const { createServer } = require('../lib/bridge.js')
@@ -31,7 +31,13 @@ test('AC-1: param and query reach JS and JSON comes back', async () => {
 
 test('AC-2: HTTP/2 prior knowledge gets the same response', async () => {
   // async: a sync exec would block the event loop that runs the handler
-  const { stdout: out } = await promisify(execFile)('curl', ['-s', '--http2-prior-knowledge', '-w', '\n%{http_version}', `${base}/users/7?x=y`])
+  const { stdout: out } = await promisify(execFile)('curl', [
+    '-s',
+    '--http2-prior-knowledge',
+    '-w',
+    '\n%{http_version}',
+    `${base}/users/7?x=y`,
+  ])
   const [body, version] = out.trim().split('\n')
   assert.equal(version, '2')
   assert.deepEqual(JSON.parse(body), { id: 7, x: 'y' })

@@ -1,4 +1,3 @@
-'use strict'
 // Loaded with mocha --require. supertest(app) normally wraps app in http.createServer(app),
 // which a Rust-owned socket cannot be. Instead: app.listen(0) and hand supertest the URL.
 // Applied to both targets, so the real-express run proves the adapter changes nothing.

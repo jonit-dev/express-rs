@@ -1,5 +1,5 @@
-import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import { express, start } from './_target.mjs'
 
 test("AC-2: next('route') skips to the next route; a responding middleware stops the chain", async () => {

@@ -1,5 +1,5 @@
-import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import { express, start } from './_target.mjs'
 
 test('AC-3: sync throw, rejected promise and next(err) reach the error handler', async () => {
@@ -14,7 +14,11 @@ test('AC-3: sync throw, rejected promise and next(err) reach the error handler',
   app.use((err, req, res, next) => res.status(418).json({ msg: err.message }))
   const s = await start(app)
   try {
-    for (const [path, msg] of [['/throw', 'sync'], ['/reject', 'async'], ['/next', 'next']]) {
+    for (const [path, msg] of [
+      ['/throw', 'sync'],
+      ['/reject', 'async'],
+      ['/next', 'next'],
+    ]) {
       const r = await fetch(s.base + path)
       assert.equal(r.status, 418, path)
       assert.deepEqual(await r.json(), { msg }, path)

@@ -1,5 +1,5 @@
-import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { test } from 'node:test'
 import { express, start } from './_target.mjs'
 
 test('AC-1: nested routers report baseUrl, originalUrl, path and params', async () => {
@@ -7,7 +7,13 @@ test('AC-1: nested routers report baseUrl, originalUrl, path and params', async 
   const api = express.Router()
   const users = express.Router({ mergeParams: true })
   users.get('/:id', (req, res) => {
-    res.json({ baseUrl: req.baseUrl, originalUrl: req.originalUrl, path: req.path, params: req.params, query: req.query })
+    res.json({
+      baseUrl: req.baseUrl,
+      originalUrl: req.originalUrl,
+      path: req.path,
+      params: req.params,
+      query: req.query,
+    })
   })
   api.use('/v:ver/users', users)
   app.use('/api', api)
@@ -45,7 +51,11 @@ test('app.route chain, methods, headers and res helpers', async () => {
     assert.match(r.headers.get('etag'), /^W\//)
     assert.equal(await r.text(), 'got')
 
-    r = await fetch(`${s.base}/item`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ a: [1, 2] }) })
+    r = await fetch(`${s.base}/item`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ a: [1, 2] }),
+    })
     assert.equal(r.status, 201)
     assert.deepEqual(await r.json(), { echo: { a: [1, 2] } })
 

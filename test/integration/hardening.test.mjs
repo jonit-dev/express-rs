@@ -1,12 +1,13 @@
 // Regression tests for the agy RX-02 gate findings. Each runs on both targets.
-import { test } from 'node:test'
+
 import assert from 'node:assert/strict'
-import http from 'node:http'
 import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import http from 'node:http'
+import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { express, isExpress, start } from './_target.mjs'
+import { promisify } from 'node:util'
 import { rawGet } from '../native/_helpers.mjs'
+import { express, isExpress, start } from './_target.mjs'
 
 function request(base, path, { method = 'GET', body, agent } = {}) {
   return new Promise((resolve, reject) => {
@@ -50,7 +51,7 @@ test('2: a header value mutated after setHeader cannot inject headers', async ()
   })
   const s = await start(app)
   try {
-    const r = await fetch(s.base + '/').catch(() => null)
+    const r = await fetch(`${s.base}/`).catch(() => null)
     assert.ok(r === null || r.headers.get('set-cookie') === null, 'injected Set-Cookie reached the client')
   } finally {
     await s.close()
@@ -93,7 +94,10 @@ test('5b: server.unref() lets the process exit', async () => {
   const entry = isExpress ? 'express' : fileURLToPath(new URL('../../lib/express.js', import.meta.url))
   const script = `const s = require(${JSON.stringify(entry)})().listen(0, () => s.unref())`
   const t0 = Date.now()
-  await promisify(execFile)(process.execPath, ['-e', script], { timeout: 5000, cwd: fileURLToPath(new URL('../..', import.meta.url)) })
+  await promisify(execFile)(process.execPath, ['-e', script], {
+    timeout: 5000,
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+  })
   assert.ok(Date.now() - t0 < 4000)
 })
 
@@ -105,7 +109,10 @@ test('5c: close(cb) fires only after in-flight requests finish', async () => {
   })
   const base = `http://127.0.0.1:${server.address().port}`
   let finishedAt = 0
-  const pending = request(base, '/slow').then((r) => ((finishedAt = Date.now()), r))
+  const pending = request(base, '/slow').then((r) => {
+    finishedAt = Date.now()
+    return r
+  })
   await new Promise((r) => setTimeout(r, 100))
   const closedAt = await new Promise((r) => server.close(() => r(Date.now())))
   const res = await pending
