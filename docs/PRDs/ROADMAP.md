@@ -13,7 +13,7 @@
 | ID | PRD | Driver | Est. effort | Depends on | Gate |
 |---|---|---|---|---|---|
 | RX-00 | [Repo scaffold and agent guardrails](done/PRD-RX-00-repo-scaffold-and-guardrails.md) | Agent | 15–30 min | None | ✅ DONE 2026-12-09 |
-| RX-01 | [Rust↔V8 bridge and go/no-go benchmark](PRD-RX-01-rust-v8-bridge-go-no-go.md) | Agent | 2–4 h | RX-00 | 500 conns × 30 s: 0 errors, flat RSS, ≥3x Express RPS |
+| RX-01 | [Rust↔V8 bridge and go/no-go benchmark](done/PRD-RX-01-rust-v8-bridge-go-no-go.md) | Agent | 2–4 h | RX-00 | ✅ GO 2026-12-09 (6.13x) |
 | RX-02 | [Express 5 shim and middleware pipeline](PRD-RX-02-express5-shim-middleware.md) | Agent | 4–8 h | RX-01 | Integration suite green |
 | RX-03 | [Rust-native hot-path middleware](PRD-RX-03-rust-native-hot-path-middleware.md) | Agent | 6–12 h | RX-02 | 3 workloads benchmarked vs Express |
 | RX-04 | [Express test suite grind](PRD-RX-04-express-test-suite-grind.md) | Agent (overnight loop) | 1–2 days | RX-02 (RX-03 for body/static files) | ≥85% pass on in-scope files |
