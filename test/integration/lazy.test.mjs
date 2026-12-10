@@ -46,3 +46,34 @@ test('RX-07 AC-4: 10k requests with no close listener create 0 abort subscriptio
     await s.close()
   }
 })
+
+// RX-20 AC-3: no stream state for a request that never streams.
+test('RX-20 AC-3: a route that never reads the body creates no Readable state', { skip: isExpress }, async () => {
+  const seen = []
+  const app = express()
+  app.get('/j', (req, res) => {
+    res.json({ ok: true })
+    seen.push(Object.hasOwn(req, '_readableState'))
+    setImmediate(() => seen.push(Object.hasOwn(req, '_readableState')))
+  })
+  app.post('/b', express.json({ limit: '1mb' }), (req, res) => res.json(req.body))
+  const s = await start(app)
+  try {
+    assert.deepEqual(await (await fetch(`${s.base}/j`)).json(), { ok: true })
+    await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(seen, [false, false])
+    const big = { pad: 'x'.repeat(200_000) } // past the Rust-buffered size: streamed through Readable
+    assert.deepEqual(
+      await (
+        await fetch(`${s.base}/b`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(big),
+        })
+      ).json(),
+      big,
+    )
+  } finally {
+    await s.close()
+  }
+})

@@ -29,3 +29,9 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 - Before -> after: hello 34,949 → 37,914 RPS (+8%; rounds 31.3–36.2k vs 33.9–40.4k), interleaved 5 × 5 s, load 4–11/24, base `5b943a6`. Tests 119/119 + 108/108, compat 1259/1261.
 - Cause: `res.send` re-parsed and re-formatted the same `Content-Type` (content-type `parse`/`parseParameters`/`format`, about 3.7%), and `res.set` ran a mime lookup (1%) on every response.
 - Next: `lib/response.js` header path (`setHeader`/`getHeader`/`_serializeHeaders`, about 8%), then Rust call count.
+
+### 2026-12-09: lazy Readable state on req (RX-20 AC-3): KEEP (required AC, perf neutral)
+- Change: `lib/request.js` — `IncomingMessage` extends a `LazyReadable` base (runs `Stream` init only); a prototype accessor builds `ReadableState` on first stream use. Test: `test/integration/lazy.test.mjs` AC-3 (red before: `[true, true]`; green after).
+- Before -> after: hello 37,094 → 36,605 (−1.3%) and, in reverse order, 36,213 → 35,291 (−2.5%); round spread 27.7k–41.3k, so inside the noise band, load 9–11/24. 150 KB streamed JSON POST 1,381 → 1,388 (neutral). Tests 120/120 + 108/108, compat 1259/1261, base `ea5af69`.
+- Cause: the saved `ReadableState` allocation is small next to the rest of the request; kept because AC-3 requires it and it is not measurably slower.
+- Next: fewer napi calls per request (napi-rs 3.17 class calls cost about 245 ns each: class-identity check + native-borrow registration on `&str` returns).
