@@ -206,3 +206,45 @@ test('a CORS preflight is answered without JS, as the cors package does', opts, 
   }
   assert.equal(await sameAnswers({ setup: origin, requests: [preflight()] }), 0)
 })
+
+// agy RX-21 core gate #1: a body parser before cors() runs first in Express, so a preflight that carries a
+// body gets the parser's answer (400 on bad JSON), never the native 204.
+test('a preflight with a body runs the body parser first, as in Express', opts, async () => {
+  const setup = (app, cors, lib) => {
+    app.use(lib.json())
+    app.use(cors())
+    routes(app)
+  }
+  const head =
+    'OPTIONS /orders HTTP/1.1\r\nOrigin: https://a.example\r\nAccess-Control-Request-Method: POST\r\nContent-Type: application/json'
+  await sameAnswers({
+    setup,
+    requests: [
+      [head, '{bad'],
+      [head, '{"ok":1}'],
+    ],
+  })
+  assert.equal(await sameAnswers({ setup, requests: [[head]] }), 0) // no body: still native
+})
+
+// agy RX-21 core gate #2: the first of several leading cors() layers answers the preflight.
+test('with two leading cors() layers the first one answers the preflight', opts, async () => {
+  const setup = (app, cors) => {
+    app.use(cors({ origin: 'https://a.example' }))
+    app.use(cors({ origin: 'https://b.example' }))
+    routes(app)
+  }
+  const head = 'OPTIONS /orders HTTP/1.1\r\nOrigin: https://a.example\r\nAccess-Control-Request-Method: POST'
+  await sameAnswers({ setup, requests: [[head]] })
+})
+
+// agy RX-21 core gate #4: an empty Access-Control-Request-Headers gets no Access-Control-Allow-Headers.
+test('an empty Access-Control-Request-Headers is not reflected', opts, async () => {
+  const setup = (app, cors) => {
+    app.use(cors())
+    routes(app)
+  }
+  const head =
+    'OPTIONS /orders HTTP/1.1\r\nOrigin: https://a.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: '
+  await sameAnswers({ setup, requests: [[head]] })
+})

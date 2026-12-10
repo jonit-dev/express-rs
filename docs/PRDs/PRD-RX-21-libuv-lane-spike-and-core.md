@@ -48,6 +48,13 @@ hyper is runtime-agnostic. It needs a `hyper::rt::Read`/`Write` adapter over lib
 
 ## Decisions
 
+- 2026-12-10 (agent, agy Neon High gate on `d7189a5`: FIX, 5 findings, all fixed with red-green tests):
+  1. A preflight that carries a body is left to JS (`cors::preflight`, both lanes): a body parser before `cors()` reads it first in Express (400 on bad JSON). `Content-Length: 0` stays native (it parses to `{}`).
+  2. With several leading `cors()` layers the first answers (uv `add_cors` keeps the first spec).
+  3. `listen()` no longer creates Express's lazy `app.router` (both lanes; the Tokio lane had this since RX-03): routing settings enabled after `listen()` apply to routes added later. `lib/express.js` marks the first router read.
+  4. An empty `Access-Control-Request-Headers` is not reflected (both lanes), as in `cors@2.8.6`.
+  5. A panic caught in a libuv callback clears the V8 thread's panic mark (`uv::contain`), so the next ordinary native error keeps its code.
+
 - 2026-12-10 (agent, Phase 2/3 judgement calls):
   1. **Tier 0 is `src/uv/tier0.rs`; sync work only.** Two answers: the CORS preflight of a leading `cors()` layer (the RX-03 spec, answered by `native::cors::preflight`) and Express's default 404. Both run in `handle()` before the body is read and before any JS call, and neither bumps `jsDispatchCount`. Tests: `test/integration/uv-tier0.test.mjs` sends the same raw requests to real Express and to the uv lane and compares status, headers (minus Date, Connection, Keep-Alive) and body byte for byte; 0 JS calls on the native answers. Red before (404 and preflight each cost a JS call, and the preflight lacked a header), green after.
   2. **When the native 404 may answer.** `lib/prematch.js` `simplePaths()` returns the route paths only if every layer of `app.router.stack` is a route layer with a literal or whole-segment `:param` path (prematch's notion of simple). Any middleware, mounted router, splat, regex, array path or `/x/:a-:b` makes it null and the 404 stays on the JS walk (the json-post bench app has `cors()` and `json()` layers, so only its preflight is native). Rust matches with a segment trie that is a superset of Express (any case, any trailing slashes, a param needs a non-empty segment): a path some route could match always goes to JS. It answers only an origin-form target of `[A-Za-z0-9/._~-]` and a standard method (finalhandler escapes and re-encodes other bytes, and hyper accepts method tokens Node's parser rejects); everything else goes to JS, which answers identically.

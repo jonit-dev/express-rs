@@ -159,11 +159,11 @@ extern "C" fn on_write(req: *mut Req, status: i32) {
   let w = unsafe { Box::from_raw(ffi::uv_req_get_data(req).cast::<WriteReq>()) };
   // The owner outlives its writes: uv_close cancels them (through this callback) before close_cb frees it.
   let owner = unsafe { &*w.owner };
-  let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+  let r = super::contain(|| {
     // SAFETY: allocated by queue_write with the same size.
     unsafe { ffi::free(w.req, w.size) };
     owner.write_done(w.data.len(), status);
-  }));
+  });
   if r.is_err() {
     owner.close(); // a panic must never unwind into libuv; it ends only this connection
   }
@@ -176,7 +176,7 @@ thread_local! {
 extern "C" fn on_alloc(_: *mut Handle, _: usize, buf: *mut Buf) {
   // The read callback copies the bytes out before anything else runs, so one buffer serves every connection.
   // A panic hands libuv an empty buffer: it stops reading with UV_ENOBUFS, which ends only this connection.
-  let base = std::panic::catch_unwind(|| SCRATCH_BUF.with(|b| unsafe { (*b.get()).as_mut_ptr() }));
+  let base = super::contain(|| SCRATCH_BUF.with(|b| unsafe { (*b.get()).as_mut_ptr() }));
   // SAFETY: libuv passes a valid out-pointer.
   unsafe {
     *buf = match base {

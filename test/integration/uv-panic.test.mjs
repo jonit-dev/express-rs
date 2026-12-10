@@ -74,3 +74,18 @@ test('AC-6: a panic in a close callback is contained and the server still drains
     await s.close() // would hang if the panic had skipped the server's drain bookkeeping
   }
 })
+
+// agy RX-21 core gate #5: libuv callbacks run on the V8 thread; a caught panic there must not mark the
+// next ordinary native error as ERR_RX_PANIC.
+test('a contained uv panic leaves no panic mark for the next native error', { skip }, async () => {
+  const s = await start(uvApp())
+  const port = Number(new URL(s.base).port)
+  try {
+    native.__panic('uv-read')
+    await exchange(port)
+    // lib/panic.js codes the next native Error ERR_RX_PANIC whenever this mark is set.
+    assert.equal(native.takePanic(), false)
+  } finally {
+    await s.close()
+  }
+})

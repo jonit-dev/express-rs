@@ -76,6 +76,16 @@ impl WakeQueue {
   }
 }
 
+/// `catch_unwind` for libuv callbacks. They run on the V8 thread, so a caught panic also clears that thread's
+/// panic mark: otherwise the next ordinary native error would be reported as `ERR_RX_PANIC`.
+pub(crate) fn contain<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
+  let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+  if r.is_err() {
+    crate::panic::take_panic();
+  }
+  r
+}
+
 extern "C" fn on_async(h: *mut Handle) {
   // SAFETY: data is the Arc<WakeQueue> leaked by Server::start, released in on_async_closed.
   let queue = unsafe { &*ffi::uv_handle_get_data(h).cast::<WakeQueue>() };
@@ -84,7 +94,7 @@ extern "C" fn on_async(h: *mut Handle) {
     let conn = w.conn();
     if !conn.is_null() {
       // SAFETY: the pointer is nulled before the connection is freed, on this thread.
-      if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { (*conn).drive() })).is_err() {
+      if contain(|| unsafe { (*conn).drive() }).is_err() {
         // SAFETY: as above; a panic ends only this connection.
         unsafe { (*conn).close() };
       }
@@ -94,7 +104,7 @@ extern "C" fn on_async(h: *mut Handle) {
 
 extern "C" fn on_async_closed(h: *mut Handle) {
   // A panic here would unwind into libuv; the hook has logged it, and a leaked handle is the worst outcome.
-  let _ = std::panic::catch_unwind(|| {
+  let _ = contain(|| {
     // SAFETY: the Arc leaked by Server::start; the handle memory came from ffi::alloc.
     unsafe {
       drop(Arc::from_raw(ffi::uv_handle_get_data(h).cast::<WakeQueue>()));
@@ -195,7 +205,7 @@ impl Server {
 }
 
 extern "C" fn on_listener_closed(h: *mut Handle) {
-  let _ = std::panic::catch_unwind(|| {
+  let _ = contain(|| {
     // SAFETY: the Rc leaked by listen(); the handle memory came from ffi::alloc.
     let server = unsafe {
       let server = Rc::from_raw(ffi::uv_handle_get_data(h).cast::<Server>());
@@ -208,7 +218,7 @@ extern "C" fn on_listener_closed(h: *mut Handle) {
 }
 
 extern "C" fn on_connection(h: *mut Handle, status: i32) {
-  let _ = std::panic::catch_unwind(|| {
+  let _ = contain(|| {
     if status < 0 {
       return;
     }
@@ -236,7 +246,7 @@ extern "C" fn on_connection(h: *mut Handle, status: i32) {
 
 extern "C" fn on_refused(h: *mut Handle) {
   // SAFETY: allocated by on_connection with this size. Freeing cannot panic; the guard is for the contract.
-  let _ = std::panic::catch_unwind(|| unsafe { ffi::free(h, ffi::uv_handle_size(ffi::UV_TCP)) });
+  let _ = contain(|| unsafe { ffi::free(h, ffi::uv_handle_size(ffi::UV_TCP)) });
 }
 
 /// hyper's service: one JS dispatch per request.
@@ -349,7 +359,7 @@ impl UvServer {
   /// A leading `cors()` layer: its preflight is answered without JS.
   #[napi(catch_unwind)]
   pub fn add_cors(&mut self, spec: CorsSpec) {
-    self.tier0.cors = Some(spec);
+    self.tier0.cors.get_or_insert(spec); // the first leading cors() layer answers, as in Express
   }
 
   /// Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).
