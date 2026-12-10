@@ -53,7 +53,7 @@ Each compiled route gets a tier:
 - **libuv lane (new, plain HTTP/1.1):** sockets live on Node's own libuv loop (`napi_get_uv_event_loop`). Read callbacks run on the V8 thread. hyper's `http1` connection is polled from those callbacks through a small libuv-backed `hyper::rt::Read`/`Write` adapter. The JS handler runs synchronously inside the request poll, under a handle scope and `napi_make_callback`, so `AsyncLocalStorage` holds (FR-1.5). No TSFN, no channel, no context switch.
 - **Tokio lane (today's code):** TLS (`rustls`) and HTTP/2. Crypto and h2 framing cost more than the hop, so the hop stays there, batched (RX-23).
 
-The lane is not a user option. `lib/lane.js` decides it when the server is built: a plain HTTP/1.1 listener uses the libuv lane when `os.availableParallelism() <= 1` and the app mounts no native static or compression layer; every other case uses the Tokio lane (RX-22, D13). TLS and HTTP/2 always take the Tokio lane. The libuv lane passes the full compat suite (1259/1261) and every integration test; the measured crossover is in PRD-RX-22. Tests force a lane with the internal `Symbol.for('express-rs.lane')` on the app.
+The lane is not a user option. The listener type decides it. The libuv lane becomes the plain-HTTP default only after it passes the full compat suite and every integration test (RX-22). Until then the Tokio lane serves everything.
 
 ### Layer 3 — Tokio offload pool (RX-23)
 
