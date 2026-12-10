@@ -114,7 +114,7 @@ Measured 2026-12-10 (UTC) at commit `ba4ab74`, working tree dirty, `auto` lane (
 CPU: AMD Ryzen 9 5900X 12-Core Processor (24 threads), load 7.8, Node v24.22.1.
 Load: `oha -c 100 -z 10s -w` after a `-c 50 -z 2s` warm-up, median of 3 interleaved runs, one process per server.
 `fulmine.js` is 5.34.4. Raw data: [`bench/results/20261210-192711-workloads-ba4ab74.json`](bench/results/20261210-192711-workloads-ba4ab74.json).
-Reproduce with `npm run build && npm run bench` (needs `oha`).
+Reproduce the quick check with `npm run build && npm run bench` (<=60 s) or the full suite with `npm run bench:full` (needs `oha`).
 
 | Workload (requests per second)                          | `express@5.3.0` | express-rs | `fulmine.js` | express-rs vs express | express-rs vs fulmine |
 | ------------------------------------------------------- | --------------- | ---------- | ------------ | --------------------- | --------------------- |

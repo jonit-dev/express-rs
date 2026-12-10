@@ -5,13 +5,14 @@
 #   (static-br runs a br and a gzip row; json-post runs @1c, @4c and the equal-core row)
 # Env: CONNS (100), DUR (10), RUNS (3), PORT, CORES (4, the json-post@Nc and equal-core size),
 #      N and HOLD (sse-10k: 10000 streams, 60 s), SERVER_CPUS / OHA_CPUS (taskset lists for pinned rows),
-#      LANE (auto by default — uses lib/lane.js pickLane; LANE=uv or LANE=tokio forces a lane).
+#      LANE (auto by default — uses lib/lane.js pickLane; LANE=uv or LANE=tokio forces a lane),
+#      RECORD (1 by default; 0 prints the table without writing bench/results/*.json).
 # The suite benchmarks a snapshot of lib/ + the release .node copied to a temp dir before it starts, so a
 # rebuild in the working tree cannot change the numbers. Run `npm run build` first; this script never builds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PORT=${PORT:-3918}; RUNS=${RUNS:-3}; DUR=${DUR:-10}; CONNS=${CONNS:-100}; CORES=${CORES:-4}
-LANE=${LANE:-auto}; export LANE
+LANE=${LANE:-auto}; RECORD=${RECORD:-1}; export LANE RECORD
 OUT=$(mktemp -d); PID=""
 up() { (exec 3<>/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; }
 # stop: kill the whole process group, then wait until it is gone and the port is closed, so the next target can bind.
@@ -126,7 +127,7 @@ const goals = {
 const x = (n) => (n == null ? '-' : `${n.toFixed(2)}x`)
 const num = (v, f) => (v == null ? '-' : f(v))
 const trio = (r, f) => ['express', 'express-rs', 'fulmine'].map((t) => num(r[t], f)).join(' / ')
-const rows = fs.readFileSync(`${dir}/rows.txt`, 'utf8').trim().split('\n').filter(Boolean)
+const rows = fs.existsSync(`${dir}/rows.txt`) ? fs.readFileSync(`${dir}/rows.txt`, 'utf8').trim().split('\n').filter(Boolean) : []
 const table = []
 const results = []
 let equalCore = null
@@ -171,13 +172,15 @@ if (table.length) {
   console.log(table.join('\n'))
   console.log(`\nCPU: ${os.cpus()[0].model} (${os.cpus().length} threads), load ${os.loadavg()[0].toFixed(1)}, Node ${process.version}. oha -c ${conns} -z ${dur}s -w (warm-up -c 50 -z 2s), median of ${runs} runs, interleaved targets; RSS summed over the server's process group after the timed run; snapshot ${snap}.`)
   console.log(`Pinned rows (json-post, equal-core): server on the first threads of the first N cores via taskset, oha on other cores. Pass/fail is a report, not a build gate.`)
-  require('./bench/result.js').writeResult('workloads', 'bench/workloads.sh', {
-    oha: { connections: +conns, durationSec: +dur, runs: +runs, flags: `-c ${conns} -z ${dur}s -w`, aggregate: 'median' },
-    lane: process.env.LANE,
-    workloads: results,
-    ...(equalCore && { equalCore }),
-    ...(sse && { sse }),
-  })
+  if (process.env.RECORD !== '0') {
+    require('./bench/result.js').writeResult('workloads', 'bench/workloads.sh', {
+      oha: { connections: +conns, durationSec: +dur, runs: +runs, flags: `-c ${conns} -z ${dur}s -w`, aggregate: 'median' },
+      lane: process.env.LANE,
+      workloads: results,
+      ...(equalCore && { equalCore }),
+      ...(sse && { sse }),
+    })
+  }
 }
 JS
 

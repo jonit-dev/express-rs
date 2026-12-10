@@ -7,6 +7,7 @@ const { execSync } = require('node:child_process')
 const git = (args) => execSync(`git ${args}`, { encoding: 'utf8' }).trim()
 
 function writeResult(suite, source, data) {
+  if (process.env.RECORD === '0') return
   const at = new Date()
   const dirty = git('status --porcelain --untracked-files=no') !== ''
   const result = {

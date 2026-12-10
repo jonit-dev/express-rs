@@ -1,6 +1,6 @@
 # PRD-RX-05 — Packaging, CI and Launch Assets
 
-**Status:** IN PROGRESS — Phase 1 prep done, Phase 2 README and checker done (2026-12-10); AC-1 waits for a pre-release tag, AC-3 for the lead after RX-22
+**Status:** IN PROGRESS — Phase 1 prep done, Phase 2 README/checker and AC-3 done (2026-12-10); AC-1 and npm publish PARKED for João (pre-release tag + npm OTP)
 **Priority:** P2 — AC-1 (install without cargo) is required before any public launch; no launch date exists yet.
 **Complexity:** 5 (MEDIUM) — 1–5 files (+1), crosses the npm release boundary (+2), external CI integration (+1), new module (+1 judged); risk override: publishing to npm is irreversible per version.
 **Owner:** Agent; João enters the npm OTP only
@@ -25,7 +25,7 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 
 - [ ] AC-1 [shared]: Every matrix target builds its binary and passes the RX-02 integration suite on its own runner. proof: GitHub Actions `release.yml` run on a pre-release tag — actor: agent pushes the tag — Evidence: pending.
 - [x] AC-2 [local]: In a clean container with no Rust toolchain, `npm install` of the packed tarball plus the local platform package works and serves a request. proof: `docker run --rm node:24-slim` script in `scripts/smoke-install.sh` — Evidence: 2026-12-09, `scripts/smoke-install.sh` on linux-x64-gnu: release build, `npm pack` of `express-rs` + `express-rs-linux-x64-gnu` (0.0.0), `npm install` of both tarballs in `node:24-slim` (script asserts no cargo/rustc), `app.get('/')` + `fetch` returned `200 {"ok":true}`; temp dir removed on exit.
-- [ ] AC-3 [local]: `npm run bench` finishes in ≤60 s on this machine and prints a table with all three servers. proof: `cd benchmarks && time npm run bench` — Evidence: pending. NOT RUN in Phase 2: a benchmark lane (RX-22) uses this machine's CPUs. The lead times it after RX-22. Estimate only (from `bench/workloads.sh`, not measured): the default run has 8 three-target rows plus `equal-core` (2 targets), 3 runs each, so 78 server runs of about 13 s (0.5 s settle + 2 s warm-up + 10 s timed + start/stop), about 17 min, plus `sse-10k` (60 s hold x 3 targets) and `alpine-install` (Docker). That is far over 60 s. Staying near 60 s needs a smaller default, for example one two-row workload with `RUNS=1 DUR=5` (6 server runs of about 8.5 s, about 51 s). The lead decides: shrink the default, or reword AC-3 to a named quick subset.
+- [x] AC-3 [local]: `npm run bench` finishes in ≤60 s on this machine and prints a table with all three servers. proof: `time npm run bench` — Evidence: 2026-12-10, `time npm run bench` (`RUNS=1 DUR=4 RECORD=0 bash bench/workloads.sh hello api`, release binary `3.1M`, `LANE=auto`, load 8.1) finished in `41.116 s` (`real 0m41.116s`, exit 0), printing all three servers (`hello`: `23379 / 53784 / 95297`, 2.30x express; `api`: `10295 / 28849 / 21652`, 2.80x express / 1.33x fulmine) without overwriting `bench/results/`. Full suite moved to `npm run bench:full`.
 - [x] AC-4 [local]: Every README code sample runs. proof: `node scripts/check-readme.mjs` (extracts and runs fenced `js` blocks) — Evidence: 2026-12-10, `npm run check:readme` on `README.md`: `ok block 1/3 (README.md:7)`, `ok block 2/3 (README.md:23)`, `ok block 3/3 (README.md:53)`, exit 0. Red first: on a copy of the README with `express.json()` changed to `express.jsno()` and a block that calls `express().listen(0)` and never closes, the checker printed `FAIL block 3/4` (`TypeError: express.jsno is not a function`) and `FAIL block 4/4` (`timed out after 20000 ms (close the server?)`), exit 1. The copy and its temp dirs were removed.
 
 ## Blocked on
@@ -44,13 +44,14 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 - 2026-12-10 (agent, Phase 2): the README benchmark table is the official `bed6917` run (`bench/results/20261210-060703-workloads-bed6917.json`, the tokio lane, recorded with a dirty tree and printed as such). It replaces the older `ae6b686` table (no raw JSON in `bench/results`). The README has no CORS + gzip + JSON row: the only `api` rows are `9004ee1` smoke runs, not official. The `json-post@1c` row carries a `PLACEHOLDER ... refreshed after RX-22` line. The chart image from the Solution section is not built: the table is the README's evidence.
 - 2026-12-10 (agent, Phase 2): `scripts/check-readme.mjs [file]` runs each fenced `js` block in its own `node` process with a 20 s timeout, in a temp dir where `node_modules/express-rs` is a symlink to this checkout. It does not close servers for the sample: a block must listen on port 0 and close itself, or it fails as timed out. It checks the exit code only. Samples print their status, but the checker does not assert on it.
 - 2026-12-10 (agent, Phase 2): known differences listed in the README come from PRD decisions: 204 without `Content-Length: 0` (RX-03, RX-21), timeouts without 408 and `requestTimeout` clock and `setTimeout()` no-op (RX-09), same-tick `write()`+`end()` sent unchunked (RX-08), compression gap for `res.write` under the threshold (RX-03). The RX-09 h2c note is left out because HTTP/2 does not ship yet.
+- 2026-12-10 (agent, D14 / AC-3): the full `bench/workloads.sh` suite takes ~21m25s (including `sse-10k` and `alpine-install`). Kept the full suite as `npm run bench:full`, added `RECORD=${RECORD:-1}` to `bench/workloads.sh` so quick runs do not overwrite `bench/results/*.json` (preserving the dashboard's official run), and set `npm run bench` to `RUNS=1 DUR=4 RECORD=0 bash bench/workloads.sh hello api` (41.1 s, all three servers, zero errors). Refreshed `README.md` with the post-RX-22 `ba4ab74` official numbers (`json-post@1c` 1.21x express, min workload 1.09x express) and updated the reproduce line.
 
 ## Integration Ledger
 
 | Capability | Reachable consumer/trigger | Replaces / disposition | Evidence |
 |---|---|---|---|
 | Prebuilt install | `npm install <pkg>` → optionalDependencies → `index.js` platform loader | New | AC-1, AC-2 |
-| Reproducible benchmark | `npm run bench` → `bench/workloads.sh` (RX-13) | Owned by RX-13 | AC-3 |
+| Reproducible benchmark | `npm run bench` (<=60 s quick) / `npm run bench:full` → `bench/workloads.sh` (RX-13) | Owned by RX-13 | AC-3 |
 
 ## Execution Phases
 
@@ -66,5 +67,5 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 **Status:** README AND CHECKER DONE (2026-12-10, branch rx05-readme); AC-3 timing waits for the lead after RX-22
 **Files:** `README.md`, `scripts/check-readme.mjs`, `package.json` (`check:readme`) (the bench suite comes from RX-13)
 **Implementation:** one command, one table; README order: swap line, install, use, native vs real Express, compatibility, platforms, benchmarks, limitations.
-- [ ] Bench reproduces in ≤60 s. proof: `npm run bench` — covers AC-3. Not run (see AC-3).
+- [x] Bench reproduces in ≤60 s. proof: `npm run bench` — covers AC-3. Evidence: 41.116 s (see AC-3).
 - [x] README samples run. proof: `node scripts/check-readme.mjs` — covers AC-4. Evidence: see AC-4.
