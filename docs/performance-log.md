@@ -23,3 +23,9 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 - Before -> after: hello 33,111 → 37,577 RPS (+13%), interleaved 5 × 5 s, load 8/24, base `ca9ca91`. Tests 117/117 + 106/106, compat 1259/1261.
 - Cause: `crypto.createHash()` builds a native Hash object (a C++ BaseObject with a weak handle) per response, plus `update`/`digest` calls; `crypto.hash()` is one call.
 - Next: cheaper Rust calls per request (`method`/`url` with the dispatch; `header` ×2), then lazy `Readable` state (AC-3).
+
+### 2026-12-09: memoize express's per-response setCharset and mime.contentType (pure string functions): KEEP
+- Change: new `lib/memo.js` (bounded 256-entry memo, throws not cached), installed before express loads (`lib/express.js`). Test: `test/integration/memo.test.mjs`.
+- Before -> after: hello 34,949 → 37,914 RPS (+8%; rounds 31.3–36.2k vs 33.9–40.4k), interleaved 5 × 5 s, load 4–11/24, base `5b943a6`. Tests 119/119 + 108/108, compat 1259/1261.
+- Cause: `res.send` re-parsed and re-formatted the same `Content-Type` (content-type `parse`/`parseParameters`/`format`, about 3.7%), and `res.set` ran a mime lookup (1%) on every response.
+- Next: `lib/response.js` header path (`setHeader`/`getHeader`/`_serializeHeaders`, about 8%), then Rust call count.
