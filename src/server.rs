@@ -4,6 +4,7 @@ use std::{
   io,
   net::{Ipv4Addr, Ipv6Addr, SocketAddr},
   panic::AssertUnwindSafe,
+  pin::Pin,
   sync::{mpsc, Arc, Mutex, OnceLock, RwLock},
   time::Duration,
 };
@@ -16,10 +17,7 @@ use hyper::{
   service::service_fn,
   Method, Response, StatusCode,
 };
-use hyper_util::{
-  rt::{TokioExecutor, TokioIo},
-  server::conn::auto,
-};
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use napi::{
   bindgen_prelude::*,
   sys,
@@ -39,6 +37,7 @@ use crate::{
     Stage,
   },
   panic,
+  raw_stream::{self, Prefixed, StreamHandoff},
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
   stream::{self, ChanBody},
 };
@@ -145,6 +144,7 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
   static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
   RT.get_or_init(|| {
     tokio::runtime::Builder::new_multi_thread()
+      .worker_threads(std::thread::available_parallelism().map_or(8, |p| p.get().min(8)))
       .enable_all()
       .build()
       .expect("tokio runtime")
@@ -464,23 +464,247 @@ async fn accept_loop(
       accepted = listener.accept() => {
         let Ok((stream, peer)) = accepted else { continue };
         let _ = stream.set_nodelay(true);
-        let (io, st) = conn::track(stream);
-        let (sh, st2) = (shared.clone(), st.clone());
-        let svc = service_fn(move |req| guarded(handle(sh.clone(), st2.clone(), peer, req)));
-        let mut builder = auto::Builder::new(TokioExecutor::new());
-        // Node's 16 KiB header cap (maxHeaderSize): a larger request head gets 431, not a route.
-        builder.http1().max_buf_size(MAX_HEAD);
-        let conn = builder
-          .serve_connection(TokioIo::new(io), svc)
-          .into_owned();
         life.live.send_modify(|n| *n += 1);
-        // Like Node 19+ server.close(): in-flight requests finish, idle keep-alive closes now.
-        tokio::spawn(conn::serve(conn, |c| c.graceful_shutdown(), st, shared.timeouts.clone(), life.clone()));
+        tokio::spawn(serve_plain(stream, peer, shared.clone(), life.clone()));
       }
     }
   }
   drop(listener);
   let _ = closed.send(());
+}
+
+enum Proto {
+  H2,
+  H1,
+  Gone,
+}
+
+async fn peek_proto(
+  stream: &tokio::net::TcpStream,
+  st: &Arc<ConnState>,
+  t: &Arc<Timeouts>,
+  life: &Arc<Lifecycle>,
+) -> Proto {
+  let (mut stop, mut close_all, mut idle_close) = (
+    life.stop.subscribe(),
+    life.close_all.subscribe(),
+    life.close_idle.subscribe(),
+  );
+  if *stop.borrow_and_update() {
+    return Proto::Gone;
+  }
+  let mut buf = [0u8; 6];
+  loop {
+    let deadline = st.deadline(t, false);
+    tokio::select! {
+      _ = close_all.changed() => return Proto::Gone,
+      _ = st.kill.notified() => return Proto::Gone,
+      _ = stop.changed() => return Proto::Gone,
+      _ = idle_close.changed() => return Proto::Gone,
+      res = stream.peek(&mut buf) => {
+        return match res {
+          Ok(n) if n >= 4 && &buf[..4] == b"PRI " => Proto::H2,
+          Ok(0) | Err(_) => Proto::Gone,
+          Ok(_) => Proto::H1,
+        };
+      }
+      _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
+        if st.expired(t, false).is_some() {
+          return Proto::Gone;
+        }
+      }
+    }
+  }
+}
+
+async fn serve_h2(
+  stream: tokio::net::TcpStream,
+  peer: SocketAddr,
+  shared: Arc<Shared>,
+  st: Arc<ConnState>,
+  life: Arc<Lifecycle>,
+) {
+  let io = conn::Tracked::from_parts(stream, st.clone());
+  let (sh, st2) = (shared.clone(), st.clone());
+  let svc = service_fn(move |req| guarded(handle(sh.clone(), st2.clone(), peer, None, req)));
+  let conn = hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(io), svc);
+  conn::serve(conn, |c| c.graceful_shutdown(), st, shared.timeouts.clone(), life).await;
+}
+
+async fn serve_plain(stream: tokio::net::TcpStream, peer: SocketAddr, shared: Arc<Shared>, life: Arc<Lifecycle>) {
+  let st = ConnState::new();
+  match Box::pin(peek_proto(&stream, &st, &shared.timeouts, &life)).await {
+    Proto::Gone => {
+      drop(stream);
+      life.live.send_modify(|n| *n -= 1);
+    }
+    Proto::H2 => Box::pin(serve_h2(stream, peer, shared, st, life)).await,
+    Proto::H1 => serve_http1(conn::Tracked::from_parts(stream, st.clone()), peer, shared, st, life).await,
+  }
+}
+
+enum H1Stop {
+  Handoff,
+  Done(hyper::Result<()>),
+  Abort,
+}
+
+async fn drive_h1<I, S>(
+  conn: &mut hyper::server::conn::http1::Connection<I, S>,
+  handoff: &Mutex<Option<StreamHandoff>>,
+  st: &Arc<ConnState>,
+  t: &Arc<Timeouts>,
+  life: &Arc<Lifecycle>,
+  closing: &mut bool,
+) -> H1Stop
+where
+  I: hyper::rt::Read + hyper::rt::Write + Unpin,
+  S: hyper::service::HttpService<Incoming, ResBody = ResBody> + Unpin,
+  S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+  S::Future: Unpin,
+{
+  let (mut stop, mut idle_close, mut close_all) = (
+    life.stop.subscribe(),
+    life.close_idle.subscribe(),
+    life.close_all.subscribe(),
+  );
+  if *closing || *stop.borrow_and_update() {
+    *closing = true;
+    Pin::new(&mut *conn).graceful_shutdown();
+  }
+  loop {
+    let deadline = st.deadline(t, *closing);
+    tokio::select! {
+      res = std::future::poll_fn(|cx| conn.poll_without_shutdown(cx)) => {
+        return if panic::lock(handoff).is_some() { H1Stop::Handoff } else { H1Stop::Done(res) };
+      }
+      _ = close_all.changed() => return H1Stop::Abort,
+      _ = st.kill.notified() => return H1Stop::Abort,
+      _ = stop.changed(), if !*closing => {
+        *closing = true;
+        Pin::new(&mut *conn).graceful_shutdown();
+      }
+      _ = idle_close.changed() => {
+        if st.is_idle() {
+          *closing = true;
+          Pin::new(&mut *conn).graceful_shutdown();
+        }
+      }
+      _ = st.idle.notified() => {}
+      _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
+        match st.expired(t, *closing) {
+          Some(conn::Expired::Headers) => return H1Stop::Abort,
+          Some(conn::Expired::KeepAlive) => {
+            *closing = true;
+            Pin::new(&mut *conn).graceful_shutdown();
+          }
+          None => {}
+        }
+      }
+    }
+  }
+}
+
+fn combine_buf(first: Bytes, second: Bytes) -> Bytes {
+  match (first.is_empty(), second.is_empty()) {
+    (true, true) => Bytes::new(),
+    (false, true) => first,
+    (true, false) => second,
+    (false, false) => {
+      let mut out = Vec::with_capacity(first.len() + second.len());
+      out.extend_from_slice(&first);
+      out.extend_from_slice(&second);
+      Bytes::from(out)
+    }
+  }
+}
+
+async fn discard_linger(io: &mut conn::Tracked) {
+  use tokio::io::{AsyncReadExt, AsyncWriteExt};
+  let _ = io.shutdown().await;
+  let mut buf = vec![0u8; 4096];
+  let mut total = 0usize;
+  let _ = tokio::time::timeout(Duration::from_millis(200), async {
+    while total < 1024 * 1024 {
+      match io.read(&mut buf).await {
+        Ok(0) | Err(_) => break,
+        Ok(n) => total += n,
+      }
+    }
+  })
+  .await;
+}
+
+enum H1Phase {
+  Handoff {
+    io: conn::Tracked,
+    prefix: Bytes,
+    handoff: StreamHandoff,
+  },
+  Done,
+}
+
+async fn run_h1_phase(
+  io: conn::Tracked,
+  prefix: Bytes,
+  peer: SocketAddr,
+  shared: &Arc<Shared>,
+  st: &Arc<ConnState>,
+  life: &Arc<Lifecycle>,
+  closing: &mut bool,
+) -> H1Phase {
+  let handoff = Arc::new(Mutex::new(None));
+  let (sh, st2, ho) = (shared.clone(), st.clone(), handoff.clone());
+  let svc = service_fn(move |req| Box::pin(guarded(handle(sh.clone(), st2.clone(), peer, Some(ho.clone()), req))));
+  let mut builder = hyper::server::conn::http1::Builder::new();
+  builder.max_buf_size(MAX_HEAD);
+  let mut conn = builder.serve_connection(TokioIo::new(Prefixed::new(io, prefix)), svc);
+  match drive_h1(&mut conn, &handoff, st, &shared.timeouts, life, closing).await {
+    H1Stop::Handoff => {
+      let Some(handoff) = panic::lock(&handoff).take() else {
+        return H1Phase::Done;
+      };
+      let parts = conn.into_parts();
+      let (io, extra) = parts.io.into_inner().into_parts();
+      let prefix = combine_buf(extra, raw_stream::detach_buf(parts.read_buf));
+      H1Phase::Handoff { io, prefix, handoff }
+    }
+    H1Stop::Done(Ok(())) => {
+      let _ = tokio::io::AsyncWriteExt::shutdown(&mut conn.into_parts().io.into_inner().into_inner()).await;
+      H1Phase::Done
+    }
+    H1Stop::Done(Err(e)) if !e.is_user() => {
+      let mut io = conn.into_parts().io.into_inner().into_inner();
+      discard_linger(&mut io).await;
+      H1Phase::Done
+    }
+    H1Stop::Done(Err(_)) | H1Stop::Abort => H1Phase::Done,
+  }
+}
+
+async fn serve_http1(
+  mut io: conn::Tracked,
+  peer: SocketAddr,
+  shared: Arc<Shared>,
+  st: Arc<ConnState>,
+  life: Arc<Lifecycle>,
+) {
+  let mut prefix = Bytes::new();
+  let mut closing = *life.stop.borrow();
+  while let H1Phase::Handoff {
+    io: next_io,
+    prefix: next_prefix,
+    handoff,
+  } = Box::pin(run_h1_phase(io, prefix, peer, &shared, &st, &life, &mut closing)).await
+  {
+    let peer_has_data = !next_prefix.is_empty();
+    let Some(next_io) = raw_stream::drive_tokio(next_io, handoff, &st, &life, &mut closing, peer_has_data).await else {
+      break;
+    };
+    io = next_io;
+    prefix = next_prefix;
+  }
+  life.live.send_modify(|n| *n -= 1);
 }
 
 /// A panic while serving one request answers that client with 500; the connection task,
@@ -515,6 +739,7 @@ async fn handle(
   shared: Arc<Shared>,
   st: Arc<ConnState>,
   peer: SocketAddr,
+  handoff: Option<Arc<Mutex<Option<StreamHandoff>>>>,
   req: hyper::Request<Incoming>,
 ) -> io::Result<Response<ResBody>> {
   let active = Active::new(&st);
@@ -536,31 +761,24 @@ async fn handle(
     return Ok(left(plain(StatusCode::REQUEST_TIMEOUT, "Request Timeout")));
   };
   let choice = shared.native.compressor().map(|_| Compressor::choose(&parts));
-  let head_req = parts.method == Method::HEAD;
-
-  let check_unread =
-    parts.version != hyper::Version::HTTP_2 && body.stream.as_ref().is_some_and(|b| !b.is_end_stream());
+  let (is_h11, req_close, head_req) = StreamFlags::from_parts(&parts);
+  let flags = StreamFlags::new(
+    is_h11,
+    req_close,
+    head_req,
+    parts.version != hyper::Version::HTTP_2 && body.stream.as_ref().is_some_and(|b| !b.is_end_stream()),
+  );
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
     slot: Arc::new(Mutex::new(AbortSlot::new(panic::read(&shared.abort_notify).clone()))),
     armed: true,
     _active: active,
   };
-  let status = {
-    let handlers = panic::read(&shared.handlers);
-    match handlers.get(idx) {
-      Some(h) => h.dispatch(Request::new(
-        parts,
-        body,
-        peer,
-        params,
-        tx,
-        guard.slot.clone(),
-        native_miss,
-      )),
-      None => Status::Closing,
-    }
-  };
+  let status = dispatch_handle(
+    &shared,
+    idx,
+    Request::new(parts, body, peer, params, tx, guard.slot.clone(), native_miss),
+  );
   JS_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
   if status != Status::Ok {
     guard.armed = false;
@@ -577,7 +795,16 @@ async fn handle(
   };
   let outcome = match reply.await {
     Ok(Ok(Outcome::Stream(head, rx))) => {
-      return Ok(stream_response(&shared.native, &choice, head_req, head, rx, guard))
+      if let Some(slot) = handoff {
+        match stream_or_handoff(&shared.native, &choice, flags, head, rx, guard) {
+          Ok(h) => {
+            *panic::lock(&slot) = Some(h);
+            return Err(io::Error::other("raw-stream-handoff"));
+          }
+          Err(res) => return Ok(res),
+        }
+      }
+      return Ok(stream_response(&shared.native, &choice, head_req, head, rx, guard));
     }
     other => other,
   };
@@ -588,12 +815,69 @@ async fn handle(
     Ok(Ok(Outcome::Destroy)) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
     _ => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
   };
-  if check_unread && AbortSlot::body_open(&guard.slot) {
+  if flags.check_unread && AbortSlot::body_open(&guard.slot) {
     res
       .headers_mut()
       .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
   }
   Ok(left(res))
+}
+
+pub(crate) struct StreamFlags {
+  pub is_h11: bool,
+  pub req_close: bool,
+  pub head_req: bool,
+  pub check_unread: bool,
+}
+
+impl StreamFlags {
+  pub(crate) fn from_parts(parts: &hyper::http::request::Parts) -> (bool, bool, bool) {
+    let is_h11 = parts.version == hyper::Version::HTTP_11;
+    let req_close = parts
+      .headers
+      .get(hyper::header::CONNECTION)
+      .and_then(|v| v.to_str().ok())
+      .is_some_and(|s| s.split(',').any(|p| p.trim().eq_ignore_ascii_case("close")));
+    (is_h11, req_close, parts.method == Method::HEAD)
+  }
+
+  pub(crate) fn new(is_h11: bool, req_close: bool, head_req: bool, check_unread: bool) -> Self {
+    Self {
+      is_h11,
+      req_close,
+      head_req,
+      check_unread,
+    }
+  }
+}
+
+fn dispatch_handle(shared: &Shared, idx: usize, req: Request) -> Status {
+  let handlers = panic::read(&shared.handlers);
+  match handlers.get(idx) {
+    Some(h) => h.dispatch(req),
+    None => Status::Closing,
+  }
+}
+
+pub(crate) fn stream_or_handoff(
+  native: &Native,
+  choice: &Option<Choice>,
+  flags: StreamFlags,
+  head: Reply,
+  rx: stream::Receiver,
+  guard: AbortGuard,
+) -> std::result::Result<StreamHandoff, Response<ResBody>> {
+  let compressed = native
+    .compressor()
+    .filter(|_| head.compress)
+    .is_some_and(|c| !c.stream_untouched(head.status, &head.headers));
+  if flags.is_h11 && !flags.head_req && !compressed {
+    match raw_stream::try_prepare_split(flags.req_close, &head, flags.head_req, flags.check_unread, rx, guard) {
+      Ok(h) => return Ok(h),
+      Err((rx, guard)) => return Err(stream_response(native, choice, flags.head_req, head, rx, guard)),
+    }
+  }
+  Err(stream_response(native, choice, flags.head_req, head, rx, guard))
 }
 
 /// RX-08: the head as JS set it, the body from the stream channel (compressed per chunk when the
@@ -618,7 +902,7 @@ pub(crate) fn stream_response(
     .get(hyper::header::CONTENT_LENGTH)
     .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
   let remaining = if no_body { Some(0) } else { declared };
-  res.map(|_| ResBody::Right(Box::new(ChanBody::new(rx, enc, guard, remaining))))
+  res.map(|_| ResBody::Right(Box::new(ChanBody::new(rx, enc.map(Box::new), guard, remaining))))
 }
 
 /// Reads the whole body now when a body stage wants it; otherwise leaves it to stream.
@@ -723,4 +1007,33 @@ pub(crate) fn plain(status: StatusCode, msg: &'static str) -> Response<Full<Byte
     HeaderValue::from_static("text/plain; charset=utf-8"),
   );
   res
+}
+
+#[cfg(test)]
+mod tests {
+  use std::{mem::size_of_val, sync::Arc};
+
+  use super::{peek_proto, ConnState, H1Phase, Lifecycle, Timeouts};
+
+  #[test]
+  fn peek_proto_and_h1_phase_stay_compact() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .unwrap();
+    let peek_size = rt.block_on(async {
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let addr = listener.local_addr().unwrap();
+      let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
+      let (stream, _) = listener.accept().await.unwrap();
+      let st = ConnState::new();
+      let t = Arc::new(Timeouts::default());
+      let life = Arc::new(Lifecycle::default());
+      let fut = peek_proto(&stream, &st, &t, &life);
+      size_of_val(&fut)
+    });
+    let h1_phase_size = std::mem::size_of::<H1Phase>();
+    assert!(peek_size <= 1024, "peek_proto future too large: {peek_size} bytes");
+    assert!(h1_phase_size <= 256, "H1Phase too large: {h1_phase_size} bytes");
+  }
 }

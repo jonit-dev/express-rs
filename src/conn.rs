@@ -89,9 +89,9 @@ pub struct ConnState {
   head_start: AtomicU64,
   /// Requests in flight on this connection.
   active: AtomicUsize,
-  idle: Notify,
+  pub(crate) idle: Notify,
   /// Ends the connection at once (`requestTimeout` from the body reader).
-  kill: Notify,
+  pub(crate) kill: Notify,
   /// A lane with no task per connection (libuv, RX-22) learns of `kill` here: it runs on the caller's thread.
   pub on_kill: OnceLock<Box<dyn Fn() + Send + Sync>>,
   /// A task waits on `idle` (the Tokio lane). The libuv lane reads this state from its timer instead, so a request
@@ -145,7 +145,6 @@ impl ConnState {
   }
 
   /// No request in flight.
-  #[cfg(unix)]
   pub(crate) fn is_idle(&self) -> bool {
     self.active.load(Ordering::Acquire) == 0
   }
@@ -239,9 +238,14 @@ pub struct Deadline {
   pub conn: Arc<ConnState>,
 }
 
-pub fn track(io: TcpStream) -> (Tracked, Arc<ConnState>) {
-  let st = ConnState::new();
-  (Tracked { io, st: st.clone() }, st)
+impl Tracked {
+  pub(crate) fn from_parts(io: TcpStream, st: Arc<ConnState>) -> Self {
+    Self { io, st }
+  }
+
+  pub(crate) fn inner(&self) -> &TcpStream {
+    &self.io
+  }
 }
 
 /// What the watchdog found when its timer fired.

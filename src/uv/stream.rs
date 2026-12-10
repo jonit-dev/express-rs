@@ -75,7 +75,27 @@ impl Io {
     self.owner = owner;
   }
 
-  pub fn inflight(&self) -> usize {
+  pub(crate) fn is_eof_or_failed(&self) -> bool {
+    self.eof || self.failed
+  }
+
+  pub(crate) fn prepend_unread(&mut self, bytes: &[u8]) {
+    if bytes.is_empty() {
+      return;
+    }
+    if self.roff >= self.rbuf.len() {
+      self.rbuf = bytes.to_vec();
+    } else {
+      let unread = &self.rbuf[self.roff..];
+      let mut next = Vec::with_capacity(bytes.len() + unread.len());
+      next.extend_from_slice(bytes);
+      next.extend_from_slice(unread);
+      self.rbuf = next;
+    }
+    self.roff = 0;
+  }
+
+  pub(crate) fn inflight(&self) -> usize {
     self.inflight
   }
 
@@ -176,7 +196,7 @@ impl Io {
   }
 
   /// Writes what the socket takes at once; the remainder goes to libuv's queue.
-  fn write(&mut self, buf: &[u8]) -> io::Result<()> {
+  pub(crate) fn write(&mut self, buf: &[u8]) -> io::Result<()> {
     if self.closed.get() {
       return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "closed"));
     }
@@ -287,7 +307,7 @@ impl Read for UvStream {
       buf.put_slice(&io.rbuf[io.roff..io.roff + n]);
       io.roff += n;
       if io.roff == io.rbuf.len() {
-        io.rbuf.clear();
+        io.rbuf = Vec::new();
         io.roff = 0;
         io.start_reading();
       }

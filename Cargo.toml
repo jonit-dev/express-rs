@@ -8,7 +8,7 @@ license = "MIT"
 crate-type = ["cdylib"]
 
 [dependencies]
-napi = { version = "=3.17.0", default-features = false, features = ["napi9", "tokio_rt"] }
+napi = { version = "=3.17.0", default-features = false, features = ["napi9"] }
 napi-derive = "=3.8.0"
 hyper = { version = "=1.13.1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "=0.1.22", features = ["tokio", "server", "server-auto", "server-graceful"] }

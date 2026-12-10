@@ -9,6 +9,7 @@ use std::{
 
 use hyper::{
   body::{Body, Bytes, Incoming},
+  header::{HeaderName, HeaderValue},
   http::request::Parts,
 };
 use napi::{
@@ -158,10 +159,122 @@ pub struct Reply {
   pub compress: bool,
 }
 
+struct CompactParts {
+  method: hyper::Method,
+  uri: hyper::Uri,
+  version: hyper::Version,
+  headers: Box<[(HeaderName, HeaderValue)]>,
+}
+
+enum RequestParts {
+  Live(Parts),
+  Compact(Box<CompactParts>),
+}
+
+fn join_header_values<'a>(name: &str, mut values: impl Iterator<Item = &'a HeaderValue>) -> Option<String> {
+  let first = String::from_utf8_lossy(values.next()?.as_bytes()).into_owned();
+  let sep = if name.eq_ignore_ascii_case("cookie") {
+    "; "
+  } else {
+    ", "
+  };
+  Some(values.fold(first, |mut acc, v| {
+    acc.push_str(sep);
+    acc.push_str(&String::from_utf8_lossy(v.as_bytes()));
+    acc
+  }))
+}
+
+fn collect_headers<'a>(len: usize, iter: impl Iterator<Item = (&'a HeaderName, &'a HeaderValue)>) -> Vec<String> {
+  let mut out = Vec::with_capacity(len * 2);
+  for (k, v) in iter {
+    out.push(k.as_str().to_owned());
+    out.push(String::from_utf8_lossy(v.as_bytes()).into_owned());
+  }
+  out
+}
+
+impl RequestParts {
+  fn method(&self) -> &str {
+    match self {
+      Self::Live(p) => p.method.as_str(),
+      Self::Compact(c) => c.method.as_str(),
+    }
+  }
+
+  fn uri(&self) -> &hyper::Uri {
+    match self {
+      Self::Live(p) => &p.uri,
+      Self::Compact(c) => &c.uri,
+    }
+  }
+
+  fn version(&self) -> hyper::Version {
+    match self {
+      Self::Live(p) => p.version,
+      Self::Compact(c) => c.version,
+    }
+  }
+
+  fn header(&self, name: &str) -> Option<String> {
+    match self {
+      Self::Live(p) => join_header_values(name, p.headers.get_all(name).iter()),
+      Self::Compact(c) => {
+        let iter = c
+          .headers
+          .iter()
+          .filter(|(k, _)| k.as_str().eq_ignore_ascii_case(name))
+          .map(|(_, v)| v);
+        join_header_values(name, iter)
+      }
+    }
+  }
+
+  fn headers(&self) -> Vec<String> {
+    match self {
+      Self::Live(p) => collect_headers(p.headers.len(), p.headers.iter()),
+      Self::Compact(c) => collect_headers(c.headers.len(), c.headers.iter().map(|(k, v)| (k, v))),
+    }
+  }
+
+  /// Moves `uri` and headers into compact owned storage so long-lived streams release hyper's
+  /// 8 KiB `read_buf` slice and `HeaderMap` bucket table.
+  fn compact(&mut self) {
+    let placeholder = hyper::Request::new(()).into_parts().0;
+    let Self::Live(parts) = std::mem::replace(self, Self::Live(placeholder)) else {
+      return;
+    };
+    let uri = hyper::Uri::from_maybe_shared(Bytes::from(parts.uri.to_string().into_bytes())).unwrap_or(parts.uri);
+    let mut headers = Vec::with_capacity(parts.headers.len());
+    let mut last_name: Option<HeaderName> = None;
+    for (maybe_name, v) in parts.headers {
+      let Some(name) = maybe_name.or_else(|| last_name.clone()) else {
+        continue;
+      };
+      last_name = Some(name.clone());
+      let sensitive = v.is_sensitive();
+      let owned = match HeaderValue::from_bytes(v.as_bytes()) {
+        Ok(mut hv) => {
+          hv.set_sensitive(sensitive);
+          hv
+        }
+        Err(_) => v,
+      };
+      headers.push((name, owned));
+    }
+    *self = Self::Compact(Box::new(CompactParts {
+      method: parts.method,
+      uri,
+      version: parts.version,
+      headers: headers.into_boxed_slice(),
+    }));
+  }
+}
+
 /// Opaque request handle. Fields cross into JS only when JS asks for them.
 #[napi]
 pub struct Request {
-  parts: Parts,
+  parts: RequestParts,
   params: Vec<(String, String)>,
   reply: Option<oneshot::Sender<Outcome>>,
   /// None: no body left (or none at all).
@@ -210,7 +323,7 @@ impl Request {
       _ => (None, body.buffered),
     };
     Self {
-      parts,
+      parts: RequestParts::Live(parts),
       params,
       reply: Some(reply),
       body,
@@ -227,28 +340,28 @@ impl Request {
 impl Request {
   #[napi(getter, catch_unwind)]
   pub fn method(&self) -> &str {
-    self.parts.method.as_str()
+    self.parts.method()
   }
 
   /// Path plus query, as Node's `req.url`.
   #[napi(getter, catch_unwind)]
   pub fn url(&self) -> &str {
-    self.parts.uri.path_and_query().map_or("/", |p| p.as_str())
+    self.parts.uri().path_and_query().map_or("/", |p| p.as_str())
   }
 
   #[napi(getter, catch_unwind)]
   pub fn path(&self) -> &str {
-    self.parts.uri.path()
+    self.parts.uri().path()
   }
 
   #[napi(getter, catch_unwind)]
   pub fn raw_query(&self) -> &str {
-    self.parts.uri.query().unwrap_or("")
+    self.parts.uri().query().unwrap_or("")
   }
 
   #[napi(getter, catch_unwind)]
   pub fn http_version(&self) -> &str {
-    match self.parts.version {
+    match self.parts.version() {
       hyper::Version::HTTP_10 => "1.0",
       hyper::Version::HTTP_2 => "2.0",
       _ => "1.1",
@@ -343,26 +456,14 @@ impl Request {
   /// One header by name, repeated values joined Node style ("; " for cookie, else ", "). Not a materialization.
   #[napi(catch_unwind)]
   pub fn header(&self, name: String) -> Option<String> {
-    let mut values = self.parts.headers.get_all(name.as_str()).iter();
-    let first = String::from_utf8_lossy(values.next()?.as_bytes()).into_owned();
-    let sep = if name == "cookie" { "; " } else { ", " };
-    Some(values.fold(first, |mut acc, v| {
-      acc.push_str(sep);
-      acc.push_str(&String::from_utf8_lossy(v.as_bytes()));
-      acc
-    }))
+    self.parts.header(&name)
   }
 
   /// Flat `[name, value, name, value, ...]` list, lower-case names.
   #[napi(catch_unwind)]
   pub fn headers(&self) -> Vec<String> {
     HEADER_FFI_CALLS.fetch_add(1, Ordering::Relaxed);
-    let mut out = Vec::with_capacity(self.parts.headers.len() * 2);
-    for (k, v) in &self.parts.headers {
-      out.push(k.as_str().to_owned());
-      out.push(String::from_utf8_lossy(v.as_bytes()).into_owned());
-    }
-    out
+    self.parts.headers()
   }
 
   /// Sends the response. `headers` holds `name:value\n` lines (one FFI string, not one per header).
@@ -400,6 +501,7 @@ impl Request {
       .reply
       .take()
       .ok_or_else(|| Error::from_reason("response already sent"))?;
+    self.parts.compact();
     let (sender, receiver) = stream::channel();
     self.stream = Some(sender);
     let head = Reply {
@@ -453,4 +555,99 @@ impl Request {
 #[napi(catch_unwind)]
 pub fn header_ffi_calls() -> i64 {
   HEADER_FFI_CALLS.load(Ordering::Relaxed) as i64
+}
+
+#[cfg(test)]
+mod tests {
+  use hyper::{
+    body::Bytes,
+    header::{HeaderName, HeaderValue},
+    Uri,
+  };
+
+  use super::RequestParts;
+
+  #[test]
+  fn compact_parts_releases_backing_slab_and_preserves_headers() {
+    let mut backing = vec![b'x'; 8192];
+    let uri_slice = b"/sse?stream=1";
+    let h1_slice = b"keep-alive";
+    let h2_slice = b"secret-token";
+    let c1_slice = b"a=1";
+    let c2_slice = b"b=2";
+    backing[16..16 + uri_slice.len()].copy_from_slice(uri_slice);
+    backing[64..64 + h1_slice.len()].copy_from_slice(h1_slice);
+    backing[128..128 + h2_slice.len()].copy_from_slice(h2_slice);
+    backing[200..200 + c1_slice.len()].copy_from_slice(c1_slice);
+    backing[220..220 + c2_slice.len()].copy_from_slice(c2_slice);
+    let slab = Bytes::from(backing);
+    let slab_start = slab.as_ptr() as usize;
+    let slab_end = slab_start + slab.len();
+
+    let (mut parts, _) = hyper::Request::new(()).into_parts();
+    parts.uri = Uri::from_maybe_shared(slab.slice(16..16 + uri_slice.len())).unwrap();
+    parts.headers.append(
+      "x-test",
+      HeaderValue::from_maybe_shared(slab.slice(64..64 + h1_slice.len())).unwrap(),
+    );
+    parts.headers.append(
+      "x-test",
+      HeaderValue::from_maybe_shared(slab.slice(128..128 + h2_slice.len())).unwrap(),
+    );
+    parts.headers.append(
+      "cookie",
+      HeaderValue::from_maybe_shared(slab.slice(200..200 + c1_slice.len())).unwrap(),
+    );
+    parts.headers.append(
+      "cookie",
+      HeaderValue::from_maybe_shared(slab.slice(220..220 + c2_slice.len())).unwrap(),
+    );
+    let mut sec = HeaderValue::from_maybe_shared(slab.slice(128..128 + h2_slice.len())).unwrap();
+    sec.set_sensitive(true);
+    parts.headers.insert(HeaderName::from_static("authorization"), sec);
+    drop(slab);
+
+    let mut req_parts = RequestParts::Live(parts);
+    req_parts.compact();
+
+    assert_eq!(
+      req_parts.uri().path_and_query().map(|p| p.as_str()),
+      Some("/sse?stream=1")
+    );
+    assert!(!(slab_start..slab_end).contains(&(req_parts.uri().path().as_ptr() as usize)));
+    let RequestParts::Compact(c) = &req_parts else {
+      panic!("expected Compact variant");
+    };
+    for (_, v) in &c.headers {
+      let ptr = v.as_bytes().as_ptr() as usize;
+      assert!(
+        !(slab_start..slab_end).contains(&ptr),
+        "header value still points into slab"
+      );
+    }
+    assert_eq!(req_parts.header("x-test").as_deref(), Some("keep-alive, secret-token"));
+    assert_eq!(req_parts.header("cookie").as_deref(), Some("a=1; b=2"));
+    assert_eq!(
+      req_parts.headers(),
+      vec![
+        "x-test",
+        "keep-alive",
+        "x-test",
+        "secret-token",
+        "cookie",
+        "a=1",
+        "cookie",
+        "b=2",
+        "authorization",
+        "secret-token",
+      ]
+    );
+    let auth = c
+      .headers
+      .iter()
+      .find(|(k, _)| k.as_str() == "authorization")
+      .map(|(_, v)| v)
+      .unwrap();
+    assert!(auth.is_sensitive());
+  }
 }

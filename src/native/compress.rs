@@ -77,6 +77,24 @@ impl Compressor {
     }
   }
 
+  /// RX-16: true when `stream_encoding` would neither compress nor add `Vary` (e.g. `text/event-stream`).
+  pub(crate) fn stream_untouched(&self, status: u16, headers: &str) -> bool {
+    if status < 200 || status == 204 || status == 304 {
+      return true;
+    }
+    let mut ctype = None;
+    for line in headers.split('\n') {
+      if let Some((k, v)) = line.split_once(':') {
+        if k.eq_ignore_ascii_case("content-type") {
+          ctype = Some(v);
+        } else if k.eq_ignore_ascii_case("cache-control") && v.to_ascii_lowercase().contains("no-transform") {
+          return true;
+        }
+      }
+    }
+    !ctype.is_some_and(|t| self.compressible(t))
+  }
+
   /// RX-08: the encoding for a streamed response, decided on its head (length unknown, as the
   /// npm package sees a `res.write()` response). Marks the headers when it compresses.
   pub fn stream_encoding(&self, choice: &Choice, status: u16, h: &mut HeaderMap) -> Option<StreamEncoder> {
