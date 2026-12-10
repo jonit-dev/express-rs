@@ -1,6 +1,6 @@
 # PRD-RX-09 — Graceful Shutdown and Server Lifecycle
 
-**Status:** DONE (2026-12-09; agy gate FIX → fixed, re-gate pending)
+**Status:** DONE (2026-12-09; agy re-gate FIX → fixed)
 **Priority:** P1 — Kubernetes and Docker send `SIGTERM` on every deploy. A server that drops in-flight requests or hangs on exit breaks zero-downtime deploys.
 **Complexity:** 3 (LOW) — 1–5 files (+1), connection tracking across Tokio and JS (+2); risk override: none.
 **Owner:** Agent
@@ -74,4 +74,5 @@ Node does not install `SIGTERM` handlers for users, so this package does not eit
   1. `close()` cleared the handler table at once, so a request still receiving its body got 503. The handlers are now released only when the last connection ends (`live == 0`). Test: `close() while a JSON body is still arriving`.
   2. Graceful shutdown switched every timer off, so after `closeIdleConnections()` a partial head never timed out (slowloris). The head timer now stays on while closing; only keep-alive stops. Test: `after closeIdleConnections(), a client with a partial head...`. agy also claimed Node times out a partial head after `close()`: measured false, because Node stops its timeout checks on `close()` and that test hung on express too. express-rs keeps the head timer after `close()` as well (accepted difference: `close` then fires instead of waiting forever).
   3. `requestTimeout` returned from the body task without telling the reader, so a stream with only `data`/`error`/`end` listeners hung. The reader now gets the error (now, or at its first read), and `req` emits `error` with `ECONNRESET` as on Node. Test: `requestTimeout errors a body reader...`.
+- 2026-12-09 (agent): agy re-gate verdict FIX, 1 finding: `close()` subscribed to the drain counter before the accept loop had stopped, so a connection accepted in that instant could find the handlers cleared (503). Fix: `close()` first waits for the accept loop to drop the listener (its last `live += 1` is done by then), then starts the drain watch; the accept loop's `select!` is `biased` so `stop` wins over a ready `accept()`. The window is microseconds wide, so no deterministic red test exists; the lifecycle tests (shutdown, timeouts, lifetime: 11/11 on both targets) and `npm run check` pass.
 
