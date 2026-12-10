@@ -121,7 +121,9 @@ test('a body that never arrives does not hold the request forever', { skip: isEx
   const server = new RustServer()
   server.setTimeoutMs('requestTimeout', 300) // Node's requestTimeout bounds the body read
   server.addBody({ types: ['application/json'], limit: 1000 })
-  server.setFallback((h) => h.reply(200, 'content-type:text/plain', 'ok'))
+  server.setFallback((batch) => {
+    for (const h of batch) h.reply(200, 'content-type:text/plain', 'ok')
+  })
   const { port } = server.listen(0, '127.0.0.1')
   try {
     const reply = await new Promise((resolve) => {

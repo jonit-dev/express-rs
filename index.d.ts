@@ -70,9 +70,9 @@ export declare class RustServer {
   closeIdleConnections(): void
   /** `server.closeAllConnections()`: drops every connection, in-flight requests included. */
   closeAllConnections(): void
-  addRoute(method: string, path: string, handler: Handler): void
+  addRoute(method: string, path: string, handler: (batch: Request[]) => void): void
   /** Handler for every request no route matched (the Express shim's single entry point). */
-  setFallback(handler: Handler): void
+  setFallback(handler: (batch: Request[]) => void): void
   /** Appends a native `express.static` stage (call in Express order, before listen). */
   addStatic(spec: StaticSpec): void
   /** Appends a native `cors()` preflight stage. */
@@ -153,6 +153,8 @@ export interface CorsSpec {
 export declare function headerFfiCalls(): number
 
 export declare function jsDispatchCount(): number
+
+export declare function jsEntryCount(): number
 
 export interface ListenInfo {
   address: string

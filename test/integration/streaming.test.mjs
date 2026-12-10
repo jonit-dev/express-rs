@@ -95,7 +95,7 @@ test('write() then end() in the same tick still sends one body with Content-Leng
 test('AC-5: a stream that outlives the handler timeout is not cut to a 500', { skip: isExpress }, async () => {
   const { RustServer } = require('../../index.js')
   const server = new RustServer(200)
-  server.setFallback(async (h) => {
+  server.setFallback(async ([h]) => {
     h.startStream(200, 'content-type:text/event-stream\n', false)
     for (let i = 0; i < 4; i++) {
       await sleep(120)
