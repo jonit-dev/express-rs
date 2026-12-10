@@ -135,7 +135,7 @@ Other rows from the same run, all against us today:
 - **Alpine install** (`node:22-alpine`, offline warm cache): express-rs `npm i` takes 964 ms and serves a request.
   `fulmine.js` needs `git` to install and cannot serve on musl.
 
-On routes that your JS handles, expect 1.0x to 5x `express` and 0.3x to 0.5x of `fulmine.js` today.
+On routes that your JS handles, expect 0.96x to 5x `express` and 0.3x to 0.5x of `fulmine.js` today.
 The gap to `fulmine.js` is the thread hop between Rust and Node. Order of work: [`docs/PRDs/ROADMAP.md`](docs/PRDs/ROADMAP.md).
 Design: [`docs/architecture.md`](docs/architecture.md). Requirements: [`docs/functional-requirements.md`](docs/functional-requirements.md).
 
