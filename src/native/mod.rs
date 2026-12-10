@@ -7,7 +7,7 @@ pub mod static_files;
 
 /// One response stage, in Express order. A compression stage covers only the stages after it.
 pub enum Stage {
-  Static(static_files::StaticSpec),
+  Static(static_files::StaticStage),
   Cors(cors::CorsSpec),
   Compress(compress::Compressor),
 }
