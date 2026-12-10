@@ -5,7 +5,8 @@
 //!
 //! Spike limits (RX-22 owns the rest): replies are buffered (`res.end`/`json`/`send`); a streamed
 //! reply answers 501; request bodies are buffered up to `MAX_BODY`; no timeouts, no disconnect
-//! events, no native stages (static, cors, compression).
+//! events. Native stages: the CORS preflight answers on this thread (`tier0.rs`); static file reads and
+//! compression run on the Tokio pool (RX-23, `offload_static` and `compress_reply`).
 mod conn;
 mod ffi;
 mod stream;
@@ -45,10 +46,15 @@ use self::{
   tier0::{AppRefs, NotFound, Routes, Tier0},
 };
 use crate::{
-  native::cors::CorsSpec,
+  native::{
+    compress::{self, Choice, CompressSpec, Compressor, Plan},
+    cors::CorsSpec,
+    static_files::StaticSpec,
+    Stage,
+  },
   panic,
-  request::{AbortSlot, Outcome, Request, RequestBody},
-  server::{bind, build, plain, ListenInfo, Notify, JS_DISPATCHES},
+  request::{AbortSlot, Outcome, Reply, Request, RequestBody},
+  server::{bind, build, build_parts, plain, run_stages, runtime, ListenInfo, Native, Notify, JS_DISPATCHES},
 };
 
 /// Buffered request body cap on this lane (the Tokio lane streams larger ones).
@@ -126,6 +132,8 @@ pub struct Server {
   drained: RefCell<Vec<Notify>>,
   queue: Arc<WakeQueue>,
   tier0: Tier0,
+  /// RX-03 stages with I/O or CPU work (static, compression): they run on the Tokio pool (RX-23).
+  native: Arc<Native>,
 }
 
 impl Server {
@@ -289,6 +297,11 @@ async fn handle(
   if let Some(res) = server.tier0.answer(&parts) {
     return Ok(res);
   }
+  let choice = server.native.compressor().map(|_| Compressor::choose(&parts));
+  let (parts, native_miss) = match offload_static(&server.native, parts).await {
+    Ok(res) => return Ok(res),
+    Err(unanswered) => unanswered,
+  };
   let buffered = if body.is_end_stream() {
     None
   } else {
@@ -308,11 +321,11 @@ async fn handle(
     buffered,
     deadline: None,
   };
-  if !server.call_js(Request::new(parts, body, peer, Vec::new(), tx, slot, 0)) {
+  if !server.call_js(Request::new(parts, body, peer, Vec::new(), tx, slot, native_miss)) {
     return Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"));
   }
   Ok(match rx.await {
-    Ok(Outcome::Reply(reply)) => build(reply),
+    Ok(Outcome::Reply(reply)) => compress_reply(&server.native, choice, reply).await,
     // ponytail: streamed replies are RX-22; the body channel is dropped, so write_chunk reports a lost client.
     Ok(Outcome::Stream(..)) => plain(
       StatusCode::NOT_IMPLEMENTED,
@@ -324,6 +337,47 @@ async fn handle(
   })
 }
 
+/// RX-23: the static stages (file reads, and compression of what they serve) run on the Tokio pool; the V8
+/// thread only polls the join handle, and the waker comes back through the connection's wake queue.
+/// Err: no stage answered. The request comes back with the bitmask of static misses.
+async fn offload_static(
+  native: &Arc<Native>,
+  parts: hyper::http::request::Parts,
+) -> std::result::Result<Response<Full<Bytes>>, (hyper::http::request::Parts, u32)> {
+  if !native.has_static() {
+    return Err((parts, 0));
+  }
+  let native = native.clone();
+  let job = runtime().spawn(async move {
+    let out = run_stages(&native, &parts).await;
+    (parts, out)
+  });
+  match job.await {
+    Ok((_, Ok(res))) => Ok(res),
+    Ok((parts, Err(miss))) => Err((parts, miss)),
+    // The task panicked (the hook has logged it): this request fails, the connection and the lane carry on.
+    Err(_) => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")),
+  }
+}
+
+/// A JS reply that passed the `compression()` layer: the decision runs here, the encoding on the Tokio pool.
+async fn compress_reply(native: &Native, choice: Option<Choice>, reply: Reply) -> Response<Full<Bytes>> {
+  let Some((c, choice)) = native.compressor().filter(|_| reply.compress).zip(choice.as_ref()) else {
+    return build(reply);
+  };
+  let (head, body) = build_parts(reply);
+  match c.plan(head, body, choice) {
+    Plan::Plain(head, body) => Response::from_parts(head, Full::new(body)),
+    Plan::Encode(head, body, enc) => {
+      let out = runtime()
+        .spawn_blocking(move || compress::encode(enc, &body))
+        .await
+        .unwrap_or_default();
+      Response::from_parts(head, Full::new(out))
+    }
+  }
+}
+
 /// Test-only lane (chosen by `lib/express.js`, not a user option): same JS surface as `RustServer`.
 /// It owns `handler`; each started `Server` takes its own reference, so neither deletes the other's.
 #[napi(custom_finalize)]
@@ -332,6 +386,7 @@ pub struct UvServer {
   server: Option<Rc<Server>>,
   /// Filled by `addCors` / `setTier0` before `listen()`, which hands it to the `Server`.
   tier0: Tier0,
+  native: Native,
 }
 
 #[napi]
@@ -342,6 +397,7 @@ impl UvServer {
       handler: ptr::null_mut(),
       server: None,
       tier0: Tier0::default(),
+      native: Native::default(),
     }
   }
 
@@ -359,7 +415,36 @@ impl UvServer {
   /// A leading `cors()` layer: its preflight is answered without JS.
   #[napi(catch_unwind)]
   pub fn add_cors(&mut self, spec: CorsSpec) {
+    self.native.stages.push(Stage::Cors(spec.clone())); // a static hit behind it carries the CORS headers
     self.tier0.cors.get_or_insert(spec); // the first leading cors() layer answers, as in Express
+  }
+
+  /// Appends a native `express.static` stage (RX-23: its file reads run on the Tokio pool).
+  #[napi(catch_unwind)]
+  pub fn add_static(&mut self, spec: StaticSpec) {
+    self.native.stages.push(Stage::Static(spec));
+  }
+
+  /// Appends a native `compression()` stage (RX-23: the encoding runs on the Tokio pool).
+  #[napi(catch_unwind)]
+  pub fn add_compress(&mut self, spec: CompressSpec) {
+    self.native.stages.push(Stage::Compress(Compressor::new(spec)));
+  }
+
+  /// `ext\ttype` lines; native static responses use them for Content-Type.
+  #[napi(catch_unwind)]
+  pub fn set_mime_types(&mut self, table: String) {
+    self.native.mime = table
+      .lines()
+      .filter_map(|l| l.split_once('\t'))
+      .map(|(e, t)| (e.to_owned(), t.to_owned()))
+      .collect();
+  }
+
+  /// Mirrors `app.enabled('x-powered-by')` on native static responses.
+  #[napi(catch_unwind)]
+  pub fn set_powered_by(&mut self, on: bool) {
+    self.native.powered_by = on;
   }
 
   /// Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).
@@ -419,7 +504,8 @@ impl UvServer {
       check(sys::napi_get_reference_value(env.raw(), self.handler, &mut value))?;
       check(sys::napi_create_reference(env.raw(), value, 1, &mut own))?;
     }
-    let server = start(env.raw(), own, std_listener, std::mem::take(&mut self.tier0))?;
+    let native = Arc::new(std::mem::take(&mut self.native));
+    let server = start(env.raw(), own, std_listener, std::mem::take(&mut self.tier0), native)?;
     self.server = Some(server);
     Ok(ListenInfo {
       address: local.ip().to_string(),
@@ -499,7 +585,13 @@ fn check(status: sys::napi_status) -> Result<()> {
 }
 
 /// Registers the listening socket and the wake handle on Node's loop.
-fn start(env: napi_env, handler: napi_ref, std_listener: std::net::TcpListener, tier0: Tier0) -> Result<Rc<Server>> {
+fn start(
+  env: napi_env,
+  handler: napi_ref,
+  std_listener: std::net::TcpListener,
+  tier0: Tier0,
+  native: Arc<Native>,
+) -> Result<Rc<Server>> {
   // SAFETY: loop-thread FFI; every handle is zeroed memory of libuv's own size, freed in its close callback.
   unsafe {
     let (mut lp, mut name, mut ctx) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
@@ -543,6 +635,7 @@ fn start(env: napi_env, handler: napi_ref, std_listener: std::net::TcpListener, 
       drained: RefCell::new(Vec::new()),
       queue,
       tier0,
+      native,
     });
     let l = ffi::alloc(ffi::uv_handle_size(ffi::UV_TCP));
     ffi::uv_handle_set_data(l, Rc::into_raw(server.clone()).cast_mut().cast());

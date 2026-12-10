@@ -104,6 +104,14 @@ export declare class UvServer {
   setFallback(handler: (arg?: unknown) => unknown): void
   /** A leading `cors()` layer: its preflight is answered without JS. */
   addCors(spec: CorsSpec): void
+  /** Appends a native `express.static` stage (RX-23: its file reads run on the Tokio pool). */
+  addStatic(spec: StaticSpec): void
+  /** Appends a native `compression()` stage (RX-23: the encoding runs on the Tokio pool). */
+  addCompress(spec: CompressSpec): void
+  /** `ext\ttype` lines; native static responses use them for Content-Type. */
+  setMimeTypes(table: string): void
+  /** Mirrors `app.enabled('x-powered-by')` on native static responses. */
+  setPoweredBy(on: boolean): void
   /**
    * Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).
    * `paths`: the route paths when the app holds only simple routes, which enables the native 404.

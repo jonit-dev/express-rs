@@ -140,7 +140,7 @@ pub fn js_entry_count() -> i64 {
 }
 
 /// One Tokio runtime per process, shared by every server (test suites open thousands).
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
   static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
   RT.get_or_init(|| {
     tokio::runtime::Builder::new_multi_thread()
@@ -152,17 +152,22 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 
 /// RX-03 native stages: the leading run of native middleware, in Express order.
 #[derive(Default)]
-struct Native {
-  stages: Vec<Stage>,
+pub(crate) struct Native {
+  pub(crate) stages: Vec<Stage>,
   bodies: Vec<BodySpec>,
   /// Extension (no dot, lower case) to Content-Type, built from send's mime-types in JS.
-  mime: HashMap<String, String>,
-  powered_by: bool,
+  pub(crate) mime: HashMap<String, String>,
+  pub(crate) powered_by: bool,
 }
 
 impl Native {
+  /// True when a static stage exists: its file reads are the stages that need I/O.
+  pub(crate) fn has_static(&self) -> bool {
+    self.stages.iter().any(|s| matches!(s, Stage::Static(_)))
+  }
+
   /// The compression stage, if any. Every JS reply comes after the whole native run.
-  fn compressor(&self) -> Option<&Compressor> {
+  pub(crate) fn compressor(&self) -> Option<&Compressor> {
     self.stages.iter().find_map(|s| match s {
       Stage::Compress(c) => Some(c),
       _ => None,
@@ -619,7 +624,7 @@ async fn take_small_body(
 
 /// Runs native stages in order. Ok = served without JS; Err = bitmask of static stages that
 /// confirmed a miss, so their JS layers can skip the same lookup.
-async fn run_stages(
+pub(crate) async fn run_stages(
   native: &Native,
   parts: &hyper::http::request::Parts,
 ) -> std::result::Result<Response<Full<Bytes>>, u32> {
@@ -668,7 +673,13 @@ async fn compress(
 }
 
 pub(crate) fn build(reply: Reply) -> Response<Full<Bytes>> {
-  let mut res = Response::new(Full::new(reply.body));
+  let (head, body) = build_parts(reply);
+  Response::from_parts(head, Full::new(body))
+}
+
+/// The reply's head and its body, apart.
+pub(crate) fn build_parts(reply: Reply) -> (hyper::http::response::Parts, Bytes) {
+  let mut res = Response::new(());
   *res.status_mut() = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
   let headers = res.headers_mut();
   for line in reply.headers.split('\n') {
@@ -677,7 +688,7 @@ pub(crate) fn build(reply: Reply) -> Response<Full<Bytes>> {
       headers.append(k, v);
     }
   }
-  res
+  (res.into_parts().0, reply.body)
 }
 
 pub(crate) fn plain(status: StatusCode, msg: &'static str) -> Response<Full<Bytes>> {
