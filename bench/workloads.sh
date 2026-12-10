@@ -13,7 +13,15 @@ cd "$(dirname "$0")/.."
 PORT=${PORT:-3918}; RUNS=${RUNS:-3}; DUR=${DUR:-10}; CONNS=${CONNS:-100}; CORES=${CORES:-4}
 LANE=${LANE:-tokio}; export LANE
 OUT=$(mktemp -d); PID=""
-stop() { [ -n "$PID" ] && kill -- -"$PID" 2>/dev/null || true; PID=""; }
+up() { (exec 3<>/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; }
+# stop: kill the whole process group, then wait until it is gone and the port is closed, so the next target can bind.
+stop() {
+  [ -n "$PID" ] || return 0
+  kill -- -"$PID" 2>/dev/null || true
+  while kill -0 -- -"$PID" 2>/dev/null; do sleep 0.05; done
+  while up; do sleep 0.05; done
+  PID=""
+}
 trap 'stop; rm -rf "$OUT"' EXIT
 BASE="http://127.0.0.1:$PORT"
 BODY='{"user":{"id":42,"name":"Ada","roles":["admin","dev"]},"items":[1,2,3,4,5,6,7,8]}'
@@ -45,12 +53,13 @@ row() {
       local cl=""; if [ "$t" = fulmine ] && [ "$cluster" != - ]; then cl=$cluster; fi
       TARGET=$t PORT=$PORT CLUSTER=$cl \
         setsid "${pre[@]}" node bench/workloads-app.mjs "$app" >"$OUT/log" 2>&1 & PID=$!
-      until (exec 3<>/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; do
+      until up; do
         kill -0 "$PID" 2>/dev/null || { cat "$OUT/log" >&2; exit 1; }; sleep 0.1
       done
       sleep 0.5 # cluster workers finish binding
       "${opre[@]}" oha -c 50 -z 2s --no-tui --output-format quiet "$@" >/dev/null
       "${opre[@]}" oha -c "$CONNS" -z "${DUR}s" -w --no-tui --output-format json "$@" >"$OUT/$key-$t-$run.json"
+      kill -0 "$PID" 2>/dev/null || { echo "$key: $t died during run $run; server log:" >&2; cat "$OUT/log" >&2; exit 1; }
       ps --sid "$PID" -o rss= | awk '{s+=$1} END {print s*1024}' >"$OUT/$key-$t-$run.rss"
       stop
     done
