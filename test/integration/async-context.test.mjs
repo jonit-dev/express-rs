@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { AsyncLocalStorage, createHook } from 'node:async_hooks'
 import http from 'node:http'
 import { test } from 'node:test'
+import v8 from 'node:v8'
+import vm from 'node:vm'
 import { express, start } from './_target.mjs'
 
 // Node (TARGET=express) decides what is visible: every point listed here keeps the store there.
@@ -106,4 +108,34 @@ test('AC-2: a store active when listen() ran reaches every request callback', as
     },
   })
   assert.deepEqual(seen, { handler: 'listen', finish: 'listen', close: 'listen' })
+})
+
+test('AC-2: body reads leave no async resource without a destroy hook call', async () => {
+  v8.setFlagsFromString('--expose-gc')
+  const gc = vm.runInNewContext('gc')
+  const live = new Set()
+  let inits = 0
+  const hook = createHook({
+    init(id, type) {
+      if (type !== 'HTTPINCOMINGMESSAGE') return
+      inits++
+      live.add(id)
+    },
+    destroy: (id) => live.delete(id),
+  }).enable()
+  const app = express()
+  app.post('/p', (req, res) => req.on('data', () => {}).on('end', () => res.send('ok')))
+  const s = await start(app)
+  const N = 200
+  for (let i = 0; i < N; i++) {
+    const r = await fetch(`${s.base}/p`, { method: 'POST', body: 'x'.repeat(1000) })
+    await r.text()
+  }
+  await s.close()
+  for (let i = 0; i < 20 && live.size > 5; i++) {
+    gc()
+    await sleep(20)
+  }
+  hook.disable()
+  assert.ok(live.size <= 5, `${live.size} of ${inits} resources never destroyed`)
 })
