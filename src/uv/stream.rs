@@ -117,6 +117,9 @@ impl Io {
   }
 
   pub fn start_reading(&mut self) {
+    if !self.discard && self.rbuf.len().saturating_sub(self.roff) >= HIGH_WATER {
+      return;
+    }
     if !self.closed.get() && !self.reading && !self.eof && !self.failed {
       // SAFETY: tcp is a live, initialised uv_tcp_t owned by this connection.
       let rc = unsafe { ffi::uv_read_start(self.tcp, on_alloc, on_read) };

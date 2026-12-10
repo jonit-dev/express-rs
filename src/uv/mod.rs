@@ -436,12 +436,7 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
   }
   let outcome = match rx.await {
     Ok(Outcome::Stream(head, rx)) => {
-      let flags = StreamFlags::new(
-        is_h11,
-        req_close,
-        head_req,
-        idle.streamed.take() && AbortSlot::body_open(&guard.slot),
-      );
+      let flags = StreamFlags::new(is_h11, req_close, head_req, idle.streamed.take());
       match stream_or_handoff(&server.native, &choice, flags, head, rx, guard) {
         Ok(h) => {
           *handoff.borrow_mut() = Some(h);

@@ -6,6 +6,7 @@
 //! frames directly from `stream::Receiver`.
 use std::{
   fmt::Write as _,
+  future::Future,
   io::{self, Write as _},
   pin::Pin,
   sync::Arc,
@@ -17,7 +18,10 @@ use hyper::{
   header::{HeaderName, HeaderValue},
   StatusCode,
 };
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::{
+  io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
+  sync::watch,
+};
 
 use crate::{
   conn::{ConnState, Lifecycle, Tracked},
@@ -90,7 +94,7 @@ fn format_head(head: &Reply, req_close: bool) -> Option<(Vec<u8>, HeadFlags)> {
       return None;
     }
     if name == "transfer-encoding" {
-      if !v.to_str().ok().is_some_and(|s| s.eq_ignore_ascii_case("chunked")) {
+      if flags.has_te || !v.to_str().ok().is_some_and(|s| s.eq_ignore_ascii_case("chunked")) {
         return None;
       }
       flags.has_te = true;
@@ -99,8 +103,12 @@ fn format_head(head: &Reply, req_close: bool) -> Option<(Vec<u8>, HeadFlags)> {
       flags.has_date = true;
     }
     if name == "connection" {
+      let is_close = has_close_token(v.to_str().ok());
+      if req_close && !is_close {
+        continue;
+      }
       flags.has_conn = true;
-      flags.resp_close |= has_close_token(v.to_str().ok());
+      flags.resp_close |= is_close;
     }
     out.extend_from_slice(name.as_bytes());
     out.extend_from_slice(b": ");
@@ -179,6 +187,7 @@ impl AsyncRead for Prefixed {
     if !self.prefix.is_empty() {
       let n = self.prefix.len().min(buf.remaining());
       buf.put_slice(&self.prefix.split_to(n));
+      self.io.note_read();
       return Poll::Ready(Ok(()));
     }
     Pin::new(&mut self.io).poll_read(cx, buf)
@@ -231,6 +240,65 @@ async fn write_head(io: &mut Tracked, head_bytes: Vec<u8>) -> bool {
   io.write_all(&head_bytes).await.is_ok() && io.flush().await.is_ok()
 }
 
+const MAX_PREFETCH: usize = 16 * 1024;
+
+fn drain_readable(stream: &tokio::net::TcpStream, prefix: &mut Bytes) -> bool {
+  let mut buf = [0u8; 512];
+  let mut out = if prefix.is_empty() { None } else { Some(prefix.to_vec()) };
+  while out.as_ref().map_or(prefix.len(), Vec::len) < MAX_PREFETCH {
+    let avail = MAX_PREFETCH - out.as_ref().map_or(prefix.len(), Vec::len);
+    let cap = buf.len().min(avail);
+    match stream.try_read(&mut buf[..cap]) {
+      Ok(0) => return false,
+      Ok(n) => out.get_or_insert_with(Vec::new).extend_from_slice(&buf[..n]),
+      Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+      Err(_) => return false,
+    }
+  }
+  if let Some(v) = out {
+    *prefix = Bytes::from(v);
+  }
+  true
+}
+
+async fn race_write<F: Future<Output = bool>>(
+  fut: F,
+  close_all: &mut watch::Receiver<u64>,
+  st: &ConnState,
+  rx: &mut stream::Receiver,
+) -> bool {
+  if close_all.has_changed().unwrap_or(true) || rx.is_aborted() {
+    return false;
+  }
+  tokio::select! {
+    biased;
+    _ = close_all.changed() => false,
+    _ = st.kill.notified() => false,
+    _ = rx.wait_abort() => false,
+    ok = fut => ok,
+  }
+}
+
+async fn race_finish(
+  io: Tracked,
+  guard: AbortGuard,
+  close_after: bool,
+  closing: bool,
+  stopped: bool,
+  close_all: &mut watch::Receiver<u64>,
+  st: &ConnState,
+) -> Option<Tracked> {
+  if close_all.has_changed().unwrap_or(true) {
+    return None;
+  }
+  tokio::select! {
+    biased;
+    _ = close_all.changed() => None,
+    _ = st.kill.notified() => None,
+    res = Box::pin(finish_raw(io, guard, close_after, closing, stopped)) => res,
+  }
+}
+
 /// Drives an HTTP/1.1 chunked response directly on `Tracked` without hyper's 16 KiB buffers.
 /// Returns `Some(io)` when keep-alive remains open after `0\r\n\r\n`, or `None` when closed/aborted.
 pub async fn drive_tokio(
@@ -238,8 +306,9 @@ pub async fn drive_tokio(
   handoff: StreamHandoff,
   st: &Arc<ConnState>,
   life: &Arc<Lifecycle>,
+  close_all: &mut watch::Receiver<u64>,
   closing: &mut bool,
-  mut peer_has_data: bool,
+  prefix: &mut Bytes,
 ) -> Option<Tracked> {
   let StreamHandoff {
     head_bytes,
@@ -247,22 +316,25 @@ pub async fn drive_tokio(
     guard,
     close_after,
   } = handoff;
-  if !Box::pin(write_head(&mut io, head_bytes)).await {
+  if !race_write(Box::pin(write_head(&mut io, head_bytes)), close_all, st, &mut rx).await {
     return None;
   }
-  let mut close_all = life.close_all.subscribe();
   let mut peek_buf = [0u8; 1];
   loop {
     tokio::select! {
       _ = close_all.changed() => return None,
       _ = st.kill.notified() => return None,
-      res = io.inner().peek(&mut peek_buf), if !peer_has_data => match res {
+      res = io.inner().peek(&mut peek_buf), if prefix.is_empty() => match res {
         Ok(0) | Err(_) => return None,
-        Ok(_) => peer_has_data = true,
+        Ok(_) => if !drain_readable(io.inner(), prefix) { return None; }
+      },
+      res = io.inner().readable(), if !prefix.is_empty() && prefix.len() < MAX_PREFETCH => match res {
+        Ok(()) => if !drain_readable(io.inner(), prefix) { return None; }
+        Err(_) => return None,
       },
       chunk = rx.recv() => match chunk {
         Some(Ok(bytes)) => {
-          if !Box::pin(write_chunk(&mut io, &bytes)).await {
+          if !race_write(Box::pin(write_chunk(&mut io, &bytes)), close_all, st, &mut rx).await {
             return None;
           }
           rx.release(bytes.len());
@@ -270,7 +342,7 @@ pub async fn drive_tokio(
         Some(Err(_)) => return None,
         None => {
           let stopped = *life.stop.borrow();
-          return Box::pin(finish_raw(io, guard, close_after, *closing, stopped)).await;
+          return race_finish(io, guard, close_after, *closing, stopped, close_all, st).await;
         }
       },
     }

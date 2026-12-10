@@ -1,10 +1,21 @@
 // RX-16: HTTP/1.1 zero-buffer stream handoff correctness (Tokio, uv, and TARGET=express).
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
+import { createRequire } from 'node:module'
 import net from 'node:net'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { express } from './_target.mjs'
+import v8 from 'node:v8'
+import vm from 'node:vm'
+import { express, isExpress, onUv } from './_target.mjs'
+
+const require = createRequire(import.meta.url)
+const compression = isExpress ? require('compression') : express.compression
+
+function exposeGc() {
+  v8.setFlagsFromString('--expose-gc')
+  return vm.runInNewContext('gc')
+}
 
 function listen(app) {
   return new Promise((resolve) => {
@@ -278,6 +289,341 @@ test('6: backpressure without Content-Length (>1 MiB) triggers false, drain, and
     assert.equal(hash.digest('hex'), expected)
     assert.equal(sawFalse, true, 'expected backpressure write() === false')
     assert.equal(sawDrain, true, 'expected drain event')
+  } finally {
+    await new Promise((r) => s.close(r))
+  }
+})
+
+function sendPausedBurst(res, chunk, onBackpressure) {
+  let active = true
+  let signaled = false
+  res.on('close', () => {
+    active = false
+  })
+  const pump = () => {
+    while (active && res.write(chunk)) {}
+    if (!active) return
+    if (!signaled) {
+      signaled = true
+      onBackpressure?.()
+    }
+    res.once('drain', pump)
+  }
+  pump()
+  return () => {
+    active = false
+  }
+}
+
+test('7: client upload flood onto idle SSE stays memory-bounded and keeps subsequent requests working', async () => {
+  const app = express()
+  let sseRes
+  app.get('/sse', (req, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.flushHeaders()
+    res.write(': open\n\n')
+    sseRes = res
+  })
+  app.get('/after', (req, res) => res.send('ok'))
+  const s = await listen(app)
+  try {
+    const sock = await connect(s.address().port)
+    const openSeen = readUntil(sock, (b) => b.includes(': open\n\n'))
+    sock.write('GET /sse HTTP/1.1\r\nhost: x\r\n\r\n')
+    await openSeen
+
+    const rssBefore = process.memoryUsage().rss
+    const flood = Buffer.alloc(64 * 1024, 'A')
+    for (let i = 0; i < 64; i++) sock.write(flood)
+    await sleep(60)
+    const rssDelta = process.memoryUsage().rss - rssBefore
+    assert.ok(rssDelta < 16 * 1024 * 1024, `expected bounded flood RSS, grew ${(rssDelta / 1048576).toFixed(1)} MiB`)
+    sock.destroy()
+    sseRes.end()
+
+    const after = await fetch(`http://127.0.0.1:${s.address().port}/after`)
+    assert.equal(after.status, 200)
+    assert.equal(await after.text(), 'ok')
+  } finally {
+    await new Promise((r) => s.close(r))
+  }
+})
+
+test('8: consecutive pipelined SSE handoffs after 9 KiB warmup preserve trailing requests in exact order', async () => {
+  const app = express()
+  const streams = new Map()
+  app.get('/warm', (req, res) => res.send('warm'))
+  app.get('/sse1', (req, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.flushHeaders()
+    res.write(': s1\n\n')
+    streams.set(1, res)
+  })
+  app.get('/sse2', (req, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.flushHeaders()
+    res.write(': s2\n\n')
+    streams.set(2, res)
+  })
+  app.get('/after/:id', (req, res) => res.send(`item=${req.params.id};`))
+  const s = await listen(app)
+  let sock
+  try {
+    sock = await connect(s.address().port)
+    const warmSeen = readUntil(sock, (b) => b.includes('warm'))
+    sock.write(`GET /warm HTTP/1.1\r\nhost: x\r\nx-pad: ${'p'.repeat(9000)}\r\n\r\n`)
+    await warmSeen
+
+    const pad = 'q'.repeat(500)
+    const afterReqs = Array.from({ length: 20 }, (_, i) => {
+      const conn = i === 19 ? 'connection: close\r\n' : ''
+      return `GET /after/${i} HTTP/1.1\r\nhost: x\r\nx-pad: ${pad}\r\n${conn}\r\n`
+    }).join('')
+    const stream1Seen = readUntil(sock, (b) => b.includes(': s1\n\n'))
+    sock.write(`GET /sse1 HTTP/1.1\r\nhost: x\r\n\r\nGET /sse2 HTTP/1.1\r\nhost: x\r\n\r\n${afterReqs}`)
+    await stream1Seen
+
+    const stream2Seen = readUntil(sock, (b) => b.includes(': s2\n\n'))
+    streams.get(1).end()
+    await stream2Seen
+
+    const fullPromise = readUntil(sock, (b) => b.includes('item=19;'))
+    streams.get(2).end()
+    const full = await fullPromise
+    const found = [...full.matchAll(/item=(\d+);/g)].map((m) => Number(m[1]))
+    assert.deepEqual(
+      found,
+      Array.from({ length: 20 }, (_, i) => i),
+    )
+  } finally {
+    sock?.destroy()
+    await new Promise((r) => {
+      s.closeAllConnections?.()
+      s.close(r)
+    })
+  }
+})
+
+test('9: backpressured disconnect without close listener leaks zero Request handles', { skip: isExpress }, async () => {
+  const { liveRequestCount } = require('../../index.js')
+  const gc = exposeGc()
+  const app = express()
+  const chunk = Buffer.alloc(64 * 1024, 'b')
+  app.get('/big', (req, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.flushHeaders()
+    sendPausedBurst(res, chunk)
+  })
+  const s = await listen(app)
+  try {
+    const baseLive = liveRequestCount()
+    for (let i = 0; i < 5; i++) {
+      const sock = await connect(s.address().port)
+      sock.pause()
+      sock.write('GET /big HTTP/1.1\r\nhost: x\r\n\r\n')
+      await sleep(30)
+      sock.destroy()
+    }
+    let live = -1
+    for (let i = 0; i < 40 && live > baseLive; i++) {
+      gc()
+      await sleep(25)
+      live = liveRequestCount()
+    }
+    if (live === -1) {
+      gc()
+      await sleep(25)
+      live = liveRequestCount()
+    }
+    assert.ok(live <= baseLive, `expected liveRequestCount <= ${baseLive}, got ${live}`)
+  } finally {
+    await new Promise((r) => s.close(r))
+  }
+})
+
+async function assertPausedPreempted(mode) {
+  const chunk = Buffer.alloc(64 * 1024, 'c')
+  const app = express()
+  let targetReq
+  let stop
+  let onBp
+  const backpressured = new Promise((r) => {
+    onBp = r
+  })
+  app.get('/big', (req, res) => {
+    targetReq = req
+    res.setHeader('content-type', 'text/event-stream')
+    res.flushHeaders()
+    stop = sendPausedBurst(res, chunk, onBp)
+  })
+  const s = await listen(app)
+  let sock
+  let serverClosed = false
+  try {
+    sock = await connect(s.address().port)
+    sock.pause()
+    const clientClosed = new Promise((r) => sock.once('close', () => r(true)))
+    sock.on('error', () => {})
+    sock.write('GET /big HTTP/1.1\r\nhost: x\r\n\r\n')
+    await Promise.race([backpressured, sleep(500)])
+    await sleep(20)
+    if (mode === 'closeAll') s.closeAllConnections()
+    else targetReq.socket.destroy()
+    serverClosed = await Promise.race([new Promise((r) => s.close(() => r(true))), sleep(1000).then(() => false)])
+    assert.equal(serverClosed, true, `${mode} hung server.close() under backpressure`)
+    sock.resume()
+    const done = await Promise.race([clientClosed, sleep(1000).then(() => false)])
+    assert.equal(done, true, `${mode} client did not close after resume`)
+  } finally {
+    stop?.()
+    sock?.destroy()
+    if (!serverClosed) {
+      s.closeAllConnections?.()
+      await new Promise((r) => s.close(r))
+    }
+  }
+}
+
+test('10: closeAllConnections() and req.socket.destroy() preempt backpressured paused SSE streams', async () => {
+  await assertPausedPreempted('closeAll')
+  await assertPausedPreempted('socketDestroy')
+})
+
+test('11: fragmented HTTP/2 preface across two writes receives h2 SETTINGS frame', {
+  skip: isExpress || onUv,
+}, async () => {
+  const app = express()
+  app.get('/', (req, res) => res.send('ok'))
+  const s = await listen(app)
+  try {
+    const sock = await connect(s.address().port)
+    const frame = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timeout waiting for h2 SETTINGS')), 1500)
+      sock.once('data', (d) => {
+        clearTimeout(timer)
+        resolve(d)
+      })
+      sock.on('error', reject)
+    })
+    sock.write('PR')
+    await sleep(20)
+    sock.write('I * HTTP/2.0\r\n\r\nSM\r\n\r\n')
+    const data = await frame
+    assert.ok(data.length >= 9, `short h2 response: ${data.length}`)
+    assert.equal(data[3], 4, 'expected HTTP/2 SETTINGS frame type 4')
+    sock.destroy()
+  } finally {
+    await new Promise((r) => s.close(r))
+  }
+})
+
+test('12: multiple Connection request headers (keep-alive + close) force close after SSE', async () => {
+  const app = express()
+  app.get('/sse', (req, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.flushHeaders()
+    res.write(': open\n\n')
+    res.end()
+  })
+  const s = await listen(app)
+  try {
+    const sock = await connect(s.address().port)
+    let raw = ''
+    const closed = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`did not close; got ${JSON.stringify(raw)}`)), 1500)
+      sock.on('data', (c) => {
+        raw += c.toString('latin1')
+      })
+      sock.on('close', () => {
+        clearTimeout(timer)
+        resolve(true)
+      })
+    })
+    sock.write('GET /sse HTTP/1.1\r\nhost: x\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n')
+    await closed
+    assert.match(raw, /^connection:\s*close\r$/im)
+  } finally {
+    await new Promise((r) => s.close(r))
+  }
+})
+
+test('13: Connection close request overrides res Connection keep-alive and avoids duplicate TE chunked', {
+  skip: isExpress,
+}, async () => {
+  const app = express()
+  app.get('/conn', (req, res) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.setHeader('connection', 'keep-alive')
+    res.flushHeaders()
+    res.end('ok')
+  })
+  app.get('/te', (req, res) => {
+    res.setHeader('transfer-encoding', ['chunked', 'chunked'])
+    res.flushHeaders()
+    res.write('hi')
+    res.end()
+  })
+  const s = await listen(app)
+  try {
+    const sock1 = await connect(s.address().port)
+    let raw1 = ''
+    const c1 = new Promise((resolve) => {
+      sock1.on('data', (c) => {
+        raw1 += c.toString('latin1')
+      })
+      sock1.on('close', resolve)
+    })
+    sock1.write('GET /conn HTTP/1.1\r\nhost: x\r\nConnection: close\r\n\r\n')
+    await c1
+    assert.match(raw1, /^connection:\s*close\r$/im)
+    assert.doesNotMatch(raw1, /^connection:\s*keep-alive\r$/im)
+
+    const sock2 = await connect(s.address().port)
+    let raw2 = ''
+    const c2 = new Promise((resolve) => {
+      sock2.on('data', (c) => {
+        raw2 += c.toString('latin1')
+      })
+      sock2.on('close', resolve)
+    })
+    sock2.write('GET /te HTTP/1.1\r\nhost: x\r\nConnection: close\r\n\r\n')
+    await c2
+    const teCount = raw2.match(/^transfer-encoding:/gim)?.length ?? 0
+    assert.equal(teCount, 1, raw2)
+    assert.ok(raw2.includes('hi'), raw2)
+  } finally {
+    await new Promise((r) => s.close(r))
+  }
+})
+
+test('14: compression matches x-no-transform token and flushHeaders + next preserves req.next', async () => {
+  const app = express()
+  app.use(compression({ threshold: 0 }))
+  app.get('/nt', (req, res) => {
+    res.setHeader('content-type', 'application/json')
+    res.setHeader('cache-control', 'public, x-no-transform=1')
+    res.flushHeaders()
+    res.write(`{"ok":true,"pad":"${'a'.repeat(200)}"}`)
+    res.end()
+  })
+  app.use('/nf', (req, res, next) => {
+    res.setHeader('content-type', 'text/event-stream')
+    res.flushHeaders()
+    next()
+  })
+  app.get('/nf', (req, res) => res.sendFile('/definitely-missing-rx16-path'))
+  app.use((err, req, res, _next) => res.end(`caught:${err.code}`))
+
+  const s = await listen(app)
+  try {
+    const base = `http://127.0.0.1:${s.address().port}`
+    const ntRes = await fetch(`${base}/nt`, { headers: { 'accept-encoding': 'gzip' } })
+    assert.equal(ntRes.headers.get('content-encoding'), 'gzip')
+    assert.match(ntRes.headers.get('vary') ?? '', /accept-encoding/i)
+    assert.equal((await ntRes.json()).ok, true)
+
+    const nfRes = await fetch(`${base}/nf`)
+    assert.equal(await nfRes.text(), 'caught:ENOENT')
   } finally {
     await new Promise((r) => s.close(r))
   }

@@ -474,17 +474,13 @@ async fn accept_loop(
 }
 
 enum Proto {
-  H2,
-  H1,
+  H2(Bytes),
+  H1(Bytes),
   Gone,
 }
 
-async fn peek_proto(
-  stream: &tokio::net::TcpStream,
-  st: &Arc<ConnState>,
-  t: &Arc<Timeouts>,
-  life: &Arc<Lifecycle>,
-) -> Proto {
+async fn peek_proto(io: &mut conn::Tracked, st: &Arc<ConnState>, t: &Arc<Timeouts>, life: &Arc<Lifecycle>) -> Proto {
+  use tokio::io::AsyncReadExt;
   let (mut stop, mut close_all, mut idle_close) = (
     life.stop.subscribe(),
     life.close_all.subscribe(),
@@ -493,7 +489,8 @@ async fn peek_proto(
   if *stop.borrow_and_update() {
     return Proto::Gone;
   }
-  let mut buf = [0u8; 6];
+  let mut buf = [0u8; 4];
+  let mut filled = 0usize;
   loop {
     let deadline = st.deadline(t, false);
     tokio::select! {
@@ -501,13 +498,18 @@ async fn peek_proto(
       _ = st.kill.notified() => return Proto::Gone,
       _ = stop.changed() => return Proto::Gone,
       _ = idle_close.changed() => return Proto::Gone,
-      res = stream.peek(&mut buf) => {
-        return match res {
-          Ok(n) if n >= 4 && &buf[..4] == b"PRI " => Proto::H2,
-          Ok(0) | Err(_) => Proto::Gone,
-          Ok(_) => Proto::H1,
-        };
-      }
+      res = io.read(&mut buf[filled..]) => match res {
+        Ok(0) | Err(_) => return Proto::Gone,
+        Ok(n) => {
+          filled += n;
+          if !b"PRI ".starts_with(&buf[..filled]) {
+            return Proto::H1(Bytes::copy_from_slice(&buf[..filled]));
+          }
+          if filled == 4 {
+            return Proto::H2(Bytes::copy_from_slice(&buf[..4]));
+          }
+        }
+      },
       _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
         if st.expired(t, false).is_some() {
           return Proto::Gone;
@@ -518,28 +520,30 @@ async fn peek_proto(
 }
 
 async fn serve_h2(
-  stream: tokio::net::TcpStream,
+  io: conn::Tracked,
+  prefix: Bytes,
   peer: SocketAddr,
   shared: Arc<Shared>,
   st: Arc<ConnState>,
   life: Arc<Lifecycle>,
 ) {
-  let io = conn::Tracked::from_parts(stream, st.clone());
   let (sh, st2) = (shared.clone(), st.clone());
   let svc = service_fn(move |req| guarded(handle(sh.clone(), st2.clone(), peer, None, req)));
-  let conn = hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(io), svc);
+  let conn = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+    .serve_connection(TokioIo::new(Prefixed::new(io, prefix)), svc);
   conn::serve(conn, |c| c.graceful_shutdown(), st, shared.timeouts.clone(), life).await;
 }
 
 async fn serve_plain(stream: tokio::net::TcpStream, peer: SocketAddr, shared: Arc<Shared>, life: Arc<Lifecycle>) {
   let st = ConnState::new();
-  match Box::pin(peek_proto(&stream, &st, &shared.timeouts, &life)).await {
+  let mut io = conn::Tracked::from_parts(stream, st.clone());
+  match Box::pin(peek_proto(&mut io, &st, &shared.timeouts, &life)).await {
     Proto::Gone => {
-      drop(stream);
+      drop(io);
       life.live.send_modify(|n| *n -= 1);
     }
-    Proto::H2 => Box::pin(serve_h2(stream, peer, shared, st, life)).await,
-    Proto::H1 => serve_http1(conn::Tracked::from_parts(stream, st.clone()), peer, shared, st, life).await,
+    Proto::H2(prefix) => Box::pin(serve_h2(io, prefix, peer, shared, st, life)).await,
+    Proto::H1(prefix) => serve_http1(io, prefix, peer, shared, st, life).await,
   }
 }
 
@@ -666,7 +670,7 @@ async fn run_h1_phase(
       };
       let parts = conn.into_parts();
       let (io, extra) = parts.io.into_inner().into_parts();
-      let prefix = combine_buf(extra, raw_stream::detach_buf(parts.read_buf));
+      let prefix = combine_buf(raw_stream::detach_buf(parts.read_buf), extra);
       H1Phase::Handoff { io, prefix, handoff }
     }
     H1Stop::Done(Ok(())) => {
@@ -684,21 +688,31 @@ async fn run_h1_phase(
 
 async fn serve_http1(
   mut io: conn::Tracked,
+  mut prefix: Bytes,
   peer: SocketAddr,
   shared: Arc<Shared>,
   st: Arc<ConnState>,
   life: Arc<Lifecycle>,
 ) {
-  let mut prefix = Bytes::new();
   let mut closing = *life.stop.borrow();
+  let mut close_all = life.close_all.subscribe();
   while let H1Phase::Handoff {
     io: next_io,
-    prefix: next_prefix,
+    prefix: mut next_prefix,
     handoff,
   } = Box::pin(run_h1_phase(io, prefix, peer, &shared, &st, &life, &mut closing)).await
   {
-    let peer_has_data = !next_prefix.is_empty();
-    let Some(next_io) = raw_stream::drive_tokio(next_io, handoff, &st, &life, &mut closing, peer_has_data).await else {
+    let Some(next_io) = raw_stream::drive_tokio(
+      next_io,
+      handoff,
+      &st,
+      &life,
+      &mut close_all,
+      &mut closing,
+      &mut next_prefix,
+    )
+    .await
+    else {
       break;
     };
     io = next_io;
@@ -833,11 +847,11 @@ pub(crate) struct StreamFlags {
 impl StreamFlags {
   pub(crate) fn from_parts(parts: &hyper::http::request::Parts) -> (bool, bool, bool) {
     let is_h11 = parts.version == hyper::Version::HTTP_11;
-    let req_close = parts
-      .headers
-      .get(hyper::header::CONNECTION)
-      .and_then(|v| v.to_str().ok())
-      .is_some_and(|s| s.split(',').any(|p| p.trim().eq_ignore_ascii_case("close")));
+    let req_close = parts.headers.get_all(hyper::header::CONNECTION).iter().any(|v| {
+      v.to_str()
+        .ok()
+        .is_some_and(|s| s.split(',').any(|p| p.trim().eq_ignore_ascii_case("close")))
+    });
     (is_h11, req_close, parts.method == Method::HEAD)
   }
 
@@ -1013,7 +1027,7 @@ pub(crate) fn plain(status: StatusCode, msg: &'static str) -> Response<Full<Byte
 mod tests {
   use std::{mem::size_of_val, sync::Arc};
 
-  use super::{peek_proto, ConnState, H1Phase, Lifecycle, Timeouts};
+  use super::{conn, peek_proto, ConnState, H1Phase, Lifecycle, Timeouts};
 
   #[test]
   fn peek_proto_and_h1_phase_stay_compact() {
@@ -1029,7 +1043,8 @@ mod tests {
       let st = ConnState::new();
       let t = Arc::new(Timeouts::default());
       let life = Arc::new(Lifecycle::default());
-      let fut = peek_proto(&stream, &st, &t, &life);
+      let mut io = conn::Tracked::from_parts(stream, st.clone());
+      let fut = peek_proto(&mut io, &st, &t, &life);
       size_of_val(&fut)
     });
     let h1_phase_size = std::mem::size_of::<H1Phase>();

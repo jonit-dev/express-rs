@@ -32,6 +32,7 @@ struct Queue {
   tail: VecDeque<Chunk>,
   tx_closed: bool,
   rx_closed: bool,
+  aborted: bool,
   waker: Option<Waker>,
 }
 
@@ -73,6 +74,12 @@ impl Shared {
 
   fn poll_recv(&self, cx: &Context<'_>) -> Poll<Option<Chunk>> {
     let mut q = panic::lock(&self.queue);
+    if q.aborted {
+      return Poll::Ready(Some(Err(io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        "socket destroyed",
+      ))));
+    }
     if let Some(item) = q.head.take().or_else(|| q.tail.pop_front()) {
       return Poll::Ready(Some(item));
     }
@@ -83,6 +90,34 @@ impl Shared {
       q.waker = Some(cx.waker().clone());
     }
     Poll::Pending
+  }
+
+  fn abort(&self) {
+    let waker = {
+      let mut q = panic::lock(&self.queue);
+      q.aborted = true;
+      q.head = None;
+      q.tail = VecDeque::new();
+      q.waker.take()
+    };
+    if let Some(w) = waker {
+      w.wake();
+    }
+  }
+
+  fn poll_abort(&self, cx: &Context<'_>) -> Poll<()> {
+    let mut q = panic::lock(&self.queue);
+    if q.aborted {
+      return Poll::Ready(());
+    }
+    if !q.waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+      q.waker = Some(cx.waker().clone());
+    }
+    Poll::Pending
+  }
+
+  fn is_aborted(&self) -> bool {
+    panic::lock(&self.queue).aborted
   }
 
   fn close_tx(&self) {
@@ -97,11 +132,15 @@ impl Shared {
   }
 
   fn close_rx(&self) {
-    let mut q = panic::lock(&self.queue);
-    q.rx_closed = true;
-    q.head = None;
-    q.tail = VecDeque::new();
-    q.waker = None;
+    {
+      let mut q = panic::lock(&self.queue);
+      q.rx_closed = true;
+      q.head = None;
+      q.tail = VecDeque::new();
+      q.waker = None;
+    }
+    // Always drop `drain` after releasing `queue` to match `Sender::on_drain` lock order and break the V8↔Rust cycle.
+    panic::lock(&self.drain).take();
   }
 
   fn is_rx_closed(&self) -> bool {
@@ -133,6 +172,14 @@ impl Receiver {
     std::future::poll_fn(|cx| self.poll_recv(cx)).await
   }
 
+  pub(crate) fn is_aborted(&self) -> bool {
+    self.shared.is_aborted()
+  }
+
+  pub(crate) async fn wait_abort(&mut self) {
+    std::future::poll_fn(|cx| self.shared.poll_abort(cx)).await;
+  }
+
   pub(crate) fn release(&self, n: usize) {
     self.shared.release(n);
   }
@@ -153,10 +200,10 @@ impl Sender {
 
   /// Calls `cb` each time the queue falls under the high-water mark (at once if it already has).
   pub fn on_drain(&self, cb: DrainFn) {
+    let mut slot = panic::lock(&self.shared.drain);
     if self.shared.is_rx_closed() {
       return; // the client is gone: no drain will ever come
     }
-    let mut slot = panic::lock(&self.shared.drain);
     if self.shared.queued.load(Ordering::Acquire) < HIGH_WATER {
       cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
     }
@@ -165,10 +212,7 @@ impl Sender {
 
   /// `socket.destroy()` mid-stream: hyper resets the connection instead of ending the body.
   pub fn abort(self) {
-    let _ = self.shared.push(Err(io::Error::new(
-      io::ErrorKind::ConnectionAborted,
-      "socket destroyed",
-    )));
+    self.shared.abort();
   }
 }
 
@@ -210,12 +254,6 @@ impl ChanBody {
       guard,
       remaining,
     }
-  }
-}
-
-impl Drop for ChanBody {
-  fn drop(&mut self) {
-    panic::lock(&self.rx.shared.drain).take();
   }
 }
 

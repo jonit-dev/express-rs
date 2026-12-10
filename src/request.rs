@@ -240,6 +240,9 @@ impl RequestParts {
   /// Moves `uri` and headers into compact owned storage so long-lived streams release hyper's
   /// 8 KiB `read_buf` slice and `HeaderMap` bucket table.
   fn compact(&mut self) {
+    if !matches!(self, Self::Live(_)) {
+      return;
+    }
     let placeholder = hyper::Request::new(()).into_parts().0;
     let Self::Live(parts) = std::mem::replace(self, Self::Live(placeholder)) else {
       return;
@@ -608,6 +611,7 @@ mod tests {
     drop(slab);
 
     let mut req_parts = RequestParts::Live(parts);
+    req_parts.compact();
     req_parts.compact();
 
     assert_eq!(

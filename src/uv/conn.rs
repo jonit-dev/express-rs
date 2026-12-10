@@ -316,6 +316,38 @@ impl Conn {
     self.drive_raw()
   }
 
+  fn abort_raw(&self, raw_slot: &mut Option<UvRawStream>) -> bool {
+    *raw_slot = None;
+    self.aborted.set(true);
+    self.done.set(true);
+    false
+  }
+
+  fn finish_raw_uv(&self, mut raw: UvRawStream) -> bool {
+    raw.guard.armed = false;
+    let close_after = raw.close_after;
+    let ok = self.io.borrow_mut().write(b"0\r\n\r\n").is_ok();
+    drop(raw);
+    if !ok {
+      self.aborted.set(true);
+      self.done.set(true);
+      return false;
+    }
+    if close_after || self.closing.get() {
+      self.done.set(true);
+      return false;
+    }
+    *self.fut.borrow_mut() = Some(Self::make_fut(
+      &self.server,
+      self.peer,
+      &self.io,
+      &self.st,
+      &self.idle,
+      &self.handoff,
+    ));
+    true
+  }
+
   fn drive_raw(&self) -> bool {
     let Ok(mut raw_slot) = self.raw.try_borrow_mut() else {
       return false;
@@ -332,9 +364,12 @@ impl Conn {
         return false;
       }
       if self.io.borrow().is_eof_or_failed() {
-        *raw_slot = None;
-        self.aborted.set(true);
-        self.done.set(true);
+        return self.abort_raw(&mut raw_slot);
+      }
+      if raw_slot.as_ref().is_some_and(|r| r.rx.is_aborted()) {
+        self.abort_raw(&mut raw_slot);
+        drop(raw_slot);
+        self.close();
         return false;
       }
       if self.io.borrow().inflight() >= crate::stream::HIGH_WATER {
@@ -349,43 +384,14 @@ impl Conn {
           let n = bytes.len();
           let ok = write_uv_chunk(&mut self.io.borrow_mut(), &bytes);
           if !ok {
-            *raw_slot = None;
-            self.aborted.set(true);
-            self.done.set(true);
-            return false;
+            return self.abort_raw(&mut raw_slot);
           }
           raw.rx.release(n);
         }
-        std::task::Poll::Ready(Some(Err(_))) => {
-          *raw_slot = None;
-          self.aborted.set(true);
-          self.done.set(true);
-          return false;
-        }
+        std::task::Poll::Ready(Some(Err(_))) => return self.abort_raw(&mut raw_slot),
         std::task::Poll::Ready(None) => {
-          let mut raw = raw_slot.take().expect("raw present");
-          raw.guard.armed = false;
-          let close_after = raw.close_after;
-          let ok = self.io.borrow_mut().write(b"0\r\n\r\n").is_ok();
-          drop(raw);
-          if !ok {
-            self.aborted.set(true);
-            self.done.set(true);
-            return false;
-          }
-          if close_after || self.closing.get() {
-            self.done.set(true);
-            return false;
-          }
-          *self.fut.borrow_mut() = Some(Self::make_fut(
-            &self.server,
-            self.peer,
-            &self.io,
-            &self.st,
-            &self.idle,
-            &self.handoff,
-          ));
-          return true;
+          let raw = raw_slot.take().expect("raw present");
+          return self.finish_raw_uv(raw);
         }
         std::task::Poll::Pending => {
           self.io.borrow_mut().start_reading();

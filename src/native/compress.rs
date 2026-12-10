@@ -82,17 +82,17 @@ impl Compressor {
     if status < 200 || status == 204 || status == 304 {
       return true;
     }
-    let mut ctype = None;
+    let (mut ctype, mut cc) = (None, None);
     for line in headers.split('\n') {
       if let Some((k, v)) = line.split_once(':') {
         if k.eq_ignore_ascii_case("content-type") {
-          ctype = Some(v);
-        } else if k.eq_ignore_ascii_case("cache-control") && v.to_ascii_lowercase().contains("no-transform") {
-          return true;
+          ctype.get_or_insert(v);
+        } else if k.eq_ignore_ascii_case("cache-control") {
+          cc.get_or_insert(v);
         }
       }
     }
-    !ctype.is_some_and(|t| self.compressible(t))
+    !ctype.is_some_and(|t| self.compressible(t)) || cc.is_some_and(|c| c.split(',').any(|d| d.trim() == "no-transform"))
   }
 
   /// RX-08: the encoding for a streamed response, decided on its head (length unknown, as the

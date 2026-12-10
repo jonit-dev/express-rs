@@ -246,6 +246,10 @@ impl Tracked {
   pub(crate) fn inner(&self) -> &TcpStream {
     &self.io
   }
+
+  pub(crate) fn note_read(&self) {
+    self.st.note_read();
+  }
 }
 
 /// What the watchdog found when its timer fired.
