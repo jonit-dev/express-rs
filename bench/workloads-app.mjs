@@ -1,25 +1,88 @@
-// One RX-03 workload app. argv: <static|json|api>. TARGET=express uses express@5.3.0 with the
-// npm cors and compression packages; otherwise express-rs with its native exports.
+// One workload app. argv: <workload>. Env: PORT, TARGET (express | express-rs | fulmine), EXPRESS_RS_DIR
+// (a snapshot of lib/ + the .node, set by bench/workloads.sh), CLUSTER (fulmine only), LANE (label only).
+// The import picks the package; every route parses its input and builds a fresh body per request.
+// express-rs uses its native cors/compression/json/static where they exist, express and fulmine the npm
+// (or their own) middleware, so each target is measured with the best honest stack it has.
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
-const isExpress = process.env.TARGET === 'express'
-const express = require(isExpress ? 'express' : '../lib/express.js')
-const cors = isExpress ? require('cors') : express.cors
-const compression = isExpress ? require('compression') : express.compression
+const target = process.env.TARGET ?? 'express-rs'
+const rsDir = process.env.EXPRESS_RS_DIR ?? fileURLToPath(new URL('..', import.meta.url))
+const express = require({ express: 'express', fulmine: 'fulmine.js', 'express-rs': `${rsDir}/lib/express.js` }[target])
+const native = target !== 'express' // express-rs and fulmine ship these themselves
+const cors = target === 'express-rs' ? express.cors : require('cors')
+const compression = native ? express.compression : require('compression')
+const clusterSize = process.env.CLUSTER ? Number(process.env.CLUSTER) : undefined
+
+const app = target === 'fulmine' && clusterSize ? express({ cluster: clusterSize }) : express()
+const workload = process.argv[2]
+const publicDir = fileURLToPath(new URL('./public', import.meta.url))
+let hits = 0 // makes every body differ per request, so no target can precompile or cache a response
 
 const items = Array.from({ length: 40 }, (_, i) => ({ id: i, name: `item-${i}`, price: i * 3.5, tags: ['a', 'b'] }))
-const app = express()
-const workload = process.argv[2]
-if (workload === 'static') app.use(express.static(fileURLToPath(new URL('./public', import.meta.url))))
-if (workload === 'json') {
-  app.use(express.json())
-  app.post('/echo', (req, res) => res.json(req.body))
+
+// Hand-written schema check for json-post: { user: { id: integer, name: non-empty string }, items: number[1..100] }.
+function invalid(b) {
+  if (!b || typeof b !== 'object') return 'body must be an object'
+  if (!Number.isInteger(b.user?.id)) return 'user.id must be an integer'
+  if (typeof b.user.name !== 'string' || b.user.name === '') return 'user.name must be a non-empty string'
+  if (!Array.isArray(b.items) || b.items.length < 1 || b.items.length > 100) return 'items must hold 1 to 100 numbers'
+  if (!b.items.every((x) => typeof x === 'number')) return 'items must be numbers'
+  return null
 }
-if (workload === 'api') {
-  app.use(cors())
-  app.use(compression())
-  app.get('/api/items/:id', (req, res) => res.json({ id: req.params.id, items }))
+
+const routes = {
+  // GET /users/:id?q=x
+  hello() {
+    app.get('/users/:id', (req, res) => res.json({ id: req.params.id, q: req.query.q, n: ++hits }))
+  },
+  // 1,000 routes, a param in each; the suite requests a late one.
+  'routes-1000'() {
+    for (let i = 0; i < 1000; i++) {
+      app.get(`/r${i}/:id`, (req, res) => res.json({ route: i, id: req.params.id, n: ++hits }))
+    }
+  },
+  // helmet, cors, cookie-parser, express.json(), morgan (to a sink), as in fulmine's own table.
+  'realistic-stack'() {
+    app.use(require('helmet')())
+    app.use(cors())
+    app.use(require('cookie-parser')())
+    app.use(express.json())
+    app.use(require('morgan')('combined', { stream: { write() {} } }))
+    app.get('/api/items/:id', (req, res) => res.json({ id: req.params.id, sid: req.cookies.sid, n: ++hits, items }))
+  },
+  // static file; the client's accept-encoding picks br or gzip.
+  'static-br'() {
+    app.use(compression())
+    app.use(express.static(publicDir))
+  },
+  // POST + schema check -> 400 on invalid, cors(); the reply carries the parsed input and a fresh id.
+  'json-post'() {
+    app.use(cors())
+    app.use(express.json())
+    app.post('/orders', (req, res) => {
+      const error = invalid(req.body)
+      if (error) return res.status(400).json({ error })
+      const { user, items } = req.body
+      res.status(201).json({ id: ++hits, user: user.name, total: items.reduce((a, b) => a + b, 0) })
+    })
+  },
+  // Legacy RX-03 names, kept for the performance-loop profile recipe.
+  static() {
+    app.use(express.static(publicDir))
+  },
+  json() {
+    app.use(express.json())
+    app.post('/echo', (req, res) => res.json(req.body))
+  },
+  api() {
+    app.use(cors())
+    app.use(compression())
+    app.get('/api/items/:id', (req, res) => res.json({ id: req.params.id, items }))
+  },
 }
-app.listen(Number(process.env.PORT), () => console.log('ready'))
+
+if (!routes[workload]) throw new Error(`unknown workload ${workload}`)
+routes[workload]()
+app.listen(Number(process.env.PORT), '127.0.0.1', () => console.log('ready'))

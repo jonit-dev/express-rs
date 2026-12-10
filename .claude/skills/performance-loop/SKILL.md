@@ -29,11 +29,11 @@ This skill is the express-rs version. Rules that never bend:
 
 ## 2. Measure
 
-1. **Release build:** `npm run build` (that is `napi build --platform --release`). `bench/workloads.sh`, `bench/gc.sh` and `bench/gate.sh` rebuild release themselves. The CPU profile recipe does not: build first.
+1. **Release build:** `npm run build` (that is `napi build --platform --release`). `bench/gc.sh` and `bench/gate.sh` rebuild release themselves. `bench/workloads.sh` (`npm run bench`) never builds: it benchmarks a snapshot of the release `.node` that is already there. The CPU profile recipe does not: build first.
 2. **Quiet machine:** `uptime` and `pgrep -f '^oha'`. This desktop has 24 threads. Load above about 20 distorts RPS: run on the laptop (skill `laptop-offload`) or accept it and note it. The JSON records `load`, and the dashboard flags runs at half the thread count or more as "loaded machine".
 3. **Baseline first, same session.** Check out the base commit (or `git stash`), run the suite, then the candidate. A result file from another day or another load is not a baseline.
 4. **Bench scripts** (interleaved express/express-rs rounds, median of 3, each writes one file to `bench/results/`):
-   - `bench/workloads.sh` : static, JSON POST, CORS+gzip+route, `oha -c 100 -z 10s`. Env: `RUNS`, `DUR`, `CONNS`.
+   - `npm run bench [-- <workload>...]` (`bench/workloads.sh`, RX-13): hello, routes-1000, realistic-stack, static-br, json-post, sse-10k, alpine-install on express, express-rs and fulmine.js, `oha -c 100 -z 10s`. Env: `RUNS`, `DUR`, `CONNS`, `LANE`.
    - `bench/gc.sh shim` and `bench/gc.sh rust-only` : GC events and pause per 100k requests, `oha -c 500 -z 30s`.
    - `bench/gate.sh` : bare-bridge gate and RSS. It prints markdown only (no JSON file yet).
    - Noise floor: run the same build twice. A gain under 3x the difference is not a gain.

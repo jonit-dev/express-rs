@@ -79,6 +79,16 @@ Competitor facts (checked 2026-12-09): `fulmine.js` 5.34.4 ("Drop-in Express 5 r
 | **10k concurrent SSE streams** | ≥60% lower RSS | Win (off-heap Rust connection state) | ❌ 44% **higher** RSS: 358 MiB vs 249 MiB (RX-08 AC-6) | RX-16 |
 | **Alpine Docker (`node:22-alpine`)** | Clean `npm i` in <5 s | Win (fulmine.js fails on musl) | Not measured; musl build not yet run in CI | RX-13 (+ RX-05 matrix) |
 
+**Suite rows (RX-13).** `npm run bench` prints one row per line below. AC-5 copies the official numbers here with commit, CPU and flags.
+
+| Row | Command | Target vs `express` / `fulmine.js` | Official 2026-12-09+ run |
+|---|---|---|---|
+| `static-br`, `static-gzip` | `npm run bench -- static-br` | ≥15x / ≥1.0x | pending official run |
+| `json-post@1c`, `json-post@4c` | `npm run bench -- json-post` | ≥5x and p99 ≤0.5x / ≥0.9x on 1 core, ≥1.0x on 4 | pending official run |
+| `equal-core` (fulmine `cluster: N` vs one express-rs process on N cores) | `npm run bench -- json-post` | RPS per GiB RSS ≥1.0x of fulmine | pending official run |
+| `sse-10k` | `npm run bench -- sse-10k` | RSS ≤0.4x / ≤1.0x | pending official run |
+| `alpine-install` | `npm run bench -- alpine-install` | `npm i` <5 s and a served request / fulmine.js fails on musl | pending official run. Smoke, not official (1 run, 1.2 to 1.5 s): express-rs installs and serves in `node:22-alpine`. fulmine.js needs `git` to install, then fails to serve: uWebSockets.js "supports only ... (glibc) Linux". |
+
 ## Conflicts with earlier decisions
 
 These FRs contradict decisions recorded in the roadmap or a PRD. The new PRDs follow the FR and record the conflict under `## Decisions`. Exception: C2, where the earlier decision stays until João decides, because it protects user data.
