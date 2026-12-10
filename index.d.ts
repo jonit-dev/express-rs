@@ -123,3 +123,6 @@ export interface StaticSpec {
   /** Larger files pass to JS, which streams them. */
   maxBytes: number
 }
+
+/** True once if this thread panicked since the last call. Tells a panic `Error` from any other. */
+export declare function takePanic(): boolean

@@ -19,6 +19,8 @@ use napi::{
 use napi_derive::napi;
 use tokio::{runtime::Handle, sync::oneshot};
 
+use crate::panic;
+
 /// Receives `(err, chunk)`; `chunk` is `null` at the end of the body.
 type BodySink = ThreadsafeFunction<Option<Buffer>>;
 // Weak: a pending abort watcher must not keep the Node process alive.
@@ -42,7 +44,7 @@ impl Drop for AbortGuard {
     if !self.armed {
       return;
     }
-    let mut slot = self.slot.lock().unwrap();
+    let mut slot = panic::lock(&self.slot);
     slot.gone = true;
     if let Some(cb) = slot.cb.take() {
       cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
@@ -53,7 +55,7 @@ impl Drop for AbortGuard {
 /// Body reads that streamed chunk by chunk (test probe: buffered bodies do not count).
 pub static BODY_STREAMS: AtomicU64 = AtomicU64::new(0);
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn body_stream_count() -> i64 {
   BODY_STREAMS.load(Ordering::Relaxed) as i64
 }
@@ -123,28 +125,28 @@ impl Request {
 
 #[napi]
 impl Request {
-  #[napi(getter)]
+  #[napi(getter, catch_unwind)]
   pub fn method(&self) -> &str {
     self.parts.method.as_str()
   }
 
   /// Path plus query, as Node's `req.url`.
-  #[napi(getter)]
+  #[napi(getter, catch_unwind)]
   pub fn url(&self) -> &str {
     self.parts.uri.path_and_query().map_or("/", |p| p.as_str())
   }
 
-  #[napi(getter)]
+  #[napi(getter, catch_unwind)]
   pub fn path(&self) -> &str {
     self.parts.uri.path()
   }
 
-  #[napi(getter)]
+  #[napi(getter, catch_unwind)]
   pub fn raw_query(&self) -> &str {
     self.parts.uri.query().unwrap_or("")
   }
 
-  #[napi(getter)]
+  #[napi(getter, catch_unwind)]
   pub fn http_version(&self) -> &str {
     match self.parts.version {
       hyper::Version::HTTP_10 => "1.0",
@@ -153,19 +155,19 @@ impl Request {
     }
   }
 
-  #[napi(getter)]
+  #[napi(getter, catch_unwind)]
   pub fn remote_address(&self) -> String {
     self.peer.ip().to_string()
   }
 
-  #[napi(getter)]
+  #[napi(getter, catch_unwind)]
   pub fn remote_port(&self) -> u32 {
     self.peer.port() as u32
   }
 
   /// The body Rust buffered before dispatch, once; None when it must be streamed.
   /// A plain copy (napi_create_buffer_copy): no finalizer for V8 to track (RX-06).
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn take_body<'env>(&mut self, env: &'env Env) -> Result<Option<BufferSlice<'env>>> {
     self
       .prebuffered
@@ -175,14 +177,14 @@ impl Request {
   }
 
   /// True when the request has no body left to read.
-  #[napi(getter)]
+  #[napi(getter, catch_unwind)]
   pub fn body_empty(&self) -> bool {
     self.body.as_ref().is_none_or(|b| b.is_end_stream())
   }
 
   /// Streams the body into `sink` chunk by chunk, then `null`. Reads only when JS asks.
   // ponytail: no backpressure; a slow JS consumer buffers chunks. Add pause/resume if uploads get large.
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn read_body(&mut self, sink: BodySink) {
     let Some(mut body) = self.body.take() else {
       sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
@@ -211,21 +213,21 @@ impl Request {
   }
 
   /// Bit i set: native static stage i confirmed this path is not a file (RX-03).
-  #[napi(getter)]
+  #[napi(getter, catch_unwind)]
   pub fn native_miss(&self) -> u32 {
     self.native_miss
   }
 
   /// True once the client disconnected before the response was sent.
-  #[napi(getter)]
+  #[napi(getter, catch_unwind)]
   pub fn client_gone(&self) -> bool {
-    self.abort.lock().unwrap().gone
+    panic::lock(&self.abort).gone
   }
 
   /// Calls `cb` once if the client disconnects before the reply (at once if it already has).
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn on_abort(&self, cb: AbortFn) {
-    let mut slot = self.abort.lock().unwrap();
+    let mut slot = panic::lock(&self.abort);
     if slot.gone {
       cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
     } else {
@@ -234,18 +236,18 @@ impl Request {
   }
 
   /// Drops the unread body so hyper can discard it.
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn discard_body(&mut self) {
     self.body = None;
   }
 
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn params(&self) -> HashMap<String, String> {
     self.params.iter().cloned().collect()
   }
 
   /// One header by name, repeated values joined Node style ("; " for cookie, else ", "). Not a materialization.
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn header(&self, name: String) -> Option<String> {
     let mut values = self.parts.headers.get_all(name.as_str()).iter();
     let first = String::from_utf8_lossy(values.next()?.as_bytes()).into_owned();
@@ -258,7 +260,7 @@ impl Request {
   }
 
   /// Flat `[name, value, name, value, ...]` list, lower-case names.
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn headers(&self) -> Vec<String> {
     HEADER_FFI_CALLS.fetch_add(1, Ordering::Relaxed);
     let mut out = Vec::with_capacity(self.parts.headers.len() * 2);
@@ -270,7 +272,7 @@ impl Request {
   }
 
   /// Sends the response. `headers` holds `name:value\n` lines (one FFI string, not one per header).
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn reply(
     &mut self,
     status: u32,
@@ -298,7 +300,7 @@ impl Request {
   }
 
   /// `socket.destroy()`: abort the connection without a response.
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn destroy(&mut self) {
     self.body = None;
     if let Some(tx) = self.reply.take() {
@@ -307,7 +309,7 @@ impl Request {
   }
 }
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn header_ffi_calls() -> i64 {
   HEADER_FFI_CALLS.load(Ordering::Relaxed) as i64
 }

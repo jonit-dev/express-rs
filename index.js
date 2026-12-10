@@ -847,3 +847,4 @@ module.exports.RustServer = nativeBinding.RustServer
 module.exports.bodyStreamCount = nativeBinding.bodyStreamCount
 module.exports.headerFfiCalls = nativeBinding.headerFfiCalls
 module.exports.jsDispatchCount = nativeBinding.jsDispatchCount
+module.exports.takePanic = nativeBinding.takePanic

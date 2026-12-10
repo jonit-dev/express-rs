@@ -1,11 +1,14 @@
 use std::{
   collections::HashMap,
+  future::Future,
   io,
   net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+  panic::AssertUnwindSafe,
   sync::{mpsc, Arc, OnceLock, RwLock},
   time::Duration,
 };
 
+use futures_util::FutureExt;
 use http_body_util::{BodyExt, Full};
 use hyper::{
   body::{Bytes, Incoming},
@@ -32,6 +35,7 @@ use crate::{
     static_files::{self, StaticSpec},
     Stage,
   },
+  panic,
   request::{AbortGuard, Outcome, Reply, Request, RequestBody},
 };
 
@@ -67,7 +71,7 @@ fn bind(host: Option<&str>, port: u16) -> io::Result<std::net::TcpListener> {
 /// Requests handed to JS (test probe for "0 JS calls" acceptance criteria).
 static JS_DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[napi]
+#[napi(catch_unwind)]
 pub fn js_dispatch_count() -> i64 {
   JS_DISPATCHES.load(std::sync::atomic::Ordering::Relaxed) as i64
 }
@@ -130,7 +134,7 @@ pub struct RustServer {
 #[napi]
 impl RustServer {
   /// `timeout_ms`: a handler that has not replied by then gets a 500.
-  #[napi(constructor)]
+  #[napi(constructor, catch_unwind)]
   pub fn new(timeout_ms: Option<u32>) -> Self {
     Self {
       routers: HashMap::new(),
@@ -145,7 +149,7 @@ impl RustServer {
     }
   }
 
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn add_route(&mut self, method: String, path: String, handler: Handler) -> Result<()> {
     if self.shared.is_some() {
       return Err(Error::from_reason("addRoute after listen"));
@@ -164,7 +168,7 @@ impl RustServer {
   }
 
   /// Handler for every request no route matched (the Express shim's single entry point).
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn set_fallback(&mut self, handler: Handler) -> Result<()> {
     if self.shared.is_some() {
       return Err(Error::from_reason("setFallback after listen"));
@@ -175,31 +179,31 @@ impl RustServer {
   }
 
   /// Appends a native `express.static` stage (call in Express order, before listen).
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn add_static(&mut self, spec: StaticSpec) {
     self.native.stages.push(Stage::Static(spec));
   }
 
   /// Appends a native `cors()` preflight stage.
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn add_cors(&mut self, spec: CorsSpec) {
     self.native.stages.push(Stage::Cors(spec));
   }
 
   /// Appends a native `compression()` stage.
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn add_compress(&mut self, spec: CompressSpec) {
     self.native.stages.push(Stage::Compress(Compressor::new(spec)));
   }
 
   /// Registers a native body stage (`express.json()` / `express.urlencoded()`).
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn add_body(&mut self, spec: BodySpec) {
     self.native.bodies.push(spec);
   }
 
   /// `ext\ttype` lines; native stages use them for Content-Type.
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn set_mime_types(&mut self, table: String) {
     self.native.mime = table
       .lines()
@@ -209,13 +213,13 @@ impl RustServer {
   }
 
   /// Mirrors `app.enabled('x-powered-by')` on native responses.
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn set_powered_by(&mut self, on: bool) {
     self.native.powered_by = on;
   }
 
   /// Binds synchronously and returns the bound address.
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn listen(&mut self, port: u32, host: Option<String>) -> Result<ListenInfo> {
     if self.shared.is_some() {
       return Err(Error::from_reason("already listening"));
@@ -256,17 +260,17 @@ impl RustServer {
   // napi 3.17 marks refer/unref deprecated (refcount note), but they are the only way to
   // call napi_ref/unref_threadsafe_function, which is exactly event-loop keep-alive.
   #[allow(deprecated)]
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn set_ref(&mut self, env: Env, on: bool) -> Result<()> {
     let apply = |h: &mut Handler| if on { h.refer(&env) } else { h.unref(&env) };
     match &self.shared {
-      Some(shared) => shared.handlers.write().unwrap().iter_mut().try_for_each(apply),
+      Some(shared) => panic::write(&shared.handlers).iter_mut().try_for_each(apply),
       None => self.handlers.iter_mut().try_for_each(apply),
     }
   }
 
   /// Calls `cb` once every connection has finished after `close()` (at once if never listening).
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn on_drained(&self, cb: Notify) {
     let Some(mut drained) = self.drained.clone() else {
       cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
@@ -278,14 +282,14 @@ impl RustServer {
     });
   }
 
-  #[napi]
+  #[napi(catch_unwind)]
   pub fn close(&mut self) {
     self.handlers.clear();
     if let Some(tx) = self.shutdown.take() {
       let _ = tx.send(true);
     }
     if let Some(shared) = self.shared.take() {
-      shared.handlers.write().unwrap().clear();
+      panic::write(&shared.handlers).clear();
     }
     // Wait until the listener is dropped so the port can be reused at once.
     if let Some(closed) = self.closed.take() {
@@ -326,7 +330,7 @@ async fn accept_loop(
         let Ok((stream, peer)) = accepted else { continue };
         let _ = stream.set_nodelay(true);
         let shared = shared.clone();
-        let svc = service_fn(move |req| handle(shared.clone(), peer, req));
+        let svc = service_fn(move |req| guarded(handle(shared.clone(), peer, req)));
         let conn = auto::Builder::new(TokioExecutor::new())
           .serve_connection(TokioIo::new(stream), svc)
           .into_owned();
@@ -344,11 +348,24 @@ async fn accept_loop(
   let _ = drained.send(true);
 }
 
+/// A panic while serving one request answers that client with 500; the connection task,
+/// the other connections and the process carry on. The default hook has already logged it.
+async fn guarded(fut: impl Future<Output = io::Result<Response<Full<Bytes>>>>) -> io::Result<Response<Full<Bytes>>> {
+  // AssertUnwindSafe is sound: after a panic the future is dropped, never polled again, and
+  // the only state it shares (`Shared`, the abort slot) is behind poison-tolerant locks.
+  match AssertUnwindSafe(fut).catch_unwind().await {
+    Ok(res) => res,
+    Err(_) => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")),
+  }
+}
+
 async fn handle(
   shared: Arc<Shared>,
   peer: SocketAddr,
   req: hyper::Request<Incoming>,
 ) -> io::Result<Response<Full<Bytes>>> {
+  #[cfg(feature = "test-hooks")]
+  panic::fire_connection();
   let (parts, body) = req.into_parts();
   let found = shared.routers.get(&parts.method).and_then(|r| {
     r.at(parts.uri.path()).ok().map(|m| {
@@ -381,7 +398,7 @@ async fn handle(
     armed: true,
   };
   let status = {
-    let handlers = shared.handlers.read().unwrap();
+    let handlers = panic::read(&shared.handlers);
     match handlers.get(idx) {
       Some(h) => h.call(
         Request::new(parts, body, peer, params, tx, guard.slot.clone(), native_miss),

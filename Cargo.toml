@@ -19,6 +19,11 @@ socket2 = "=0.6.5"
 httpdate = "=1.0.3"
 flate2 = "=1.1.11"
 brotli = "=9.1.5"
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+
+[features]
+# Test-only exports (`__panic`); release builds leave it off so they do not ship them.
+test-hooks = []
 
 [build-dependencies]
 napi-build = "=2.7.0"

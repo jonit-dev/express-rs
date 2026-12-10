@@ -107,6 +107,7 @@ version = "0.0.0"
 dependencies = [
  "brotli",
  "flate2",
+ "futures-util",
  "http-body-util",
  "httpdate",
  "hyper",

@@ -1,6 +1,6 @@
 # PRD-RX-11 — Production Hardening: Panic Isolation, Proxies, Security Semantics
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS (Phase 1 done 2026-12-09; Phase 2 not started)
 **Priority:** P1 for AC-1..AC-3 (a Rust panic must not kill the Node process). P2 for the rest.
 **Complexity:** 3 (LOW) — 1–5 files (+1), security boundary review (+2 judged); risk override: HIGH review for the panic and proxy paths (security boundary).
 **Owner:** Agent
@@ -28,10 +28,10 @@
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: A panic in a JS-called export throws `ERR_RX_PANIC` in JS. The process stays up and serves the next request. proof: `cargo build --features test-hooks && node --test test/integration/panic.test.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: A panic during request handling reaches the app's error middleware as an `Error`, and the client gets that middleware's response. proof: `node --test test/integration/panic.test.mjs` — Evidence: pending.
-- [ ] AC-3 [local]: A panic in a connection task returns 500 to that client, and 1,000 parallel requests on other connections all succeed. proof: `node --test test/integration/panic.test.mjs` — Evidence: pending.
-- [ ] AC-4 [local]: The release build has no `__panic` symbol. proof: `npm run build && ! nm -D express-rs.*.node | grep -q __panic` — Evidence: pending.
+- [x] AC-1 [local]: A panic in a JS-called export throws `ERR_RX_PANIC` in JS. The process stays up and serves the next request. proof: `cargo build --features test-hooks && node --test test/integration/panic.test.mjs` — Evidence (2026-12-09): red first: with `__panic` and no `catch_unwind` the test process aborted (`fatal runtime error: failed to initiate panic`). Green: `npx napi build --platform --features test-hooks` then `node --test test/integration/panic.test.mjs` gives 4 pass, 0 fail, 0 skipped. `TARGET=express node --test test/integration/panic.test.mjs` skips all 4 with a reason. Default debug build (no hook) skips them with the build hint.
+- [x] AC-2 [local]: A panic during request handling reaches the app's error middleware as an `Error`, and the client gets that middleware's response. proof: `node --test test/integration/panic.test.mjs` — Evidence (2026-12-09): same run as AC-1; the route handler throws `ERR_RX_PANIC`, the error middleware answers 418 with `{code:'ERR_RX_PANIC', isError:true}`, a repeat request is also 418.
+- [x] AC-3 [local]: A panic in a connection task returns 500 to that client, and 1,000 parallel requests on other connections all succeed. proof: `node --test test/integration/panic.test.mjs` — Evidence (2026-12-09): same run as AC-1; `__panic('connection')` arms a panic in the next request's connection task, that request gets 500, then 1,000 parallel `fetch` calls all return 200.
+- [x] AC-4 [local]: The release build has no `__panic` symbol. proof: `npm run build && ! nm -D express-rs.*.node | grep -q __panic` — Evidence (2026-12-09): `npm run build` (release, 33 s) then `nm -D express-rs.*.node | grep -c __panic` printed 0. That check alone is weak: the release profile strips symbols and napi exports only `napi_register_module_v1`, so it passes with or without the hook. Stronger check: `strings express-rs.*.node | grep -c '__panic\|test-hooks'` printed 0.
 - [ ] AC-5 [local]: `req.ip`, `req.ips`, `req.protocol`, `req.hostname` and `req.secure` match `TARGET=express` for `trust proxy` values `false`, `true`, `1`, `'loopback'` and a CIDR list, with spoofed and chained `X-Forwarded-For`, and an IPv4-mapped client address. proof: `node --test test/integration/trust-proxy.test.mjs` on both targets — Evidence: pending.
 - [ ] AC-6 [local]: A route `/:a-:b` and a 50,000-char path with many `-` segments return in under 10 ms (no ReDoS). `qs`-style `a[b][c]...` nested 1,000 levels deep is capped at the `urlencoded` depth limit. Both behave like `TARGET=express`. proof: `node --test test/integration/security.test.mjs` — Evidence: pending.
 
@@ -39,20 +39,28 @@
 
 | Capability | Reachable consumer/trigger | Replaces / disposition | Evidence |
 |---|---|---|---|
-| Panic → JS error | any `#[napi]` export → `catch_unwind` → JS `Error` → `next(err)` (fill `file:line`) | Replaces process abort | AC-1, AC-2 |
-| Connection task isolation | `accept_loop` spawn `src/server.rs` → `catch_unwind` | Replaces dropped connection with bare 500 | AC-3 |
+| Panic → JS error | any `#[napi(catch_unwind)]` export (`src/request.rs`, `src/server.rs`, `src/panic.rs:30`) → JS `Error`, re-coded `ERR_RX_PANIC` by `lib/panic.js` → Express router → `next(err)` | Replaces process abort | AC-1, AC-2 |
+| Connection task isolation | `accept_loop` `service_fn` → `guarded` (`src/server.rs:353`) → `FutureExt::catch_unwind` | Replaces dropped connection with bare 500 | AC-3 |
 | Proxy-aware req fields | Express `req.ip` → `proxy-addr` → `lib/request.js` `Socket` | Unchanged path, now tested | AC-5 |
 
 ## Execution Phases
 
 #### Phase 1: Panic isolation
-**Status:** NOT STARTED
-**Files:** `src/request.rs`, `src/server.rs`, `Cargo.toml` (`test-hooks` feature), `test/integration/panic.test.mjs`
+**Status:** DONE (2026-12-09)
+**Files:** `src/request.rs`, `src/server.rs`, `src/panic.rs` (new), `lib/panic.js` (new), `lib/express.js`, `Cargo.toml` (`test-hooks` feature, `futures-util`), `test/integration/panic.test.mjs`
 **Implementation:** red test first with the test hook. Then the attribute on each export and the task guard.
-- [ ] No panic kills the process. proof: `node --test test/integration/panic.test.mjs` and the `nm` check — covers AC-1..AC-4.
+- [x] No panic kills the process. Gate (2026-12-09): `npm run check` exit 0; `node scripts/compat-report.mjs` printed `1259/1261 passed`. proof: `node --test test/integration/panic.test.mjs` and the `nm` check — covers AC-1..AC-4.
 
 #### Phase 2: Proxy and security parity
 **Status:** NOT STARTED
 **Files:** `lib/request.js` (fixes only), `test/integration/trust-proxy.test.mjs`, `test/integration/security.test.mjs`
 **Implementation:** dual-target tests. Fix only what fails.
 - [ ] Proxy fields and security limits match Express. proof: `node --test test/integration/ && TARGET=express node --test test/integration/` — covers AC-5, AC-6.
+
+## Decisions
+
+- 2026-12-09: napi 3.17 codes a caught panic `GenericFailure`, the same code as `Error::from_reason`, and `panic_to_error` cannot take a custom code. So `ERR_RX_PANIC` is set in JS. A chained panic hook (`src/panic.rs`) marks the panicking thread; `takePanic()` reads and clears the mark; `lib/panic.js` wraps every addon export (functions, class methods and getters, not constructors) in try/catch and re-codes the Error when the mark is set. Cost: one extra JS frame per FFI call. The RX-03 benchmark gates were NOT re-run (bench is out of scope for this lane): re-run them before release.
+- 2026-12-09: `futures-util` is now a direct pin (`=0.3.34`, `default-features = false`, `std`), the version already in `Cargo.lock`, for `FutureExt::catch_unwind`. No new crate in the build.
+- 2026-12-09: `__panic(where)` has two places: `"export"` panics in the export itself, `"connection"` arms a one-shot panic at the start of the next request's connection task. It lives behind the `test-hooks` feature; a debug or release build without the feature has neither the export nor the arming code.
+- 2026-12-09: the panic test needs a hook build, so it skips with a hint in a normal `npm run check` run. To run it: `npx napi build --platform --features test-hooks`, run the test, then `npx napi build --platform` to restore the generated `index.js`/`index.d.ts` (the hook build adds `__panic` to `index.d.ts`).
+- 2026-12-09: panics inside a tokio task other than the request service (for example `read_body`'s spawned body pump) are caught by tokio and drop that task only; they are not re-coded. `RustServer`/`Request` constructors are not wrapped by `lib/panic.js` (`new RustServer()` cannot panic today).
