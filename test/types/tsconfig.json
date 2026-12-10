@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "target": "es2022",
+    "skipLibCheck": false,
+    "types": ["node"],
+    "paths": { "express-rs": ["../.."] }
+  },
+  "files": ["fixture.ts"]
+}

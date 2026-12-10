@@ -3,10 +3,12 @@
   "version": "0.0.0",
   "description": "Drop-in express@5 replacement with a Rust (hyper + tokio) core, bridged to V8 via napi v3",
   "main": "lib/express.js",
+  "types": "types/index.d.ts",
   "files": [
     "lib",
     "index.js",
-    "index.d.ts"
+    "index.d.ts",
+    "types"
   ],
   "license": "MIT",
   "repository": "github:jonit-dev/express-rs",
@@ -37,6 +39,13 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@napi-rs/cli": "3.12.0",
+    "@opentelemetry/instrumentation-express": "0.74.1",
+    "@opentelemetry/instrumentation-http": "0.302.0",
+    "@opentelemetry/sdk-node": "0.302.0",
+    "@types/cookie-parser": "1.4.10",
+    "@types/express-session": "1.19.0",
+    "@types/node": "24.19.4",
+    "@types/passport": "1.0.17",
     "after": "^0.8.2",
     "connect-redis": "^8.0.1",
     "cookie-parser": "^1.4.7",
@@ -44,15 +53,19 @@
     "ejs": "^3.1.10",
     "express-session": "^1.18.1",
     "hbs": "^4.3.1",
+    "helmet": "9.0.0",
     "marked": "^15.0.3",
     "method-override": "^3.0.0",
     "mocha": "^11.7.5",
     "morgan": "^1.12.1",
+    "passport": "0.7.0",
     "pbkdf2-password": "^1.2.1",
     "supertest": "^6.3.4",
+    "typescript": "7.0.2",
     "vhost": "^3.0.2"
   },
   "dependencies": {
+    "@types/express": "5.0.6",
     "compression": "1.8.2",
     "cors": "2.8.6",
     "express": "5.3.0"
