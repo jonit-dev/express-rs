@@ -22,9 +22,8 @@ use crate::panic;
 use crate::stream;
 use crate::upload::{BodySink, Upload};
 
-/// Receives `(err, chunk)`; `chunk` is `null` at the end of the body.
-// Weak: a pending abort watcher must not keep the Node process alive.
-type AbortFn = ThreadsafeFunction<(), (), (), Status, false, true>;
+// Weak: a single shared abort notifier per server must not keep the Node process alive.
+pub(crate) type AbortNotify = ThreadsafeFunction<u32, (), u32, Status, false, true>;
 
 /// Shared between the JS-owned request and the server's per-request future.
 #[derive(Default)]
@@ -34,10 +33,18 @@ pub struct AbortSlot {
   done: bool,
   /// A body upload was spawned and has not read the whole body off the connection: unread bytes may sit in the socket.
   body_open: bool,
-  cb: Option<AbortFn>,
+  watch_id: Option<u32>,
+  notify: Option<Arc<AbortNotify>>,
 }
 
 impl AbortSlot {
+  pub fn new(notify: Option<Arc<AbortNotify>>) -> Self {
+    Self {
+      notify,
+      ..Self::default()
+    }
+  }
+
   /// Marks the request body as read off the connection (or no longer owed by the client).
   pub fn set_body_open(slot: &Mutex<AbortSlot>, open: bool) {
     panic::lock(slot).body_open = open;
@@ -48,12 +55,12 @@ impl AbortSlot {
     panic::lock(slot).body_open
   }
 
-  /// The client is gone: mark it and call the JS watcher once.
+  /// The client is gone: mark it and notify the JS watcher once.
   pub fn fire(slot: &Mutex<AbortSlot>) {
     let mut slot = panic::lock(slot);
     slot.gone = true;
-    if let Some(cb) = slot.cb.take() {
-      cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
+    if let (Some(id), Some(notify)) = (slot.watch_id.take(), slot.notify.take()) {
+      notify.call(id, ThreadsafeFunctionCallMode::NonBlocking);
     }
   }
 }
@@ -67,13 +74,13 @@ pub struct AbortGuard {
 }
 
 impl AbortSlot {
-  /// The request future ended. The callback is always dropped here: the TSFN holds a strong ref
-  /// to a JS closure over `req`, and `req` owns this slot, so keeping it would leak every watched
-  /// request that finished normally (a cycle V8 cannot see).
+  /// The request future ended. Clear the watcher id and shared notify handle so no future abort
+  /// can fire and the server's abort TSFN is not retained by finished Request handles.
   pub fn finish(slot: &Mutex<AbortSlot>) {
     let mut slot = panic::lock(slot);
     slot.done = true;
-    slot.cb = None;
+    slot.watch_id = None;
+    slot.notify = None;
   }
 }
 
@@ -306,16 +313,20 @@ impl Request {
     panic::lock(&self.abort).gone
   }
 
-  /// Calls `cb` once if the client disconnects before the reply (at once if it already has).
+  /// Registers `id` to be notified once if the client disconnects before the reply.
+  /// Returns `0` when armed, `1` if the client already left, or `2` if the request already finished.
   #[napi(catch_unwind)]
-  pub fn on_abort(&self, cb: AbortFn) {
+  pub fn watch_abort(&self, id: u32) -> u8 {
     ABORT_WATCHES.fetch_add(1, Ordering::Relaxed);
     let mut slot = panic::lock(&self.abort);
     if slot.gone {
-      cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
-    } else if !slot.done {
-      slot.cb = Some(cb);
+      return 1;
     }
+    if slot.done {
+      return 2;
+    }
+    slot.watch_id = Some(id);
+    0
   }
 
   /// Drops the unread body so hyper can discard it.

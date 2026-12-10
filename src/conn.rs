@@ -305,45 +305,49 @@ where
   C: std::future::Future,
   G: Fn(Pin<&mut C>),
 {
-  tokio::pin!(conn);
   let (mut stop, mut idle_close, mut close_all) = (
     life.stop.subscribe(),
     life.close_idle.subscribe(),
     life.close_all.subscribe(),
   );
-  let mut closing = false;
-  if *stop.borrow_and_update() {
-    closing = true;
-    graceful(conn.as_mut());
-  }
-  loop {
-    let deadline = st.deadline(&t, closing);
-    tokio::select! {
-      _ = conn.as_mut() => break,
-      _ = close_all.changed() => break,
-      _ = st.kill.notified() => break,
-      _ = stop.changed(), if !closing => {
-        closing = true;
-        graceful(conn.as_mut());
-      }
-      _ = idle_close.changed() => {
-        if st.active.load(Ordering::Acquire) == 0 {
+  {
+    tokio::pin!(conn);
+    let mut closing = false;
+    if *stop.borrow_and_update() {
+      closing = true;
+      graceful(conn.as_mut());
+    }
+    loop {
+      let deadline = st.deadline(&t, closing);
+      tokio::select! {
+        _ = conn.as_mut() => break,
+        _ = close_all.changed() => break,
+        _ = st.kill.notified() => break,
+        _ = stop.changed(), if !closing => {
           closing = true;
           graceful(conn.as_mut());
         }
-      }
-      _ = st.idle.notified() => {}
-      _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-        match st.expired(&t, closing) {
-          Some(Expired::Headers) => break,
-          Some(Expired::KeepAlive) => {
+        _ = idle_close.changed() => {
+          if st.active.load(Ordering::Acquire) == 0 {
             closing = true;
             graceful(conn.as_mut());
           }
-          None => {}
+        }
+        _ = st.idle.notified() => {}
+        _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+          match st.expired(&t, closing) {
+            Some(Expired::Headers) => break,
+            Some(Expired::KeepAlive) => {
+              closing = true;
+              graceful(conn.as_mut());
+            }
+            None => {}
+          }
         }
       }
     }
   }
+  // Drop `conn` strictly before decrementing `life.live` so AbortGuard -> notify.call(id)
+  // happens before on_drained fires.
   life.live.send_modify(|n| *n -= 1);
 }
