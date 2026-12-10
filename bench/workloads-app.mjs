@@ -1,5 +1,6 @@
 // One workload app. argv: <workload>. Env: PORT, TARGET (express | express-rs | fulmine), EXPRESS_RS_DIR
-// (a snapshot of lib/ + the .node, set by bench/workloads.sh), CLUSTER (fulmine only), LANE (label only).
+// (a snapshot of lib/ + the .node, set by bench/workloads.sh), CLUSTER (fulmine only), LANE (uv: express-rs serves
+// on the RX-21 libuv lane; anything else: the Tokio lane).
 // The import picks the package; every route parses its input and builds a fresh body per request.
 // express-rs uses its native cors/compression/json/static where they exist, express and fulmine the npm
 // (or their own) middleware, so each target is measured with the best honest stack it has.
@@ -16,6 +17,7 @@ const compression = native ? express.compression : require('compression')
 const clusterSize = process.env.CLUSTER ? Number(process.env.CLUSTER) : undefined
 
 const app = target === 'fulmine' && clusterSize ? express({ cluster: clusterSize }) : express()
+if (target === 'express-rs' && process.env.LANE === 'uv') app[Symbol.for('express-rs.uvLane')] = true // RX-21 switch
 const workload = process.argv[2]
 const publicDir = fileURLToPath(new URL('./public', import.meta.url))
 let hits = 0 // makes every body differ per request, so no target can precompile or cache a response

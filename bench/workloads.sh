@@ -5,7 +5,7 @@
 #   (static-br runs a br and a gzip row; json-post runs @1c, @4c and the equal-core row)
 # Env: CONNS (100), DUR (10), RUNS (3), PORT, CORES (4, the json-post@Nc and equal-core size),
 #      N and HOLD (sse-10k: 10000 streams, 60 s), SERVER_CPUS / OHA_CPUS (taskset lists for pinned rows),
-#      LANE (label only: tokio today; the uv lane does not exist yet).
+#      LANE (tokio by default; LANE=uv runs the express-rs target on the RX-21 libuv lane).
 # The suite benchmarks a snapshot of lib/ + the release .node copied to a temp dir before it starts, so a
 # rebuild in the working tree cannot change the numbers. Run `npm run build` first; this script never builds.
 set -euo pipefail

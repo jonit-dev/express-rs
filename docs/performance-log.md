@@ -54,3 +54,11 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 ### 2026-12-09: realistic-stack memory (official run: 417 MiB RSS vs express 108): RECORDED, no change
 - Measured on `bed6917`: under 6 × 5 s of load, `heapUsed` oscillates 48–107 MiB and RSS plateaus at about 430 MiB (no leak). `heapTotal` is about 159 MiB. With `MALLOC_ARENA_MAX=2`, RSS falls 438 → 337 MiB at the same RPS: glibc gives each of the 24 Tokio threads its own arena. Express sits at 107–126 MiB.
 - Next: a Rust global allocator (mimalloc) or fewer Tokio threads would remove most of the arena part; the V8 part needs a heap profile. Owner: RX-16 / RX-24 (memory rows), after the libuv lane.
+
+### 2026-12-10: RX-21 AC-5 — hello on the libuv lane, where the JS thread spends its time: RECORDED, no change
+- Method: `perf record -F 3000 -p <pid>` for 8 s on the single JS thread of the uv-lane server (hello, `taskset -c 2`, oha `-c 100` on cpus 16-23, 27,274 RPS under profile), unstripped release build in a scratch target dir, `node --perf-basic-prof`. User space only (`perf_event_paranoid=2`); `profile-top.mjs` cannot be used because a V8 `.cpuprofile` has no Rust frames. Base `640f3ad`.
+- Share of the thread's samples (self time): `node` binary (V8 runtime, libuv, builtins) 40.0%; JIT-compiled JS 29.8%; the addon 16.9%; libc 7.7%; unresolved kernel frames 5.0%.
+- Inside the addon: napi runtime (`native_borrow`, `value_ref`, class instances) 5.2%; `http`/`bytes`/`fmt` helpers 4.3% (header maps, `server::build`); hyper `h1::role` parse + encode 1.6%; **hyper `h1::dispatch` 0.6%**; hyper conn/io 0.3%; the uv lane itself (`Conn::drive`, read/write callbacks, tier-0 `Routes::walk` 0.3%) 0.6%.
+- Verdict: hyper's dispatcher is 0.6% of the JS thread (hyper h1 as a whole ≈ 2.4%, ≈ 6.6% with the helpers it drives). It is not a top cost, so the custom `httparse` parser stays rejected (architecture doc). 70% of the thread is V8/Node and JIT code, which is the Express facade and `res.json` work from the RX-20 profile; that is why hello is 0.28x fulmine on this lane while the transport is cheap.
+- Smoke table (`LANE=uv` vs default, load 8-10/24): see PRD-RX-21, Phase 3. hello unpinned: express 23,613, Tokio lane 47,187, uv lane 27,558, fulmine 98,711. Lane choice: uv is 0.58x the Tokio lane unpinned and 1.35x at one core, so RX-22 needs a core-count rule.
+

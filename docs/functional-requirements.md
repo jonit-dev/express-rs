@@ -84,7 +84,7 @@ Competitor facts (checked 2026-12-09): `fulmine.js` 5.34.4 ("Drop-in Express 5 r
 | Row | Command | Target vs `express` / `fulmine.js` | Official 2026-12-09+ run |
 |---|---|---|---|
 | `static-br`, `static-gzip` | `npm run bench -- static-br` | ≥15x / ≥1.0x | ⚠️ br 74,066 RPS: 7.50x express, 4.81x fulmine; gzip 73,647: 7.56x / 3.34x. Beats fulmine, misses ≥15x express |
-| `json-post@1c`, `json-post@4c` | `npm run bench -- json-post` | ≥5x and p99 ≤0.5x / ≥0.9x on 1 core, ≥1.0x on 4 | ❌ 1c: 16,473 RPS, **0.96x express** (hard gate), 0.29x fulmine, p99 8.8 vs 9.0 ms. 4c: 28,792, 1.68x / 0.48x, p99 6.5 vs 9.0 ms. 1c gap = thread hop (RX-21) |
+| `json-post@1c`, `json-post@4c` | `npm run bench -- json-post` | ≥5x and p99 ≤0.5x / ≥0.9x on 1 core, ≥1.0x on 4 | ❌ 1c: 16,473 RPS, **0.96x express** (hard gate), 0.29x fulmine, p99 8.8 vs 9.0 ms. 4c: 28,792, 1.68x / 0.48x, p99 6.5 vs 9.0 ms. 1c gap = thread hop (RX-21). Smoke 2026-12-10, libuv lane: 1c 21,087 RPS, 1.25x express, 0.34x fulmine; hard gate holds on that lane |
 | `equal-core` (fulmine `cluster: N` vs one express-rs process on N cores) | `npm run bench -- json-post` | RPS per GiB RSS ≥1.0x of fulmine | ❌ 4c: 27,582 RPS at 158 MiB vs fulmine cluster=4 201,106 at 398 MiB; RPS/GiB 0.35x |
 | `sse-10k` | `npm run bench -- sse-10k` | RSS ≤0.4x / ≤1.0x | ❌ 367 MiB vs express 261, fulmine 110 (1.41x / 3.33x, lower is better) |
 | `alpine-install` | `npm run bench -- alpine-install` | `npm i` <5 s and a served request / fulmine.js fails on musl | ✅ `node:22-alpine`: express-rs `npm i` 964 ms (offline, warm cache) and serves `200`. fulmine.js: `npm i` fails without `git` (ENOENT); with git it installs (15 s) but cannot serve: uWebSockets.js "supports only ... (glibc) Linux". |
