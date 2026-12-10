@@ -30,12 +30,12 @@ Your routes, middleware and error handlers run unchanged on Express 5's own rout
 Head-to-head on one desktop (Ryzen 9 5900X, Node 24.22.1, one process per server, `oha -c 100 -z 8s`,
 2026-12-09, commit `ae6b686`, machine load 17–32, so read the numbers as rough):
 
-| Workload | `express@5.3.0` | `fulmine.js` 5.34.4 | express-rs | express-rs vs fulmine |
-|---|---|---|---|---|
-| `GET /users/:id?q=x` → `res.json` | 17,964 rps | 78,630 (4.38x) | 30,357 (1.69x) | ❌ 0.39x |
-| JSON POST echo | 12,666 rps | 46,691 (3.69x) | 19,577 (1.55x) | ❌ 0.42x |
-| CORS + gzip + JSON | 6,565 rps | 16,167 (2.46x) | 15,747 (2.40x) | ⚠️ 0.97x |
-| Static 3 KB file | 11,854 rps | 53,884 (4.55x) | 76,199 (6.43x) | ✅ 1.41x |
+| Workload                          | `express@5.3.0` | `fulmine.js` 5.34.4 | express-rs     | express-rs vs fulmine |
+| --------------------------------- | --------------- | ------------------- | -------------- | --------------------- |
+| `GET /users/:id?q=x` → `res.json` | 17,964 rps      | 78,630 (4.38x)      | 30,357 (1.69x) | ❌ 0.39x              |
+| JSON POST echo                    | 12,666 rps      | 46,691 (3.69x)      | 19,577 (1.55x) | ❌ 0.42x              |
+| CORS + gzip + JSON                | 6,565 rps       | 16,167 (2.46x)      | 15,747 (2.40x) | ⚠️ 0.97x              |
+| Static 3 KB file                  | 11,854 rps      | 53,884 (4.55x)      | 76,199 (6.43x) | ✅ 1.41x              |
 
 Against Express alone at the latest commit (`9ae5cec`, `bench/workloads.sh`, median of 3, `-c 100 -z 10s`):
 static 6.00x, JSON POST 1.74x, CORS + gzip + JSON 2.22x.
