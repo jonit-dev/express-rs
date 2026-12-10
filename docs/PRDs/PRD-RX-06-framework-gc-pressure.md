@@ -1,6 +1,6 @@
 # PRD-RX-06 — Framework GC Pressure
 
-**Status:** NOT STARTED
+**Status:** PARTIAL: Phase 1 done, AC-5 done; Phases 2–3 (slab, pool) deferred, see Decisions
 **Priority:** P2 — lowers tail latency and GC cost. The drop-in product and the compat rate do not depend on it.
 **Complexity:** 6 (HIGH) — 6–10 files (+2), new slab module (+2), lifetime and concurrency state across FFI (+1), cross-request data leak risk (+1); risk override: none.
 **Owner:** Agent
@@ -33,7 +33,7 @@ Owner guidance reviewed point by point:
 - [ ] AC-2 [local]: A call with an ended `(slot, generation)` throws `ERR_RX_STALE`. A reused slot rejects the old generation. proof: `cargo test slab` and `node --test test/gc/slab.test.mjs` — Evidence: pending.
 - [ ] AC-3 [local]: 1,000 concurrent requests each carry a unique secret in header, query and body. Handlers keep `req` and `res` and read them again after `end`, after slot reuse and from `setTimeout`. Every read returns the request's own value or throws. No read returns another request's secret. proof: `node --test test/gc/no-leak.test.mjs` — Evidence: pending.
 - [ ] AC-4 [local]: Pooled internal state returns to the pool on finish. Pool size stays bounded. The wrapper holds no reference to it after finish. proof: `node --test test/gc/pool.test.mjs` — Evidence: pending.
-- [ ] AC-5 [local]: `reply` accepts string, `Buffer` and `Uint8Array` bodies through borrowed views. Bytes match, including empty and 1 MiB bodies. proof: `node --test test/gc/buffers.test.mjs` — Evidence: pending.
+- [x] AC-5 [local]: `reply` accepts string, `Buffer` and `Uint8Array` bodies through borrowed views. Bytes match, including empty and 1 MiB bodies. proof: `node --test test/gc/buffers.test.mjs` — Evidence: 2026-12-09 `node --test test/gc/buffers.test.mjs` on both targets: string, empty string, Buffer, empty Buffer, Uint8Array, 1 MiB Buffer and 1 MiB Uint8Array arrive byte for byte. `reply()` takes `Either<String, &[u8]>` (commit `575882e`).
 - [ ] AC-6 [local]: 100k static and CORS preflight requests cause 0 JS calls and at most 1 GC event after warmup. proof: `node bench/gc.mjs rust-only` — Evidence: pending.
 - [ ] AC-7 [local]: On the shim workload, GC count and total GC pause per 100k requests drop by at least 30% against the pre-RX-06 commit. RPS and `oha` p99 are no worse. Same flags, same machine, fresh payload per request (AGENTS.md rule 3). proof: `bench/gc.sh` (`node --trace-gc` plus a `PerformanceObserver` on `gc`, and `oha -c 500 -z 30s -w`) — Evidence: pending.
 - [ ] AC-8 [local]: The RX-02 integration suite passes on both targets. The RX-04 compat pass rate does not drop below the rate recorded before RX-06. proof: `node --test test/integration/ && TARGET=express node --test test/integration/ && node scripts/compat-report.mjs` — Evidence: pending.
@@ -88,3 +88,4 @@ shim: AMD Ryzen 9 5900X 12-Core Processor, load 17.6; oha -c 500 -z 30s -w, 3 ru
 | **median** | | 27153 | 30.0 | 69.9 | 84.9 | 815055 | |
 
   `bench/gc.sh rust-only` smoke (DUR=3): 440,407 static + preflight requests, 0 JS calls, 0 GC events (AC-6 already holds from RX-03; full run at Phase 4).
+- 2026-12-09 (agent, after agy Neon High STEER review): **defer the slab (Phase 2) and the internal pool (Phase 3) until after RX-07/RX-08**, not before RX-05. Reasons: GC is about 2% of CPU (baseline above: 84.9 ms pause per 100k requests at ~27k RPS); the slab carries the cross-request leak risk; RX-07/RX-08 rewrite request lifetimes (disconnect, streaming, pull bodies), so a slab built now would be rebuilt. Kept now: AC-5 (borrowed `reply` view) and AC-6 (Rust-only routes: 0 JS calls, 0 GC events; full 100k run still to record). RX-05 no longer waits on Phases 2–3; README numbers state the commit they come from.
