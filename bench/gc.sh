@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# RX-06: GC events and pause per 100k requests, plus RPS and p99. Usage: bench/gc.sh [shim|rust-only]
+# Env: CONNS (500), DUR (30), RUNS (3), PORT. Prints a markdown table row per run and the median.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+MODE=${1:-shim}; PORT=${PORT:-3919}; RUNS=${RUNS:-3}; DUR=${DUR:-30}; CONNS=${CONNS:-500}
+OUT=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$OUT"' EXIT
+npx napi build --platform --release >/dev/null 2>&1
+
+urls() { # rust-only alternates a static hit and a CORS preflight
+  if [ "$MODE" = rust-only ]; then echo "http://127.0.0.1:$PORT/app.css"; else echo "http://127.0.0.1:$PORT/users/42?x=1"; fi
+}
+for run in $(seq "$RUNS"); do
+  PORT=$PORT node bench/gc-app.mjs "$MODE" >"$OUT/app-$run.log" 2>&1 & pid=$!
+  until grep -q ready "$OUT/app-$run.log" 2>/dev/null; do sleep 0.1; done
+  oha -c 50 -z 3s --no-tui --output-format quiet "$(urls)" >/dev/null
+  [ "$MODE" = rust-only ] && oha -c 50 -n 5000 --no-tui --output-format quiet -m OPTIONS "$(urls)" >/dev/null
+  kill -USR2 $pid; sleep 0.2
+  oha -c "$CONNS" -z "${DUR}s" -w --no-tui --output-format json "$(urls)" >"$OUT/oha-$run.json"
+  [ "$MODE" = rust-only ] && oha -c 50 -n 100000 --no-tui --output-format json -m OPTIONS "$(urls)" >"$OUT/pre-$run.json"
+  kill -INT $pid; wait $pid 2>/dev/null || true
+done
+
+node - "$OUT" "$RUNS" "$MODE" "$CONNS" "$DUR" <<'JS'
+const fs = require('fs'), os = require('os'); const [dir, runs, mode, conns, dur] = process.argv.slice(2)
+const rows = []
+for (let i = 1; i <= runs; i++) {
+  const o = JSON.parse(fs.readFileSync(`${dir}/oha-${i}.json`))
+  const app = JSON.parse(fs.readFileSync(`${dir}/app-${i}.log`, 'utf8').trim().split('\n').pop())
+  let n = Object.values(o.statusCodeDistribution).reduce((a, b) => a + b, 0)
+  const bad = n - (o.statusCodeDistribution['200'] || 0) + Object.values(o.errorDistribution || {}).reduce((a, b) => a + b, 0)
+  if (mode === 'rust-only') n += Object.values(JSON.parse(fs.readFileSync(`${dir}/pre-${i}.json`)).statusCodeDistribution).reduce((a, b) => a + b, 0)
+  const per = 1e5 / n
+  rows.push({ rps: o.summary.requestsPerSec, p99: o.latencyPercentiles.p99 * 1000, gc: app.gcCount * per, ms: app.gcMs * per, js: app.jsCalls, n, bad })
+}
+const med = (k) => rows.map((r) => r[k]).sort((a, b) => a - b)[rows.length >> 1]
+console.log(`${mode}: ${os.cpus()[0].model}, load ${os.loadavg()[0].toFixed(1)}; oha -c ${conns} -z ${dur}s -w, ${runs} runs\n`)
+console.log('| Run | Requests | RPS | p99 (ms) | GC events / 100k | GC pause ms / 100k | JS calls | non-200 + errors |\n|---|---|---|---|---|---|---|---|')
+rows.forEach((r, i) => console.log(`| ${i + 1} | ${r.n} | ${Math.round(r.rps)} | ${r.p99.toFixed(1)} | ${r.gc.toFixed(1)} | ${r.ms.toFixed(1)} | ${r.js} | ${r.bad} |`))
+console.log(`| **median** | | ${Math.round(med('rps'))} | ${med('p99').toFixed(1)} | ${med('gc').toFixed(1)} | ${med('ms').toFixed(1)} | ${med('js')} | |`)
+JS

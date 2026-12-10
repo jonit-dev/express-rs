@@ -49,10 +49,10 @@ Owner guidance reviewed point by point:
 ## Execution Phases
 
 #### Phase 1: Baseline
-**Status:** NOT STARTED
+**Status:** DONE (2026-12-09)
 **Files:** `bench/gc.mjs`, `bench/gc.sh`
 **Implementation:** record GC count, pause, RPS and p99 per 100k requests on the current commit. Record the RX-04 compat rate.
-- [ ] Baseline table in `## Decisions`. proof: `bench/gc.sh` — feeds AC-7, AC-8.
+- [x] Baseline table in `## Decisions`. proof: `bench/gc.sh` — feeds AC-7, AC-8.
 
 #### Phase 2: Slab and generation ids
 **Status:** NOT STARTED
@@ -76,3 +76,15 @@ Owner guidance reviewed point by point:
 
 - 2026-12-09 (agent): new PRD, not edits to RX-02/03. RX-02 needs the facade shapes first, and RX-04 gives the regression baseline.
 - 2026-12-09 (agent): expected RPS gain is small. GC is 2.1% of CPU today. The main win is fewer GC pauses and a lower p99. If AC-7 fails, record the numbers here and do not hide them.
+- 2026-12-09 (agent): Phase 1 baseline on commit `2ecbe54` (`bench/gc.sh shim`; GC via `PerformanceObserver` on `gc`, counted after warmup, normalized per 100k requests). Compat rate before RX-06: 1259/1261.
+
+shim: AMD Ryzen 9 5900X 12-Core Processor, load 17.6; oha -c 500 -z 30s -w, 3 runs
+
+| Run | Requests | RPS | p99 (ms) | GC events / 100k | GC pause ms / 100k | JS calls | non-200 + errors |
+|---|---|---|---|---|---|---|---|
+| 1 | 971083 | 32348 | 22.1 | 67.9 | 68.6 | 971083 | 0 |
+| 2 | 802253 | 26721 | 30.0 | 71.4 | 84.9 | 802253 | 0 |
+| 3 | 815055 | 27153 | 31.6 | 69.9 | 87.4 | 815055 | 0 |
+| **median** | | 27153 | 30.0 | 69.9 | 84.9 | 815055 | |
+
+  `bench/gc.sh rust-only` smoke (DUR=3): 440,407 static + preflight requests, 0 JS calls, 0 GC events (AC-6 already holds from RX-03; full run at Phase 4).
