@@ -14,7 +14,8 @@
       "!test/express-compat/examples",
       "!test/native/fixtures",
       "!bench/public",
-      "!docs"
+      "!docs",
+      "!.claude"
     ]
   },
   "formatter": {
