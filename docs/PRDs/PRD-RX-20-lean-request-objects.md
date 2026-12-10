@@ -1,6 +1,6 @@
 # PRD-RX-20 — Lean Request Objects and Corked Writes (Layer 4)
 
-**Status:** IN PROGRESS (Phases 1–2 done; Phase 3 waits for the RX-13 suite)
+**Status:** IN PROGRESS (Phases 1–3 run; AC-1/AC-2 miss 0.6x fulmine, carried by RX-21)
 **Priority:** P1 — the goal is beating `fulmine.js`, and JS-handled routes lose most: hello 0.39x and JSON POST 0.42x of fulmine (AC-1, AC-2 open). This PRD's profile is also the go/no-go input for RX-21.
 **Complexity:** 6 (MEDIUM) — 6–10 files (+2), object lifetime across Rust and V8 (+2), compat-suite regression risk (+2 judged); risk override: HIGH review, because a lifetime bug in request objects can leak one request's data into another (security boundary).
 **Owner:** Agent
@@ -31,8 +31,8 @@ fulmine's speed comes from work that does not happen: no `Readable`, no `Writabl
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: hello RPS is ≥0.6x `fulmine.js` in the same interleaved run, one process each (0.39x today). proof: `npm run bench -- hello` — Evidence: pending.
-- [ ] AC-2 [local]: JSON POST RPS is ≥0.6x `fulmine.js` in the same run (0.42x today). proof: `npm run bench -- json-post` — Evidence: pending.
+- [ ] AC-1 [local]: hello RPS is ≥0.6x `fulmine.js` in the same interleaved run, one process each (0.39x today). proof: `npm run bench -- hello` — Evidence: ❌ official `npm run bench` 2026-12-09 at `bed6917`: hello 44,820 RPS vs fulmine 93,311 = 0.48x (was 0.39x; 2.06x express). Open: the remaining gap is the hop (24% of the JS thread), RX-21.
+- [ ] AC-2 [local]: JSON POST RPS is ≥0.6x `fulmine.js` in the same run (0.42x today). proof: `npm run bench -- json-post` — Evidence: ❌ official `npm run bench` 2026-12-09 at `bed6917`: json-post@4c 28,792 vs 59,999 = 0.48x; @1c 16,473 vs 56,222 = 0.29x. Open, RX-21.
 - [x] AC-3 [local]: A route that never reads the body creates no `Readable` state, and a route that answers with `res.json()` creates no `Writable` state. proof: `node --test test/integration/lazy.test.mjs` — Evidence: 2026-12-09 `1c1ca88` + this commit, `lazy.test.mjs` AC-3 red before (`[true, true]`), green after; `res` is an EventEmitter facade, so `_writableState` never exists.
 - [x] AC-4 [local]: The vendored Express suite still passes 1259/1261, and the integration tests pass on both targets. proof: `node scripts/compat-report.mjs && npm test` — Evidence: 2026-12-09 at `c160ef5`: compat 1259/1261; `npm test` 121/121 express-rs, 108/108 express.
 - [x] AC-5 [local]: A handler that keeps `req` and `res` after the response ends (`setTimeout(() => [req.params, req.headers, res.locals])`) never sees another request's data under 1,000 parallel requests. proof: `node --test test/integration/lifetime.test.mjs` — Evidence: 2026-12-09 `lifetime.test.mjs` 1,000-parallel test passes (ids, params, headers and locals each match their own request).
@@ -67,6 +67,6 @@ fulmine's speed comes from work that does not happen: no `Readable`, no `Writabl
 - [x] Lazy objects, no leak, no regression. proof: `node --test test/integration/lazy.test.mjs test/integration/lifetime.test.mjs && node scripts/compat-report.mjs && npm test` — covers AC-3, AC-4, AC-5.
 
 #### Phase 3: Measure against fulmine
-**Status:** NOT STARTED
+**Status:** DONE (targets missed, recorded)
 **Files:** `docs/performance-log.md`, `docs/functional-requirements.md`
-- [ ] Rows recorded and the hop share re-measured for RX-21. proof: `npm run bench -- hello json-post && node bench/profile-top.mjs hello` — covers AC-1, AC-2.
+- [x] Rows recorded and the hop share re-measured for RX-21. proof: `npm run bench -- hello json-post && node bench/profile-top.mjs hello` — covers AC-1, AC-2.
