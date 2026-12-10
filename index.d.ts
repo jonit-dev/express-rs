@@ -59,8 +59,17 @@ export declare class Request {
 }
 
 export declare class RustServer {
-  /** `timeout_ms`: a handler that has not replied by then gets a 500. */
+  /** `timeout_ms`: a handler that has not replied by then gets a 500 (none by default, as Node). */
   constructor(timeoutMs?: number | undefined | null)
+  /**
+   * Node's `keepAliveTimeout`, `keepAliveTimeoutBuffer`, `headersTimeout`, `requestTimeout`
+   * (ms, 0 = off). Applies to open connections too.
+   */
+  setTimeoutMs(name: string, ms: number): void
+  /** `server.closeIdleConnections()`: closes keep-alive connections with no request in flight. */
+  closeIdleConnections(): void
+  /** `server.closeAllConnections()`: drops every connection, in-flight requests included. */
+  closeAllConnections(): void
   addRoute(method: string, path: string, handler: Handler): void
   /** Handler for every request no route matched (the Express shim's single entry point). */
   setFallback(handler: Handler): void

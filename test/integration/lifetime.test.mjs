@@ -34,7 +34,12 @@ test('200 listen/close cycles on one port: no EADDRINUSE, threads stay bounded',
   const { express } = await import('./_target.mjs')
   const { readFileSync } = await import('node:fs')
   const threads = () => Number(/Threads:\s+(\d+)/.exec(readFileSync('/proc/self/status', 'utf8'))[1])
-  const port = 20000 + ((process.pid + 7) % 20000)
+  // A port the OS just handed out: a fixed one can collide with another test's ephemeral port.
+  const { createServer } = await import('node:net')
+  const probe = createServer().listen(0, '127.0.0.1')
+  await new Promise((resolve) => probe.once('listening', resolve))
+  const { port } = probe.address()
+  await new Promise((resolve) => probe.close(resolve))
   const app = express()
   app.get('/', (req, res) => res.send('ok'))
   let peak = 0

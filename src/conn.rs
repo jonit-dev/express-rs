@@ -1,0 +1,269 @@
+//! RX-09: one connection's lifecycle as Node's `http.Server` runs it: `keepAliveTimeout` (+
+//! `keepAliveTimeoutBuffer`) on an idle keep-alive connection, `headersTimeout` from the first
+//! byte of a request head, `requestTimeout` for the whole request (see `upload.rs`), and the
+//! server-wide `close()`, `closeIdleConnections()` and `closeAllConnections()` signals.
+use std::{
+  io,
+  pin::Pin,
+  sync::{
+    atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    Arc, OnceLock,
+  },
+  task::{Context, Poll},
+  time::Duration,
+};
+
+use tokio::{
+  io::{AsyncRead, AsyncWrite, ReadBuf},
+  net::TcpStream,
+  sync::{watch, Notify},
+  time::Instant,
+};
+
+/// Node's server timeouts in ms; 0 disables one. Read at each check, so a change applies at once.
+pub struct Timeouts {
+  pub keep_alive: AtomicU32,
+  pub keep_alive_buffer: AtomicU32,
+  pub headers: AtomicU32,
+  pub request: AtomicU32,
+}
+
+impl Default for Timeouts {
+  fn default() -> Self {
+    Self {
+      keep_alive: AtomicU32::new(5_000),
+      keep_alive_buffer: AtomicU32::new(1_000),
+      headers: AtomicU32::new(60_000),
+      request: AtomicU32::new(300_000),
+    }
+  }
+}
+
+impl Timeouts {
+  fn ms(v: &AtomicU32) -> Option<Duration> {
+    Some(v.load(Ordering::Relaxed))
+      .filter(|&ms| ms > 0)
+      .map(|ms| Duration::from_millis(ms as u64))
+  }
+
+  /// The request deadline from now, or None when `requestTimeout` is 0.
+  pub fn request(&self) -> Option<Duration> {
+    Self::ms(&self.request)
+  }
+}
+
+/// Server-wide signals. Counters, so each call reaches the connections open at that moment.
+#[derive(Default)]
+pub struct Lifecycle {
+  pub stop: watch::Sender<bool>,
+  pub close_idle: watch::Sender<u64>,
+  pub close_all: watch::Sender<u64>,
+  /// Open connections; the server drains when it reaches 0 after `stop`.
+  pub live: watch::Sender<usize>,
+}
+
+/// Coarse monotonic ms, shared by every connection.
+fn now_ms() -> u64 {
+  static BASE: OnceLock<Instant> = OnceLock::new();
+  BASE.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// What the watchdog of one connection needs to know.
+pub struct ConnState {
+  /// Last time bytes moved either way.
+  last: AtomicU64,
+  /// When the current request head began (0: none in progress).
+  head_start: AtomicU64,
+  /// Requests in flight on this connection.
+  active: AtomicUsize,
+  idle: Notify,
+  /// Ends the connection at once (`requestTimeout` from the body reader).
+  pub kill: Notify,
+}
+
+impl ConnState {
+  fn new() -> Arc<Self> {
+    let now = now_ms();
+    Arc::new(Self {
+      last: AtomicU64::new(now),
+      // A fresh connection is waiting for its first head: headersTimeout applies, as in Node.
+      head_start: AtomicU64::new(now),
+      active: AtomicUsize::new(0),
+      idle: Notify::new(),
+      kill: Notify::new(),
+    })
+  }
+}
+
+/// Held while a request is in flight; moves into a streamed body (as the abort guard does).
+pub struct Active(Arc<ConnState>);
+
+impl Active {
+  pub fn new(st: &Arc<ConnState>) -> Self {
+    st.active.fetch_add(1, Ordering::AcqRel);
+    st.head_start.store(0, Ordering::Release);
+    Self(st.clone())
+  }
+}
+
+impl Drop for Active {
+  fn drop(&mut self) {
+    self.0.last.store(now_ms(), Ordering::Release);
+    if self.0.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+      self.0.idle.notify_one();
+    }
+  }
+}
+
+/// The TCP stream, noting when bytes move (for the idle and head timers).
+pub struct Tracked {
+  io: TcpStream,
+  st: Arc<ConnState>,
+}
+
+impl AsyncRead for Tracked {
+  fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    let before = buf.filled().len();
+    let res = Pin::new(&mut self.io).poll_read(cx, buf);
+    if matches!(res, Poll::Ready(Ok(()))) && buf.filled().len() > before {
+      let now = now_ms();
+      self.st.last.store(now, Ordering::Release);
+      if self.st.active.load(Ordering::Acquire) == 0 {
+        let _ = self
+          .st
+          .head_start
+          .compare_exchange(0, now, Ordering::AcqRel, Ordering::Relaxed);
+      }
+    }
+    res
+  }
+}
+
+impl AsyncWrite for Tracked {
+  fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    let res = Pin::new(&mut self.io).poll_write(cx, buf);
+    if matches!(res, Poll::Ready(Ok(n)) if n > 0) {
+      self.st.last.store(now_ms(), Ordering::Release);
+    }
+    res
+  }
+
+  fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.io).poll_flush(cx)
+  }
+
+  fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.io).poll_shutdown(cx)
+  }
+}
+
+/// `requestTimeout` for a streamed body: past `at`, the connection is dropped.
+pub struct Deadline {
+  pub at: Instant,
+  pub conn: Arc<ConnState>,
+}
+
+pub fn track(io: TcpStream) -> (Tracked, Arc<ConnState>) {
+  let st = ConnState::new();
+  (Tracked { io, st: st.clone() }, st)
+}
+
+/// What the watchdog found when its timer fired.
+enum Expired {
+  /// Idle keep-alive past `keepAliveTimeout`: close gracefully.
+  KeepAlive,
+  /// A head still incomplete past `headersTimeout`: drop the connection.
+  Headers,
+}
+
+impl ConnState {
+  /// The next moment a timer could expire, or None while a request is in flight.
+  fn deadline(&self, t: &Timeouts) -> Option<Instant> {
+    if self.active.load(Ordering::Acquire) > 0 {
+      return None;
+    }
+    let now = now_ms();
+    let at = |from: u64, d: Duration| from + d.as_millis() as u64;
+    let head = self.head_start.load(Ordering::Acquire);
+    let headers = Timeouts::ms(&t.headers);
+    let due = if head > 0 {
+      headers.map(|d| at(head, d))
+    } else {
+      let ka = Timeouts::ms(&t.keep_alive).map(|d| {
+        at(
+          self.last.load(Ordering::Acquire),
+          d + Duration::from_millis(t.keep_alive_buffer.load(Ordering::Relaxed) as u64),
+        )
+      });
+      // Bytes may start a head while we sleep: wake within headersTimeout to re-check.
+      [ka, headers.map(|d| at(now, d))].into_iter().flatten().min()
+    }?;
+    Some(Instant::now() + Duration::from_millis(due.saturating_sub(now)))
+  }
+
+  fn expired(&self, t: &Timeouts) -> Option<Expired> {
+    if self.active.load(Ordering::Acquire) > 0 {
+      return None;
+    }
+    let now = now_ms();
+    let head = self.head_start.load(Ordering::Acquire);
+    if head > 0 {
+      return Timeouts::ms(&t.headers)
+        .filter(|d| now >= head + d.as_millis() as u64)
+        .map(|_| Expired::Headers);
+    }
+    let ka = Timeouts::ms(&t.keep_alive)?.as_millis() as u64 + t.keep_alive_buffer.load(Ordering::Relaxed) as u64;
+    (now >= self.last.load(Ordering::Acquire) + ka).then_some(Expired::KeepAlive)
+  }
+}
+
+/// Drives one hyper connection until it ends, applying the timers and the server signals.
+/// `graceful`: hyper's `graceful_shutdown` (finish the request in flight, then close; an idle
+/// connection closes at once).
+pub async fn serve<C, G>(conn: C, graceful: G, st: Arc<ConnState>, t: Arc<Timeouts>, life: Arc<Lifecycle>)
+where
+  C: std::future::Future,
+  G: Fn(Pin<&mut C>),
+{
+  tokio::pin!(conn);
+  let (mut stop, mut idle_close, mut close_all) = (
+    life.stop.subscribe(),
+    life.close_idle.subscribe(),
+    life.close_all.subscribe(),
+  );
+  let mut closing = false;
+  if *stop.borrow_and_update() {
+    closing = true;
+    graceful(conn.as_mut());
+  }
+  loop {
+    let deadline = st.deadline(&t).filter(|_| !closing);
+    tokio::select! {
+      _ = conn.as_mut() => break,
+      _ = close_all.changed() => break,
+      _ = st.kill.notified() => break,
+      _ = stop.changed(), if !closing => {
+        closing = true;
+        graceful(conn.as_mut());
+      }
+      _ = idle_close.changed() => {
+        if st.active.load(Ordering::Acquire) == 0 {
+          closing = true;
+          graceful(conn.as_mut());
+        }
+      }
+      _ = st.idle.notified() => {}
+      _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+        match st.expired(&t) {
+          Some(Expired::Headers) => break,
+          Some(Expired::KeepAlive) => {
+            closing = true;
+            graceful(conn.as_mut());
+          }
+          None => {}
+        }
+      }
+    }
+  }
+  life.live.send_modify(|n| *n -= 1);
+}

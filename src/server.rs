@@ -18,16 +18,17 @@ use hyper::{
 };
 use hyper_util::{
   rt::{TokioExecutor, TokioIo},
-  server::{conn::auto, graceful::GracefulShutdown},
+  server::conn::auto,
 };
 use napi::{
   bindgen_prelude::*,
   threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use napi_derive::napi;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 
 use crate::{
+  conn::{self, Active, ConnState, Deadline, Lifecycle, Timeouts},
   native::{
     body::{self as body_stage, BodySpec},
     compress::{Choice, CompressSpec, Compressor},
@@ -121,7 +122,9 @@ struct Shared {
   native: Native,
   // Cleared on close so the TSFNs release the Node event loop.
   handlers: RwLock<Vec<Handler>>,
-  timeout: Duration,
+  /// A handler that has not replied by then gets a 500 (bridge benchmarks only; Node has none).
+  timeout: Option<Duration>,
+  timeouts: Arc<Timeouts>,
 }
 
 #[napi]
@@ -130,18 +133,17 @@ pub struct RustServer {
   handlers: Vec<Handler>,
   fallback: Option<usize>,
   native: Native,
-  timeout: Duration,
+  timeout: Option<Duration>,
+  timeouts: Arc<Timeouts>,
   shared: Option<Arc<Shared>>,
-  shutdown: Option<watch::Sender<bool>>,
+  life: Option<Arc<Lifecycle>>,
   /// Fires once the accept loop has dropped the listener (port free).
   closed: Option<mpsc::Receiver<()>>,
-  /// True once graceful shutdown has finished every connection.
-  drained: Option<watch::Receiver<bool>>,
 }
 
 #[napi]
 impl RustServer {
-  /// `timeout_ms`: a handler that has not replied by then gets a 500.
+  /// `timeout_ms`: a handler that has not replied by then gets a 500 (none by default, as Node).
   #[napi(constructor, catch_unwind)]
   pub fn new(timeout_ms: Option<u32>) -> Self {
     Self {
@@ -149,11 +151,43 @@ impl RustServer {
       handlers: Vec::new(),
       fallback: None,
       native: Native::default(),
-      timeout: Duration::from_millis(timeout_ms.unwrap_or(300_000) as u64),
+      timeout: timeout_ms.map(|ms| Duration::from_millis(ms as u64)),
+      timeouts: Default::default(),
       shared: None,
-      shutdown: None,
+      life: None,
       closed: None,
-      drained: None,
+    }
+  }
+
+  /// Node's `keepAliveTimeout`, `keepAliveTimeoutBuffer`, `headersTimeout`, `requestTimeout`
+  /// (ms, 0 = off). Applies to open connections too.
+  #[napi(catch_unwind)]
+  pub fn set_timeout_ms(&self, name: String, ms: u32) -> Result<()> {
+    let t = &self.timeouts;
+    let slot = match name.as_str() {
+      "keepAliveTimeout" => &t.keep_alive,
+      "keepAliveTimeoutBuffer" => &t.keep_alive_buffer,
+      "headersTimeout" => &t.headers,
+      "requestTimeout" => &t.request,
+      _ => return Err(Error::from_reason(format!("unknown timeout {name}"))),
+    };
+    slot.store(ms, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+  }
+
+  /// `server.closeIdleConnections()`: closes keep-alive connections with no request in flight.
+  #[napi(catch_unwind)]
+  pub fn close_idle_connections(&self) {
+    if let Some(life) = &self.life {
+      life.close_idle.send_modify(|n| *n += 1);
+    }
+  }
+
+  /// `server.closeAllConnections()`: drops every connection, in-flight requests included.
+  #[napi(catch_unwind)]
+  pub fn close_all_connections(&self) {
+    if let Some(life) = &self.life {
+      life.close_all.send_modify(|n| *n += 1);
     }
   }
 
@@ -248,19 +282,18 @@ impl RustServer {
       native: std::mem::take(&mut self.native),
       handlers: RwLock::new(std::mem::take(&mut self.handlers)),
       timeout: self.timeout,
+      timeouts: self.timeouts.clone(),
     });
-    let (tx, rx) = watch::channel(false);
+    let life = Arc::new(Lifecycle::default());
     let (closed_tx, closed_rx) = mpsc::channel();
-    let (drained_tx, drained_rx) = watch::channel(false);
     let listener = {
       let _guard = runtime().enter();
       tokio::net::TcpListener::from_std(std_listener)?
     };
-    runtime().spawn(accept_loop(listener, shared.clone(), rx, closed_tx, drained_tx));
+    runtime().spawn(accept_loop(listener, shared.clone(), life.clone(), closed_tx));
     self.shared = Some(shared);
-    self.shutdown = Some(tx);
+    self.life = Some(life);
     self.closed = Some(closed_rx);
-    self.drained = Some(drained_rx);
     Ok(info)
   }
 
@@ -280,12 +313,13 @@ impl RustServer {
   /// Calls `cb` once every connection has finished after `close()` (at once if never listening).
   #[napi(catch_unwind)]
   pub fn on_drained(&self, cb: Notify) {
-    let Some(mut drained) = self.drained.clone() else {
+    let Some(life) = &self.life else {
       cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
       return;
     };
+    let mut live = life.live.subscribe();
     runtime().spawn(async move {
-      let _ = drained.wait_for(|done| *done).await;
+      let _ = live.wait_for(|n| *n == 0).await;
       cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
     });
   }
@@ -293,8 +327,8 @@ impl RustServer {
   #[napi(catch_unwind)]
   pub fn close(&mut self) {
     self.handlers.clear();
-    if let Some(tx) = self.shutdown.take() {
-      let _ = tx.send(true);
+    if let Some(life) = &self.life {
+      life.stop.send_replace(true);
     }
     if let Some(shared) = self.shared.take() {
       panic::write(&shared.handlers).clear();
@@ -326,34 +360,30 @@ fn to_matchit(path: &str) -> String {
 async fn accept_loop(
   listener: tokio::net::TcpListener,
   shared: Arc<Shared>,
-  mut stop: watch::Receiver<bool>,
+  life: Arc<Lifecycle>,
   closed: mpsc::Sender<()>,
-  drained: watch::Sender<bool>,
 ) {
-  let graceful = GracefulShutdown::new();
+  let mut stop = life.stop.subscribe();
   loop {
     tokio::select! {
-      _ = stop.changed() => break,
+      _ = stop.wait_for(|s| *s) => break,
       accepted = listener.accept() => {
         let Ok((stream, peer)) = accepted else { continue };
         let _ = stream.set_nodelay(true);
-        let shared = shared.clone();
-        let svc = service_fn(move |req| guarded(handle(shared.clone(), peer, req)));
+        let (io, st) = conn::track(stream);
+        let (sh, st2) = (shared.clone(), st.clone());
+        let svc = service_fn(move |req| guarded(handle(sh.clone(), st2.clone(), peer, req)));
         let conn = auto::Builder::new(TokioExecutor::new())
-          .serve_connection(TokioIo::new(stream), svc)
+          .serve_connection(TokioIo::new(io), svc)
           .into_owned();
-        let conn = graceful.watch(conn);
-        tokio::spawn(async move {
-          let _ = conn.await;
-        });
+        life.live.send_modify(|n| *n += 1);
+        // Like Node 19+ server.close(): in-flight requests finish, idle keep-alive closes now.
+        tokio::spawn(conn::serve(conn, |c| c.graceful_shutdown(), st, shared.timeouts.clone(), life.clone()));
       }
     }
   }
   drop(listener);
   let _ = closed.send(());
-  // Like Node 19+ server.close(): finish in-flight requests, close idle keep-alive connections.
-  graceful.shutdown().await;
-  let _ = drained.send(true);
 }
 
 /// A panic while serving one request answers that client with 500; the connection task,
@@ -367,7 +397,13 @@ async fn guarded(fut: impl Future<Output = io::Result<Response<ResBody>>>) -> io
   }
 }
 
-async fn handle(shared: Arc<Shared>, peer: SocketAddr, req: hyper::Request<Incoming>) -> io::Result<Response<ResBody>> {
+async fn handle(
+  shared: Arc<Shared>,
+  st: Arc<ConnState>,
+  peer: SocketAddr,
+  req: hyper::Request<Incoming>,
+) -> io::Result<Response<ResBody>> {
+  let active = Active::new(&st);
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
   let (parts, body) = req.into_parts();
@@ -391,7 +427,7 @@ async fn handle(shared: Arc<Shared>, peer: SocketAddr, req: hyper::Request<Incom
   let Some((idx, params)) = found.or_else(|| shared.fallback.map(|f| (f, Vec::new()))) else {
     return Ok(left(plain(StatusCode::NOT_FOUND, "Not Found")));
   };
-  let Some(body) = take_small_body(&shared, &parts, body).await? else {
+  let Some(body) = take_small_body(&shared, &st, &parts, body).await? else {
     return Ok(left(plain(StatusCode::REQUEST_TIMEOUT, "Request Timeout")));
   };
   let choice = shared.native.compressor().map(|_| Compressor::choose(&parts));
@@ -401,6 +437,7 @@ async fn handle(shared: Arc<Shared>, peer: SocketAddr, req: hyper::Request<Incom
   let mut guard = AbortGuard {
     slot: Default::default(),
     armed: true,
+    _active: active,
   };
   let status = {
     let handlers = panic::read(&shared.handlers);
@@ -420,7 +457,13 @@ async fn handle(shared: Arc<Shared>, peer: SocketAddr, req: hyper::Request<Incom
 
   // A dropped sender (handler threw) or a timeout (handler never replied) both become 500.
   // The timeout covers the head only: a stream lives until the client or the handler ends it.
-  let outcome = match tokio::time::timeout(shared.timeout, rx).await {
+  let reply = async {
+    match shared.timeout {
+      Some(t) => tokio::time::timeout(t, rx).await,
+      None => Ok(rx.await),
+    }
+  };
+  let outcome = match reply.await {
     Ok(Ok(Outcome::Stream(head, rx))) => {
       return Ok(stream_response(&shared, choice.as_ref(), head_req, head, rx, guard))
     }
@@ -465,22 +508,35 @@ fn stream_response(
 
 /// Reads the whole body now when a body stage wants it; otherwise leaves it to stream.
 /// None: the body did not arrive within the request timeout (Node answers 408 too).
+/// The body JS will see. `requestTimeout` bounds it: a buffered body past it gets 408, a
+/// streamed one drops the connection (see `upload.rs`).
 async fn take_small_body(
   shared: &Shared,
+  st: &Arc<ConnState>,
   parts: &hyper::http::request::Parts,
   body: Incoming,
 ) -> io::Result<Option<RequestBody>> {
+  let limit = shared.timeouts.request();
   if !body_stage::wants(&shared.native.bodies, parts) {
     return Ok(Some(RequestBody {
       stream: Some(body),
       buffered: None,
+      deadline: limit.map(|d| Deadline {
+        at: tokio::time::Instant::now() + d,
+        conn: st.clone(),
+      }),
     }));
   }
-  match tokio::time::timeout(shared.timeout, body.collect()).await {
+  let collected = match limit {
+    Some(d) => tokio::time::timeout(d, body.collect()).await,
+    None => Ok(body.collect().await),
+  };
+  match collected {
     Err(_) => Ok(None),
     Ok(Ok(collected)) => Ok(Some(RequestBody {
       stream: None,
       buffered: Some(collected.to_bytes()),
+      deadline: None,
     })),
     Ok(Err(e)) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, e)),
   }

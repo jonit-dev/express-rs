@@ -1,0 +1,118 @@
+// RX-09: server.close() drains, does not block, and can be forced; SIGTERM shutdown exits clean.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import http from 'node:http'
+import net from 'node:net'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { express, isExpress } from './_target.mjs'
+
+function listen(app) {
+  return new Promise((resolve) => {
+    const server = app.listen(0, '127.0.0.1', () => resolve(server))
+  })
+}
+
+function get(port, path) {
+  return new Promise((resolve, reject) => {
+    http
+      .get({ port, host: '127.0.0.1', path, agent: false }, (res) => {
+        let body = ''
+        res.on('data', (c) => {
+          body += c
+        })
+        res.on('end', () => resolve({ status: res.statusCode, body, at: performance.now() }))
+      })
+      .on('error', reject)
+  })
+}
+
+function refused(port) {
+  return new Promise((resolve) => {
+    const s = net.connect(port, '127.0.0.1')
+    s.on('connect', () => {
+      s.destroy()
+      resolve(false)
+    })
+    s.on('error', (e) => resolve(e.code === 'ECONNREFUSED'))
+  })
+}
+
+test('AC-1/AC-2: close() returns at once, refuses new connections, drains the in-flight request, then calls back', async () => {
+  const app = express()
+  app.get('/slow', async (req, res) => {
+    await sleep(300)
+    res.send('done')
+  })
+  const server = await listen(app)
+  const { port } = server.address()
+  const inflight = get(port, '/slow')
+  await sleep(50)
+  let closedAt = 0
+  const t0 = performance.now()
+  server.close(() => {
+    closedAt = performance.now()
+  })
+  const took = performance.now() - t0
+  assert.ok(took < 5, `close() blocked ${took.toFixed(2)} ms`)
+  assert.equal(await refused(port), true, 'a new connection is refused')
+  const r = await inflight
+  assert.deepEqual([r.status, r.body], [200, 'done'])
+  await sleep(100)
+  assert.ok(closedAt >= r.at - 5, 'close callback ran after the in-flight response')
+})
+
+test('AC-3: closeAllConnections() ends a stuck request and an SSE stream; each res emits close, then server close', async () => {
+  const closes = []
+  const app = express()
+  app.get('/stuck', (req, res) => {
+    res.on('close', () => closes.push('stuck'))
+  })
+  app.get('/sse', (req, res) => {
+    res.on('close', () => closes.push('sse'))
+    res.setHeader('content-type', 'text/event-stream')
+    res.write('data: x\n\n')
+  })
+  const server = await listen(app)
+  const { port } = server.address()
+  const ignore = (p) => p.catch(() => {})
+  ignore(get(port, '/stuck'))
+  await new Promise((resolve) =>
+    http.get({ port, host: '127.0.0.1', path: '/sse', agent: false }, resolve).on('error', () => {}),
+  )
+  await sleep(50)
+  let serverClosed = false
+  server.close(() => {
+    serverClosed = true
+  })
+  await sleep(100)
+  assert.equal(serverClosed, false, 'close waits for the open requests')
+  server.closeAllConnections()
+  await sleep(200)
+  assert.deepEqual(closes.sort(), ['sse', 'stuck'])
+  assert.equal(serverClosed, true)
+})
+
+test('AC-5: SIGTERM → server.close(): the in-flight request succeeds and the process exits 0 soon after', async () => {
+  const lib = isExpress ? 'express' : fileURLToPath(new URL('../../lib/express.js', import.meta.url))
+  const code = `
+    const express = require(${JSON.stringify(lib)})
+    const app = express()
+    app.get('/slow', (req, res) => setTimeout(() => res.send('ok'), 300))
+    const server = app.listen(0, '127.0.0.1', () => console.log(String(server.address().port)))
+    process.on('SIGTERM', () => server.close())
+  `
+  const child = spawn(process.execPath, ['-e', code], { cwd: fileURLToPath(new URL('../..', import.meta.url)) })
+  const port = await new Promise((resolve) => child.stdout.once('data', (d) => resolve(Number(String(d).trim()))))
+  const exited = new Promise((resolve) => child.on('exit', (c) => resolve({ code: c, at: performance.now() })))
+  const inflight = get(port, '/slow')
+  await sleep(50)
+  child.kill('SIGTERM')
+  const r = await inflight
+  assert.deepEqual([r.status, r.body], [200, 'ok'])
+  const exit = await Promise.race([exited, sleep(3000).then(() => ({ code: 'still running' }))])
+  if (exit.code === 'still running') child.kill('SIGKILL')
+  assert.equal(exit.code, 0)
+  assert.ok(exit.at - r.at < 1000, `exited ${(exit.at - r.at).toFixed(0)} ms after the last response`)
+})

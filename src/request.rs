@@ -50,6 +50,8 @@ impl AbortSlot {
 pub struct AbortGuard {
   pub slot: Arc<Mutex<AbortSlot>>,
   pub armed: bool,
+  /// Keeps the connection's request count up while the response (or its stream) lives.
+  pub _active: crate::conn::Active,
 }
 
 impl Drop for AbortGuard {
@@ -104,6 +106,7 @@ pub enum Outcome {
 pub struct RequestBody {
   pub stream: Option<Incoming>,
   pub buffered: Option<Bytes>,
+  pub deadline: Option<crate::conn::Deadline>,
 }
 
 pub struct Reply {
@@ -161,7 +164,7 @@ impl Request {
       body: body
         .stream
         .filter(|b| !b.is_end_stream())
-        .map(|b| Upload::spawn(b, abort.clone())),
+        .map(|b| Upload::spawn(b, abort.clone(), body.deadline)),
       prebuffered: body.buffered,
       peer,
       abort,

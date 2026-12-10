@@ -15,7 +15,10 @@ use napi::{
 };
 use tokio::sync::{oneshot, Semaphore};
 
-use crate::request::{AbortSlot, BODY_STREAMS};
+use crate::{
+  conn::Deadline,
+  request::{AbortSlot, BODY_STREAMS},
+};
 
 pub const PREFETCH: usize = 64 * 1024;
 
@@ -33,11 +36,11 @@ pub struct Upload {
 }
 
 impl Upload {
-  pub fn spawn(body: Incoming, abort: Arc<Mutex<AbortSlot>>) -> Self {
+  pub fn spawn(body: Incoming, abort: Arc<Mutex<AbortSlot>>, deadline: Option<Deadline>) -> Self {
     let (sink_tx, sink_rx) = oneshot::channel();
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let pull = Arc::new(Semaphore::new(0));
-    tokio::spawn(run(body, abort, sink_rx, pull.clone(), cancel_rx));
+    tokio::spawn(run(body, abort, sink_rx, pull.clone(), cancel_rx, deadline));
     Self {
       sink: Some(sink_tx),
       pull,
@@ -66,12 +69,22 @@ async fn run(
   mut sink_rx: oneshot::Receiver<BodySink>,
   pull: Arc<Semaphore>,
   mut cancel: oneshot::Receiver<()>,
+  deadline: Option<Deadline>,
 ) {
+  let at = deadline.as_ref().map(|d| d.at);
   let (mut queue, mut queued, mut done, mut sink) = (VecDeque::<Item>::new(), 0usize, false, None);
   loop {
     tokio::select! {
       biased;
       _ = &mut cancel => return,
+      // requestTimeout: the body is still unfinished. Dropping the connection ends `body` with
+      // an error, which the next frame reports as a client gone.
+      _ = tokio::time::sleep_until(at.unwrap_or_else(tokio::time::Instant::now)), if !done && at.is_some() => {
+        if let Some(d) = &deadline {
+          d.conn.kill.notify_one();
+        }
+        return AbortSlot::fire(&abort);
+      }
       s = &mut sink_rx, if sink.is_none() => match s {
         Ok(s) => sink = Some(s),
         Err(_) => return,

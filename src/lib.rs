@@ -1,3 +1,4 @@
+mod conn;
 mod native;
 mod panic;
 mod request;
