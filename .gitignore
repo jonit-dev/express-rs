@@ -4,3 +4,4 @@ node_modules/
 compat-report*.json
 .claude/worktrees/
 .afk/
+bench/go-workloads/go-workloads

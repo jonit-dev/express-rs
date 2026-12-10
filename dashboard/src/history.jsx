@@ -1,16 +1,45 @@
 import { useEffect, useRef, useState } from 'react'
-import { fmtX, speedup } from './data.js'
+import { BASELINE_LABELS, fmtX, speedupVs } from './data.js'
 
 const H = 320
-const M = { l: 44, r: 16, t: 16, b: 52 }
-const COLORS = ['var(--s-static)', 'var(--s-json)', 'var(--s-api)', 'var(--s-bridge)']
-const KEYS = ['static', 'json', 'api', 'bridge']
-const NAMES = { static: 'Static asset', json: 'JSON POST echo', api: 'CORS + gzip + JSON', bridge: 'Bare bridge' }
+const M = { l: 44, r: 44, t: 16, b: 52 }
+
+const SERIES_ORDER = [
+  'hello',
+  'routes-1000',
+  'realistic-stack',
+  'static-br',
+  'static-gzip',
+  'json-post@1c',
+  'json-post@4c',
+  'api',
+  'static',
+  'json',
+  'bridge',
+]
+
+const SERIES_META = {
+  hello: { name: 'hello', color: 'var(--s-hello)' },
+  'routes-1000': { name: 'routes-1000', color: 'var(--s-routes)' },
+  'realistic-stack': { name: 'realistic-stack', color: 'var(--s-stack)' },
+  'static-br': { name: 'static-br', color: 'var(--s-br)' },
+  'static-gzip': { name: 'static-gzip', color: 'var(--s-gzip)' },
+  'json-post@1c': { name: 'json-post@1c', color: 'var(--s-post1)' },
+  'json-post@4c': { name: 'json-post@4c', color: 'var(--s-post4)' },
+  api: { name: 'CORS + gzip + JSON', color: 'var(--s-api)' },
+  static: { name: 'Static asset (legacy)', color: 'var(--s-static)' },
+  json: { name: 'JSON POST (legacy)', color: 'var(--s-json)' },
+  bridge: { name: 'Bare bridge (legacy)', color: 'var(--s-bridge)' },
+}
+
+const FALLBACK_COLORS = ['var(--rs)', 'var(--fulmine)', 'var(--go)', 'var(--s-api)', 'var(--s-json)']
+const metaOf = (k, idx) => SERIES_META[k] ?? { name: k, color: FALLBACK_COLORS[idx % FALLBACK_COLORS.length] }
 
 function useWidth() {
   const ref = useRef(null)
   const [w, setW] = useState(720)
   useEffect(() => {
+    if (!ref.current) return undefined
     const ro = new ResizeObserver(([e]) => setW(Math.max(280, e.contentRect.width)))
     ro.observe(ref.current)
     return () => ro.disconnect()
@@ -18,16 +47,40 @@ function useWidth() {
   return [ref, w]
 }
 
-const speedAt = (run, key) => {
-  const w = run.workloads.find((x) => x.key === key)
-  return w ? speedup(w) : null
+const speedAt = (run, key, baseline) => {
+  const w = run.workloads?.find((x) => x.key === key)
+  return w ? speedupVs(w, baseline) : null
 }
 
-const lastIndex = (runs, k) => runs.findLastIndex((r) => speedAt(r, k) != null)
-const lastValue = (runs, k) => speedAt(runs[lastIndex(runs, k)], k)
+function collectKeys(runs, baseline) {
+  const seen = new Set()
+  for (const r of runs) {
+    for (const w of r.workloads ?? []) {
+      if (speedupVs(w, baseline) != null) seen.add(w.key)
+    }
+  }
+  return [...seen].sort((a, b) => {
+    const ia = SERIES_ORDER.indexOf(a)
+    const ib = SERIES_ORDER.indexOf(b)
+    if (ia !== -1 && ib !== -1) return ia - ib
+    if (ia !== -1) return -1
+    if (ib !== -1) return 1
+    return a.localeCompare(b)
+  })
+}
+
+function yTicks(yMax) {
+  const step = yMax > 12 ? Math.ceil(yMax / 6) : yMax > 8 ? 2 : 1
+  const out = []
+  for (let t = 0; t <= yMax; t += step) out.push(t)
+  if (out.at(-1) !== yMax) out.push(yMax)
+  return out
+}
 
 function Axes({ x, y, yMax, runs, width }) {
-  const ticks = Array.from({ length: yMax + 1 }, (_, i) => i)
+  const ticks = yTicks(yMax)
+  const spacing = runs.length > 1 ? (width - M.l - M.r) / (runs.length - 1) : width
+  const stride = spacing < 56 ? Math.ceil(56 / Math.max(spacing, 1)) : 1
   return (
     <g className="axes">
       {ticks.map((t) => (
@@ -36,50 +89,55 @@ function Axes({ x, y, yMax, runs, width }) {
           <text x={M.l - 8} y={y(t) + 4} textAnchor="end">{`${t}x`}</text>
         </g>
       ))}
-      {runs.map((r, i) => (
-        <text key={r.recordedAt} x={x(i)} y={H - M.b + 20} textAnchor="middle">
-          <tspan>{r.commit}</tspan>
-          <tspan x={x(i)} dy="15" className="sub">
-            {r.date}
-          </tspan>
-        </text>
-      ))}
+      {runs.map((r, i) =>
+        i % stride === 0 || i === runs.length - 1 ? (
+          <text key={r.recordedAt} x={x(i)} y={H - M.b + 20} textAnchor="middle">
+            <tspan>{r.commit}</tspan>
+            <tspan x={x(i)} dy="15" className="sub">
+              {r.date.slice(5)}
+            </tspan>
+          </text>
+        ) : null,
+      )}
     </g>
   )
 }
 
-function Series({ k, i, runs, x, y, below }) {
-  const pts = runs.map((r, j) => [j, speedAt(r, k)]).filter(([, v]) => v != null)
+function Series({ k, color, runs, baseline, x, y, dy }) {
+  const pts = runs.map((r, j) => [j, speedAt(r, k, baseline)]).filter(([, v]) => v != null)
+  if (!pts.length) return null
   const d = pts.map(([j, v], n) => `${n ? 'L' : 'M'}${x(j)},${y(v)}`).join('')
   const [lj, lv] = pts.at(-1)
   return (
-    <g className="series" style={{ color: COLORS[i] }}>
+    <g className="series" style={{ color }}>
       {pts.length > 1 && (
         <path d={d} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
       )}
       {pts.map(([j, v]) => (
-        <circle key={j} cx={x(j)} cy={y(v)} r="4.5" fill="currentColor" stroke="var(--surface)" strokeWidth="2" />
+        <circle key={j} cx={x(j)} cy={y(v)} r="4" fill="currentColor" stroke="var(--surface)" strokeWidth="2" />
       ))}
-      <text className="end-label" x={x(lj) + 10} y={y(lv) + (below ? 19 : 4)}>
+      <text className="end-label" x={x(lj) + 8} y={y(lv) + dy}>
         {fmtX(lv)}
       </text>
     </g>
   )
 }
 
-function Tip({ run, at, width }) {
+function Tip({ run, keys, baseline, at, width }) {
   const left = at > width / 2 ? { right: width - at + 12 } : { left: at + 12 }
   return (
     <div className="tip" style={{ ...left, top: M.t }}>
       <p className="tip-head">
         <code>{run.commit}</code> {run.date}
       </p>
-      {KEYS.map((k, i) => {
-        const v = speedAt(run, k)
-        return v == null ? null : (
+      {keys.map((k, i) => {
+        const v = speedAt(run, k, baseline)
+        if (v == null) return null
+        const m = metaOf(k, i)
+        return (
           <p className="tip-row" key={k}>
-            <i className="line-key" style={{ background: COLORS[i] }} />
-            <strong>{fmtX(v)}</strong> <span>{NAMES[k]}</span>
+            <i className="line-key" style={{ background: m.color }} />
+            <strong>{fmtX(v)}</strong> <span>{m.name}</span>
           </p>
         )
       })}
@@ -88,20 +146,45 @@ function Tip({ run, at, width }) {
   )
 }
 
-export function HistoryChart({ runs }) {
+function computeLabelOffsets(keys, runs, baseline, y) {
+  const ends = keys
+    .map((k) => {
+      const idx = runs.findLastIndex((r) => speedAt(r, k, baseline) != null)
+      const val = idx >= 0 ? speedAt(runs[idx], k, baseline) : null
+      return [k, idx, val != null ? y(val) : 0]
+    })
+    .sort((a, b) => a[1] - b[1] || a[2] - b[2])
+  const offsets = new Map()
+  const prevByRun = new Map()
+  for (const [k, idx, py] of ends) {
+    const prevY = prevByRun.get(idx)
+    const shiftedY = prevY != null && py - prevY < 13 ? prevY + 13 : py
+    prevByRun.set(idx, shiftedY)
+    offsets.set(k, shiftedY - py + 4)
+  }
+  return offsets
+}
+
+export function HistoryChart({ runs, baseline = 'express' }) {
   const [ref, width] = useWidth()
   const [hover, setHover] = useState(null)
-  const yMax = Math.ceil(Math.max(...runs.flatMap((r) => KEYS.map((k) => speedAt(r, k) ?? 0))))
-  const x = (i) => M.l + (runs.length === 1 ? 0.5 : 0.08 + (0.84 * i) / (runs.length - 1)) * (width - M.l - M.r)
+  const activeRuns = runs.filter((r) => r.workloads?.some((w) => speedupVs(w, baseline) != null))
+  if (!activeRuns.length) {
+    return (
+      <div className="history" ref={ref}>
+        <p className="empty-state">No recorded runs have a {BASELINE_LABELS[baseline]} baseline yet.</p>
+      </div>
+    )
+  }
+  const keys = collectKeys(activeRuns, baseline)
+  const yMax = Math.ceil(Math.max(1.5, ...activeRuns.flatMap((r) => keys.map((k) => speedAt(r, k, baseline) ?? 0))))
+  const x = (i) =>
+    M.l + (activeRuns.length === 1 ? 0.5 : 0.06 + (0.88 * i) / (activeRuns.length - 1)) * (width - M.l - M.r)
   const y = (v) => M.t + (1 - v / yMax) * (H - M.t - M.b)
-  // An end label that sits within 14px of the one above it (same run) drops below its own dot.
-  const ends = KEYS.map((k) => [k, lastIndex(runs, k), y(lastValue(runs, k))]).sort((a, b) => a[2] - b[2])
-  const crowded = new Set(
-    ends.filter(([, j, py], n) => n > 0 && ends[n - 1][1] === j && py - ends[n - 1][2] < 14).map(([k]) => k),
-  )
+  const offsets = computeLabelOffsets(keys, activeRuns, baseline, y)
   const onMove = (e) => {
     const px = e.clientX - e.currentTarget.getBoundingClientRect().left
-    setHover(runs.reduce((best, _, i) => (Math.abs(x(i) - px) < Math.abs(x(best) - px) ? i : best), 0))
+    setHover(activeRuns.reduce((best, _, i) => (Math.abs(x(i) - px) < Math.abs(x(best) - px) ? i : best), 0))
   }
   return (
     <div className="history" ref={ref}>
@@ -109,26 +192,39 @@ export function HistoryChart({ runs }) {
         width={width}
         height={H}
         role="img"
-        aria-label="Speedup versus express per run, by workload"
+        aria-label={`Speedup versus ${BASELINE_LABELS[baseline]} per run, by workload`}
         onPointerMove={onMove}
         onPointerLeave={() => setHover(null)}
       >
         <rect className="danger-zone" x={M.l} y={y(1)} width={width - M.l - M.r} height={y(0) - y(1)} />
-        <Axes x={x} y={y} yMax={yMax} runs={runs} width={width} />
+        <Axes x={x} y={y} yMax={yMax} runs={activeRuns} width={width} />
         <line className="floor" x1={M.l} x2={width - M.r} y1={y(1)} y2={y(1)} />
         <text className="floor-label" x={M.l + 6} y={y(1) - 6}>
-          1.0x: slower than Express below this line
+          1.0x: slower than {BASELINE_LABELS[baseline]} below this line
         </text>
-        {hover != null && <line className="crosshair" x1={x(hover)} x2={x(hover)} y1={M.t} y2={H - M.b} />}
-        {KEYS.map((k, i) => (
-          <Series key={k} k={k} i={i} runs={runs} x={x} y={y} below={crowded.has(k)} />
+        {hover != null && activeRuns[hover] && (
+          <line className="crosshair" x1={x(hover)} x2={x(hover)} y1={M.t} y2={H - M.b} />
+        )}
+        {keys.map((k, i) => (
+          <Series
+            key={k}
+            k={k}
+            color={metaOf(k, i).color}
+            runs={activeRuns}
+            baseline={baseline}
+            x={x}
+            y={y}
+            dy={offsets.get(k) ?? 4}
+          />
         ))}
       </svg>
-      {hover != null && <Tip run={runs[hover]} at={x(hover)} width={width} />}
+      {hover != null && activeRuns[hover] && (
+        <Tip run={activeRuns[hover]} keys={keys} baseline={baseline} at={x(hover)} width={width} />
+      )}
       <p className="legend">
-        {KEYS.map((k, i) => (
+        {keys.map((k, i) => (
           <span key={k}>
-            <i className="line-key" style={{ background: COLORS[i] }} /> {NAMES[k]}
+            <i className="line-key" style={{ background: metaOf(k, i).color }} /> {metaOf(k, i).name}
           </span>
         ))}
       </p>
