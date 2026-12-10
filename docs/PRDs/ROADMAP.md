@@ -21,20 +21,20 @@
 | RX-02 | [Express 5 shim and middleware pipeline](done/PRD-RX-02-express5-shim-middleware.md) | Agent | 4–8 h | RX-01 | ✅ DONE 2026-12-09 |
 | RX-03 | [Rust-native hot-path middleware](done/PRD-RX-03-rust-native-hot-path-middleware.md) | Agent | 6–12 h | RX-02 | ✅ DONE 2026-12-09 (static 5.99x, JSON POST 1.97x, CORS+gzip 2.28x) |
 | RX-04 | [Express test suite grind](done/PRD-RX-04-express-test-suite-grind.md) | Agent (overnight loop) | 1–2 days | RX-02 (RX-03 for body/static files) | ✅ DONE 2026-12-09 (99.8%) |
-| RX-05 | [Packaging, CI and launch assets](PRD-RX-05-packaging-ci-launch.md) | Agent (João: npm OTP only) | 3–6 h | RX-04, RX-07..RX-11 (RX-06 slab deferred) | Prebuilt install on all targets without cargo; `npm run bench` reproducible |
+| RX-05 | [Packaging, CI and launch assets](PRD-RX-05-packaging-ci-launch.md) | Agent (João: npm OTP only) | 3–6 h | RX-04, RX-07..RX-11, RX-13, RX-22 (or the RX-21 no-go) | Prebuilt install on all targets without cargo; `npm run bench` reproducible |
 | RX-06 | [Framework GC pressure](PRD-RX-06-framework-gc-pressure.md) | Agent | 4–8 h | RX-02, RX-03, RX-04; Phases 2–3 after RX-08 | ⏸ PARTIAL 2026-12-09: baseline + AC-5 done; slab/pool deferred until after RX-07/08 (see PRD Decisions) |
-| RX-07 | [Client disconnect propagation](PRD-RX-07-client-disconnect-propagation.md) | Agent | 2–4 h (Rust guard landed in RX-04) | RX-02 | `res` `close` within 50 ms of abort; same events as Node; 0 TSFNs when unused |
-| RX-08 | [Streaming, backpressure and SSE](PRD-RX-08-streaming-backpressure-sse.md) | Agent | 1–2 days | RX-07 | SSE events arrive before `end()`; 1 GiB pipe/upload under 64 MiB RSS; 10k idle streams |
-| RX-09 | [Graceful shutdown and server lifecycle](PRD-RX-09-graceful-shutdown-server-lifecycle.md) | Agent | 3–6 h | RX-07 | `close` after drain; non-blocking; `closeAllConnections`; Node timeouts |
-| RX-10 | [Types, async context, tracing, supertest](PRD-RX-10-ecosystem-types-async-context-testing.md) | Agent | 4–8 h | RX-07 | `tsc` strict fixture green; ALS and OTel match Node; `supertest(app)` works |
-| RX-11 | [Production hardening](PRD-RX-11-production-hardening.md) | Agent | 3–5 h | RX-02 (AC-6 after RX-03) | No panic kills the process; trust proxy and ReDoS parity with Express |
+| RX-07 | [Client disconnect propagation](PRD-RX-07-client-disconnect-propagation.md) | Agent | 2–4 h (Rust guard landed in RX-04) | RX-02 | ✅ DONE 2026-12-09 (agy re-gate pending) |
+| RX-08 | [Streaming, backpressure and SSE](PRD-RX-08-streaming-backpressure-sse.md) | Agent | 1–2 days | RX-07 | ✅ DONE 2026-12-09 (agy re-gate pending) |
+| RX-09 | [Graceful shutdown and server lifecycle](PRD-RX-09-graceful-shutdown-server-lifecycle.md) | Agent | 3–6 h | RX-07 | ✅ DONE 2026-12-09 (agy gate pending) |
+| RX-10 | [Types, async context, tracing, supertest](PRD-RX-10-ecosystem-types-async-context-testing.md) | Agent | 4–8 h | RX-07 | ✅ DONE 2026-12-09 |
+| RX-11 | [Production hardening](PRD-RX-11-production-hardening.md) | Agent | 3–5 h | RX-02 (AC-6 after RX-03) | 🟡 IN PROGRESS: AC-6 (16 KB header cap) open |
 | RX-12 | [Native TLS and HTTP/2](PRD-RX-12-native-tls-http2.md) | Agent | 1–2 days | RX-05, RX-08, RX-09 | HTTPS + h2 via ALPN on the Tokio lane; release matrix builds |
 | RX-13 | [Positioning benchmark suite](PRD-RX-13-positioning-benchmark-suite.md) | Agent | 3–6 h | RX-03, RX-08 | `npm run bench`: 4 FR workloads vs express and fulmine.js |
-| RX-14 | [Static and compression throughput](PRD-RX-14-static-compression-throughput.md) | Agent | 4–8 h | RX-13 | static-br ≥15x or ceiling recorded |
-| RX-15 | [JSON POST throughput and native pre-match](PRD-RX-15-json-post-throughput-native-prematch.md) | Agent | 1–2 days | RX-13 (RX-06 pool) | json-post ≥5x, p99 −50%; compat 1259/1261 holds |
-| RX-16 | [SSE per-stream memory](PRD-RX-16-sse-per-stream-memory.md) | Agent | 4–8 h | RX-13 | 10k SSE ≥60% lower RSS or floor recorded |
+| RX-14 | [Static and compression throughput](PRD-RX-14-static-compression-throughput.md) | Agent | 4–8 h | RX-13, RX-22 | static-br ≥15x or ceiling recorded |
+| RX-15 | [Route compiler, JSON POST throughput](PRD-RX-15-json-post-throughput-native-prematch.md) (Layer 1) | Agent | 1–2 days | RX-13, after RX-20 (same files) | routes-1000 ≥1.0x fulmine; json-post ≥5x Express; compat 1259/1261 holds |
+| RX-16 | [SSE per-stream memory](PRD-RX-16-sse-per-stream-memory.md) | Agent | 4–8 h | RX-13, RX-22 | 10k SSE ≥60% lower RSS or floor recorded |
 | RX-17 | [`app.inject()`](PRD-RX-17-app-inject.md) | Agent | 1–2 h | RX-10 | In-memory dispatch, typed |
-| RX-18 | [WebSockets](PRD-RX-18-websockets.md) | Agent | 1–2 days | RX-08, RX-09 | `ws` and `socket.io` on the same port |
+| RX-18 | [WebSockets](PRD-RX-18-websockets.md) | Agent | 1–2 days | RX-08, RX-09, RX-22 | `ws` and `socket.io` on the same port |
 | RX-19 | [Opt-in native middleware](PRD-RX-19-opt-in-native-middleware.md) | Agent | 1–2 days | RX-08, RX-13, RX-15, RX-23 | Rate limit, cache, multipart; none in benchmarks |
 | RX-20 | [Lean request objects and corked writes](PRD-RX-20-lean-request-objects.md) (Layer 4) | Agent | 4–8 h | RX-13 | hello and JSON POST ≥0.6x fulmine; hop share decides RX-21 |
 | RX-21 | [libuv lane: spike and core](PRD-RX-21-libuv-lane-spike-and-core.md) (Layer 2) | Agent | 2–4 days | RX-20 (go), RX-15 | One binary on Node 22/24/26 + musl; hello and JSON POST ≥1.0x fulmine |
@@ -43,40 +43,62 @@
 
 ## Order
 
-```
-RX-00 → RX-01 ──(go/no-go)──→ RX-02 → RX-03 ─┐
-                                    ├──────→ RX-04 → RX-06 ─┐
-                                    ├─ RX-07 ─┬─ RX-08 ─────┤
-                                    │         ├─ RX-09 ─────┼─→ RX-05 (launch) → RX-12
-                                    │         └─ RX-10 ─────┤
-                                    └─ RX-11 ───────────────┘
-
-```
-
-### Beat-fulmine track (architecture, added 2026-12-09)
+Goal (João, 2026-12-09): beat `fulmine.js`. The launch (RX-05) waits for the fulmine track, so the first public numbers are the ones we want to publish.
 
 ```mermaid
 flowchart LR
-  RX13["RX-13 head-to-head suite"] --> RX20["RX-20 lean objects (L4)"]
-  RX13 --> RX15["RX-15 route compiler + tiers (L1)"]
-  RX20 -- "go: hop ≥15% of JS time" --> RX21["RX-21 libuv lane core (L2)"]
-  RX15 --> RX21
-  RX21 --> RX23["RX-23 offload pool (L3)"]
-  RX21 --> RX22["RX-22 lane parity + cutover"]
-  RX23 --> RX22
-  RX09["RX-09 shutdown"] --> RX22
-  RX22 --> RX14["RX-14 static"]
-  RX22 --> RX16["RX-16 SSE memory"]
-  RX22 --> RX18["RX-18 WebSockets"]
-  RX23 --> RX19["RX-19 opt-in native middleware"]
-  RX10["RX-10"] --> RX17["RX-17 app.inject()"]
+  subgraph W0["Wave 0 · done / finishing"]
+    RX0004["RX-00..RX-04 ✅"]
+    RX0710["RX-07..RX-10 ✅<br/>agy re-gates pending"]
+    RX11["RX-11 🟡 AC-6"]
+  end
+  subgraph W1["Wave 1 · measure"]
+    RX13["RX-13 head-to-head suite"]
+  end
+  subgraph W2["Wave 2 · JS cost (L4, L1)"]
+    RX20["RX-20 lean objects"]
+    RX15["RX-15 route compiler + tiers"]
+  end
+  subgraph W3["Wave 3 · libuv lane (L2, L3)"]
+    RX21["RX-21 lane spike + core"]
+    RX23["RX-23 offload pool"]
+    RX22["RX-22 parity + cutover"]
+  end
+  subgraph W4["Wave 4 · launch"]
+    RX05["RX-05 packaging + launch<br/>João: npm OTP"]
+  end
+  subgraph W5["Wave 5 · more beat-fulmine rows"]
+    RX12["RX-12 TLS + h2"]
+    RX14["RX-14 static"]
+    RX16["RX-16 SSE memory"]
+    RX18["RX-18 WebSockets"]
+  end
+  subgraph W6["Wave 6 · opt-in"]
+    RX17["RX-17 app.inject()"]
+    RX19["RX-19 rate limit, cache, multipart"]
+    RX06["RX-06 Phases 2-3"]
+  end
+  W0 --> RX13 --> RX20 --> RX15
+  RX20 -- "go: hop ≥15%" --> RX21
+  RX15 --> RX21 --> RX23 --> RX22 --> RX05
+  RX20 -. "no-go: skip RX-21/22,<br/>keep RX-23 Phase 1" .-> RX05
+  RX05 --> RX12 & RX14 & RX16 & RX18
+  RX22 --> RX17 & RX19 & RX06
 ```
 
-RX-13..RX-19 come from the functional requirements doc. RX-20..RX-23 come from the architecture doc. RX-20 and RX-15 touch `lib/request.js`, so they run in sequence. RX-21 starts only on RX-20's "go" (the thread hop is ≥15% of JS-thread time after the lean-object fixes).
+**Next up, in order:**
 
-RX-04 can start after RX-02 on routing/req/res files. Body-parser and static test files wait for RX-03. RX-06 runs after RX-04 so it has a compat baseline, and before RX-05 so the README numbers are final.
+1. **RX-11** AC-6 — another agent is finishing it now.
+2. **RX-13** — every later target is measured with this suite.
+3. **RX-20** — the cheapest JS-cost fix. Its profile decides whether RX-21 starts.
+4. **RX-15** — after RX-20, because both edit `lib/request.js`. It owns fulmine's 1,000-route headline row.
+5. **RX-21 → RX-23 → RX-22** — the libuv lane, one at a time (all edit `src/server.rs`).
+6. **RX-05** — launch with the head-to-head numbers. On an RX-21 no-go, launch after RX-23 Phase 1.
+7. **Wave 5** (RX-12, RX-14, RX-16, RX-18), then **wave 6** (RX-17, RX-19, RX-06 Phases 2–3).
 
-RX-07..RX-11 (added 2026-12-09) are the production basics. Launch order inside them: RX-07 → RX-08 → RX-09 → RX-10, RX-11 in parallel. RX-07, RX-09 and RX-10 can run in parallel with RX-03/RX-04. They touch `lib/response.js` and `src/server.rs` too, so run them in sequence, not as parallel lanes. RX-08 and RX-03 both touch compression; whichever lands second owns the SSE flush.
+**Parallel lanes:** inside waves 2 and 3, run one PRD at a time, because they share `lib/request.js` and `src/server.rs`. RX-13 (bench files only) can run beside RX-11. In wave 5, RX-14 and RX-16 can run in parallel (different modules). RX-12 and RX-18 both edit the listener code, so they run in sequence.
+
+**History:** RX-00..RX-04 ran in sequence. RX-07..RX-11 were added on 2026-12-09 as production basics and ran as RX-07 → RX-08 → RX-09, with RX-10 and RX-11 in their own worktrees.
 
 ## Backlog (not PRDs yet)
 

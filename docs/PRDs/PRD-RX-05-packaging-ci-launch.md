@@ -4,7 +4,7 @@
 **Priority:** P2 — AC-1 (install without cargo) is required before any public launch; no launch date exists yet.
 **Complexity:** 5 (MEDIUM) — 1–5 files (+1), crosses the npm release boundary (+2), external CI integration (+1), new module (+1 judged); risk override: publishing to npm is irreversible per version.
 **Owner:** Agent; João enters the npm OTP only
-**Depends on:** PRD-RX-04, PRD-RX-06 (README numbers come after the GC work), PRD-RX-07..RX-11 (production basics before a public launch)
+**Depends on:** PRD-RX-04, PRD-RX-07..RX-11 (production basics before a public launch), PRD-RX-13 (benchmark suite), PRD-RX-22 (launch after the libuv lane cutover, so the first published numbers beat or match `fulmine.js`; on an RX-21 no-go, after PRD-RX-23 Phase 1). Changed 2026-12-09 for the beat-fulmine goal; RX-06 slab work no longer gates launch.
 
 ## Context
 
