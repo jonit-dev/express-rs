@@ -84,3 +84,36 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 - Regression hunt: the first parity build was 0.93-0.95x the RX-21 uv lane on hello. Causes found and removed: a 2.3 KB per-request future (above glibc's 1032-byte tcache limit; now 728 bytes by boxing the head and the rare paths), clock reads and locked ops on the idle watchdog that only the Tokio lane needs, three `Arc`/`Rc` clones per request. Residual 2-3% on hello (0.973x, 15 rounds, pinned) is open: `perf stat` shows equal instructions and cycles per request. A control build with one extra no-op napi function reads 1.006x.
 - Learned: single builds differ by +-1.5% from code layout alone; compare against a no-op control build, and use medians next to the paired ratio when the row is noisy (api +-5%).
 
+### 2026-12-10: RX-14 Phase 1 profile — static-br / static-gzip cost breakdown: MEASURE
+- Setup: release `.node` (3.1 MB) at `9d809fa`, Node 24.22.1, Ryzen 9 5900X, load 6.1/24, `LANE=auto` (Tokio lane per `lib/lane.js` `offloads`). `bench/workloads.sh static-br` (`RUNS=1 DUR=5 RECORD=0`, `oha -c 100 -z 5s -w`, `bench/public/app.css` 3,160 B):
+  - `static-br`: express `10,018` / express-rs `62,679` / fulmine `15,764` (`6.26x` express, `3.98x` fulmine, p99 `4.2` ms, RSS `104` MiB).
+  - `static-gzip`: express `9,386` / express-rs `72,215` / fulmine `23,020` (`7.69x` express, `3.14x` fulmine, p99 `3.5` ms, RSS `93` MiB).
+- Per-stage timing (`perf` blocked by `perf_event_paranoid=2`, measured via release Rust micro-benchmark, 1,000 iterations on `bench/public/app.css` 3,160 B):
+  1. `brotli` compress (`quality=4, lgwin=22`): **40.45 µs/req** (`gzip` compress: **37.14 µs/req**) — allocates a 4 MiB Brotli window + ring buffers and re-compresses identical file bytes on every request.
+  2. `tokio::fs::metadata` + `tokio::fs::read`: **19.38 µs/req** — two blocking-pool hops (`spawn_blocking`) + open/read syscalls per request (vs **5.13 µs/req** single `std::fs` read, **1.42 µs/req** `std::fs::metadata` stat alone).
+  3. Header formatting (`httpdate::fmt_http_date`, `format!` ETag, `HeaderValue::from_str` on Cache-Control/MIME/Last-Modified/ETag): **0.14 µs/req** plus heap allocs + MIME table string clones.
+  4. `Accept-Encoding` negotiation (`Compressor::choose` -> `parse_accept` Vec/String allocs): **0.11 µs/req** isolated (plus allocator churn under concurrency).
+  5. `Full<Bytes>::collect().await` in `Compressor::apply` wrapper when caller already owns `Bytes`.
+- Next: (1) zero-alloc `Compressor::choose` fast path, `apply_parts` on `Bytes`, and input-sized Brotli `lgwin`; (2) pre-parsed headers + single blocking fs hop; (3) red-green stale-file tests + bounded encoded-bytes static file cache keyed by `(path, mtime, size, encoding)`.
+
+### 2026-12-10: RX-14 Changes 1–2 — uncached fast-path negotiate, Brotli lgwin sizing, pre-parsed headers, single fs hop: KEEP
+- Changes: (1) `src/native/compress.rs` zero-alloc `fast_encoding` in `Compressor::choose`, `apply_parts` directly from `Bytes` without `Full::collect().await`, input-sized Brotli `lgwin` (`10..=22` at quality 4) + pre-sized output `Vec`; (2) `src/native/static_files.rs` + `src/server.rs` + `src/uv/mod.rs` pre-parsed `Cache-Control` and MIME `HeaderValue`s, zero-copy `Cow` path validation for unescaped paths, single `tokio::task::spawn_blocking` `File::open` + `metadata` + conditional `read_to_end`.
+- Change 1 A/B (`bench/ab.sh`, `MODE=free`, 5 rounds x 5 s, load 13–19/24): `static` 61,899 -> 62,130 (paired 1.013x, p99 4.13 -> 4.14 ms); `api` 31,626 -> 33,039 (paired 1.004x, p99 5.39 -> 4.99 ms).
+- Changes 1+2 combined A/B (`bench/ab.sh`, `MODE=free`, 5 rounds x 5 s, load 20.25/24): `static` 60,507 -> 79,439 RPS (paired **1.293x**, p99 4.54 -> 3.21 ms).
+- Full uncached `bench/workloads.sh static-br` (`RUNS=3 DUR=10 RECORD=0`, load 16.9/24, `LANE=auto`):
+  - `static-br`: express 9,519 / express-rs **74,364** / fulmine 14,401 (**7.81x** express, **5.16x** fulmine, p99 4.0 vs 16.6 ms, RSS 99 MiB).
+  - `static-gzip`: express 8,701 / express-rs **96,942** / fulmine 22,346 (**11.14x** express, **4.34x** fulmine, p99 2.5 vs 18.0 ms, RSS 92 MiB).
+- Cause: eliminating one `spawn_blocking` hop, removing `Full::collect` + `HeaderValue::from_str` + `Path` allocs, and sizing Brotli's ring buffer lifted uncached throughput ~29%, leaving per-request Brotli/gzip compression (~37–40 µs) as the remaining barrier to >=15x express.
+- Next: red-green stale-file tests + bounded encoded-bytes static file cache keyed by `(path, mtime, size, encoding)`.
+
+### 2026-12-10: RX-14 Change 3 — bounded encoded-bytes static file cache (path, mtime, size, encoding): KEEP
+- Change: `src/native/static_files.rs` + `src/server.rs` + `src/native/compress.rs`: `StaticStage` holds a bounded `RwLock<FileCache>` (caps: 1,024 entries, 32 MiB raw bytes, 1 MiB max file size; clears on cap) caching `raw: Bytes`, pre-built `HeaderValue`s, full-precision `SystemTime` mtime + size, and lazily populated `encoded: RwLock<[Option<Bytes>; 3]>` (`br`, `gzip`, `deflate`) served via zero-copy `Bytes::clone()`. Every hit validates `std::fs::metadata` against `(mtime, size)` and evicts missing/oversized/changed entries immediately. Zero-alloc `vary(..., "Accept-Encoding")` fast path.
+- Red-green tests: `test/native/static-cache.test.mjs` — `21/21` pass Tokio, `21/21` pass `LANE=uv`, `19/19` (2 skipped internals) pass `TARGET=express` (covers `br`/`gzip`/`identity`, `Vary`, `304`, `HEAD`, different-size overwrite, same-size overwrite + mtime bump, delete -> `404`, and `cors() + compression() + static`).
+- A/B (`bench/ab.sh`, `MODE=free`, 5 rounds x 5 s, base `/tmp/rx14-base@tokio`, load 20.8–21.7/24):
+  - `static`: `49,066 → 346,621` RPS (paired **6.340x**, p99 `6.25 → 0.95 ms`).
+  - `api`: `23,116 → 24,406` RPS (paired **1.056x**, p99 `8.76 → 7.64 ms`).
+- Official `bench/workloads.sh static-br` (`RUNS=3 DUR=10 RECORD=0`, `LANE=auto` / Tokio, load 19.0/24):
+  - `static-br`: express `8,183` / express-rs **`310,363`** / fulmine `12,027` (**37.93x** express, **25.81x** fulmine, p99 `1.1` vs `19.8` ms, RSS `89` MiB).
+  - `static-gzip`: express `7,605` / express-rs **`309,902`** / fulmine `21,834` (**40.75x** express, **14.19x** fulmine, p99 `1.1` vs `21.2` ms, RSS `87` MiB).
+- Lane check (`RUNS=1 DUR=5 RECORD=0 LANE=uv`): `static-br` `89,412` RPS (`8.24x` express, `5.73x` fulmine); `static-gzip` `79,407` RPS (`9.89x` express, `3.90x` fulmine) — confirms `lib/lane.js` keeping native static/compression on Tokio gives ~3.5x higher throughput.
+

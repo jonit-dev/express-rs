@@ -2,7 +2,7 @@
 //! full response body (the shim buffers JS responses until `res.end`).
 use std::{collections::HashMap, io::Write};
 
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::{
   body::Bytes,
   header::{self, HeaderMap, HeaderValue},
@@ -55,10 +55,24 @@ impl Compressor {
   }
 
   pub fn choose(parts: &Parts) -> Choice {
-    let accept = parts.headers.get_all(header::ACCEPT_ENCODING);
-    let accept: Vec<_> = accept.iter().filter_map(|v| v.to_str().ok()).collect();
+    let mut iter = parts.headers.get_all(header::ACCEPT_ENCODING).iter();
+    let encoding = match (iter.next(), iter.next()) {
+      (Some(v), None) => {
+        fast_encoding(v.as_bytes()).unwrap_or_else(|| v.to_str().ok().map_or(Encoding::Identity, negotiate))
+      }
+      (None, _) => Encoding::Identity,
+      (Some(_), Some(_)) => {
+        let accept: Vec<_> = parts
+          .headers
+          .get_all(header::ACCEPT_ENCODING)
+          .iter()
+          .filter_map(|v| v.to_str().ok())
+          .collect();
+        negotiate(&accept.join(", "))
+      }
+    };
     Choice {
-      encoding: negotiate(&accept.join(", ")),
+      encoding,
       head: parts.method == Method::HEAD,
     }
   }
@@ -72,9 +86,7 @@ impl Compressor {
     Some(StreamEncoder::new(enc))
   }
 
-  pub async fn apply(&self, choice: &Choice, res: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
-    let (head, body) = res.into_parts();
-    let bytes = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+  pub async fn apply_parts(&self, choice: &Choice, head: response::Parts, bytes: Bytes) -> Response<Full<Bytes>> {
     match self.plan(head, bytes, choice) {
       Plan::Plain(head, bytes) => Response::from_parts(head, Full::new(bytes)),
       Plan::Encode(head, bytes, enc) => {
@@ -111,7 +123,7 @@ impl Compressor {
   }
 
   /// compression's onHeaders order: filter, no-transform, Vary, threshold, encoded, HEAD, negotiate.
-  fn decide(&self, h: &mut HeaderMap, choice: &Choice, len: f64) -> Option<Encoding> {
+  pub(crate) fn decide(&self, h: &mut HeaderMap, choice: &Choice, len: f64) -> Option<Encoding> {
     let ctype = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
     if !ctype.is_some_and(|t| self.compressible(t)) || no_transform(h) {
       return None;
@@ -137,7 +149,7 @@ impl Compressor {
   }
 }
 
-fn mark(h: &mut HeaderMap, enc: Encoding) {
+pub(crate) fn mark(h: &mut HeaderMap, enc: Encoding) {
   let name = match enc {
     Encoding::Br => "br",
     Encoding::Gzip => "gzip",
@@ -191,22 +203,40 @@ impl StreamEncoder {
 }
 
 pub fn encode(enc: Encoding, bytes: &[u8]) -> Bytes {
+  let cap = bytes.len() / 2 + 64;
   let out = match enc {
     Encoding::Br => {
-      let mut w = brotli::CompressorWriter::new(Vec::new(), 4096, 4, 22);
+      let lgwin = bytes
+        .len()
+        .saturating_add(16)
+        .max(1024)
+        .next_power_of_two()
+        .trailing_zeros()
+        .clamp(10, 22);
+      let mut w = brotli::CompressorWriter::new(Vec::with_capacity(cap), 4096, 4, lgwin);
       w.write_all(bytes).and_then(|_| w.flush()).map(|_| w.into_inner())
     }
     Encoding::Gzip => {
-      let mut w = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+      let mut w = flate2::write::GzEncoder::new(Vec::with_capacity(cap), flate2::Compression::default());
       w.write_all(bytes).and_then(|_| w.finish())
     }
     _ => {
-      let mut w = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+      let mut w = flate2::write::ZlibEncoder::new(Vec::with_capacity(cap), flate2::Compression::default());
       w.write_all(bytes).and_then(|_| w.finish())
     }
   };
   // Writing to a Vec cannot fail.
   Bytes::from(out.unwrap_or_default())
+}
+
+fn fast_encoding(raw: &[u8]) -> Option<Encoding> {
+  match raw {
+    b"br" | b"gzip, deflate, br" | b"br, gzip" | b"gzip, br" => Some(Encoding::Br),
+    b"gzip" | b"gzip, deflate" => Some(Encoding::Gzip),
+    b"deflate" => Some(Encoding::Deflate),
+    b"identity" | b"" => Some(Encoding::Identity),
+    _ => None,
+  }
 }
 
 fn no_transform(h: &HeaderMap) -> bool {
@@ -217,6 +247,16 @@ fn no_transform(h: &HeaderMap) -> bool {
 
 /// The `vary` package: append `field` unless it, or `*`, is already listed.
 pub(crate) fn vary(h: &mut HeaderMap, field: &str) {
+  if h.get(header::VARY).is_none() {
+    if field == "Accept-Encoding" {
+      h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+      return;
+    }
+    if let Ok(v) = HeaderValue::from_str(field) {
+      h.insert(header::VARY, v);
+    }
+    return;
+  }
   let cur: Vec<_> = h.get_all(header::VARY).iter().filter_map(|v| v.to_str().ok()).collect();
   let cur = cur.join(", ");
   if cur
@@ -226,11 +266,7 @@ pub(crate) fn vary(h: &mut HeaderMap, field: &str) {
   {
     return;
   }
-  let v = if cur.is_empty() {
-    field.to_owned()
-  } else {
-    format!("{cur}, {field}")
-  };
+  let v = format!("{cur}, {field}");
   if let Ok(v) = HeaderValue::from_str(&v) {
     h.insert(header::VARY, v);
   }
@@ -370,5 +406,29 @@ mod tests {
     assert_eq!(negotiate("gzip;q=0, *;q=0.1"), Br);
     assert_eq!(negotiate("gzip;q=0, br;q=0, deflate;q=0"), Identity);
     assert_eq!(negotiate("identity;q=0"), Identity);
+  }
+
+  #[test]
+  fn fast_encoding_matches_negotiator() {
+    for raw in [
+      "br",
+      "gzip, deflate, br",
+      "br, gzip",
+      "gzip, br",
+      "gzip",
+      "gzip, deflate",
+      "deflate",
+      "identity",
+      "",
+    ] {
+      assert_eq!(super::fast_encoding(raw.as_bytes()), Some(negotiate(raw)), "{raw}");
+    }
+    let req = hyper::Request::builder()
+      .header("accept-encoding", "gzip")
+      .header("accept-encoding", "br")
+      .body(())
+      .unwrap();
+    let choice = super::Compressor::choose(&req.into_parts().0);
+    assert_eq!(choice.encoding, Br);
   }
 }
