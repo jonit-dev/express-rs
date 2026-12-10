@@ -2,6 +2,7 @@
 // Runs the vendored express@5.3.0 suite (test/express-compat) and writes compat-report.json.
 //   node scripts/compat-report.mjs                 -> against express-rs
 //   TARGET=express node scripts/compat-report.mjs  -> against real express (oracle check)
+//   LANE=uv node scripts/compat-report.mjs         -> against express-rs on the libuv lane
 //   --check-skips     every SKIPPED.md entry has a reason and names a real file
 //   --check-vendored  vendored files match the upstream tag (needs network: git clone)
 //   --file <path>     run one test file (fix loop)
@@ -70,7 +71,14 @@ const files = fileArg
       (f) => !skipped.has(relative(compat, f)),
     )
 
-const reportFile = join(root, process.env.TARGET === 'express' ? 'compat-report.express.json' : 'compat-report.json')
+const reportFile = join(
+  root,
+  process.env.TARGET === 'express'
+    ? 'compat-report.express.json'
+    : process.env.LANE === 'uv'
+      ? 'compat-report.uv.json'
+      : 'compat-report.json',
+)
 const mocha = join(root, 'node_modules/.bin/mocha')
 const run = spawnSync(
   mocha,

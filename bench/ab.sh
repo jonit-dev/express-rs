@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Interleaved A/B of express-rs builds on one workload (RX-23). Each target is `label=dir@lane`: dir is a snapshot
-# (lib/ + index.js + the release .node + a node_modules link), lane is tokio or uv. The target order rotates each
+# (lib/ + index.js + the release .node + a node_modules link), lane is tokio or uv (`@express`: real express, dir unused,
+# for the 1-core "not slower than express" gate). The target order rotates each
 # round; the output shows medians and the median of same-round ratios against the first target.
 # Usage: bench/ab.sh <hello|json-post|api|static> <label=dir@lane>...
 # Env: ROUNDS (5), DUR (5), CONNS (100), PORT (3931), MODE (free|pin|both, default both), SERVER_CPU (0), OHA_CPUS (16-23).
@@ -39,7 +40,8 @@ trap 'stop; rm -rf "$OUT"' EXIT
 if up; then echo "port $PORT is already in use" >&2; exit 1; fi
 run() { # run <index> <pin|free> -> prints "req/s p99-ms"
   local pre=(); [ "$2" = pin ] && pre=(taskset -c "$SERVER_CPU")
-  TARGET=express-rs LANE=${LANES[$1]} EXPRESS_RS_DIR=${DIRS[$1]} PORT=$PORT \
+  local target=express-rs; [ "${LANES[$1]}" = express ] && target=express
+  TARGET=$target LANE=${LANES[$1]} EXPRESS_RS_DIR=${DIRS[$1]} PORT=$PORT \
     setsid "${pre[@]}" node bench/workloads-app.mjs "$APP" >"$OUT/log" 2>&1 & PID=$!
   until up; do kill -0 "$PID" 2>/dev/null || { cat "$OUT/log" >&2; exit 1; }; sleep 0.1; done
   taskset -c "$OHA_CPUS" oha -c "$CONNS" -z 1s --no-tui --output-format quiet "${ARGS[@]}" >/dev/null

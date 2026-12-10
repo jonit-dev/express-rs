@@ -3,10 +3,11 @@
 //! same stack through `napi_make_callback`: no Tokio worker, no ThreadsafeFunction, no hop.
 //! Every `unsafe` block of the lane lives under this module.
 //!
-//! Spike limits (RX-22 owns the rest): replies are buffered (`res.end`/`json`/`send`); a streamed
-//! reply answers 501; request bodies are buffered up to `MAX_BODY`; no timeouts, no disconnect
-//! events. Native stages: the CORS preflight answers on this thread (`tier0.rs`); static file reads and
-//! compression run on the Tokio pool (RX-23, `offload_static` and `compress_reply`).
+//! Behavior matches the Tokio lane (RX-22): disconnect events (the request future drops with the connection, see
+//! `Conn::drive`), streamed replies and bodies through the same channels (`crate::stream`, `crate::upload`),
+//! `server.close()` / `closeIdleConnections()` / `closeAllConnections()`, and the RX-09 timers, which one shared
+//! `uv_timer_t` serves (`Server::rearm`). Native stages: the CORS preflight answers on this thread (`tier0.rs`);
+//! static file reads and compression run on the Tokio pool (RX-23, `offload_static` and `compress_reply`).
 mod conn;
 mod ffi;
 mod stream;
@@ -14,7 +15,7 @@ mod tier0;
 
 use std::{
   cell::{Cell, RefCell},
-  future::Future,
+  future::{poll_fn, Future},
   io,
   os::fd::{FromRawFd, IntoRawFd},
   pin::Pin,
@@ -24,13 +25,17 @@ use std::{
     atomic::{AtomicPtr, Ordering},
     Arc, Mutex,
   },
+  task::Poll,
+  time::Duration,
 };
 
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::Full;
 use hyper::{
   body::{Body, Bytes, Incoming},
+  header::{HeaderValue, CONNECTION},
+  http::request::Parts,
   service::Service,
-  Response, StatusCode,
+  Method, Response, StatusCode,
 };
 use napi::{
   bindgen_prelude::*,
@@ -41,11 +46,12 @@ use napi_derive::napi;
 use tokio::sync::oneshot;
 
 use self::{
-  conn::{peer_addr, Conn, ConnWake},
+  conn::{peer_addr, Conn, ConnWake, Idle},
   ffi::Handle,
   tier0::{AppRefs, NotFound, Routes, Tier0},
 };
 use crate::{
+  conn::{Active, ConnState, Deadline, Timeouts},
   native::{
     compress::{self, Choice, CompressSpec, Compressor, Plan},
     cors::CorsSpec,
@@ -53,14 +59,15 @@ use crate::{
     Stage,
   },
   panic,
-  request::{AbortSlot, Outcome, Reply, Request, RequestBody},
-  server::{bind, build, build_parts, plain, run_stages, runtime, ListenInfo, Native, Notify, JS_DISPATCHES},
+  request::{AbortGuard, AbortSlot, Outcome, Reply, Request, RequestBody},
+  server::{
+    bind, build, build_parts, guarded, left, plain, run_stages, runtime, stream_response, ListenInfo, Native, Notify,
+    ResBody, JS_DISPATCHES,
+  },
+  upload::PREFETCH,
 };
 
-/// Buffered request body cap on this lane (the Tokio lane streams larger ones).
-const MAX_BODY: usize = 1024 * 1024;
-
-type ResFuture = Pin<Box<dyn Future<Output = io::Result<Response<Full<Bytes>>>>>>;
+type ResFuture = Pin<Box<dyn Future<Output = io::Result<Response<ResBody>>>>>;
 
 /// Wakes from outside a connection's own poll: queued here, drained on the loop by one `uv_async`.
 #[derive(Default)]
@@ -137,6 +144,11 @@ pub struct Server {
   tier0: Tier0,
   /// RX-03 stages with I/O or CPU work (static, compression): they run on the Tokio pool (RX-23).
   native: Arc<Native>,
+  timeouts: Arc<Timeouts>,
+  /// One unref'd `uv_timer_t` for every connection's RX-09 timers; its data is a plain pointer to this server.
+  timer: Cell<*mut Handle>,
+  /// When the timer is due to fire (None: stopped).
+  armed: Cell<Option<std::time::Instant>>,
 }
 
 impl Server {
@@ -146,16 +158,65 @@ impl Server {
 
   pub fn add(&self, c: *const Conn) {
     self.conns.borrow_mut().push(c);
+    // SAFETY: the connection is live until its close callback, after `remove`.
+    if let Some(d) = unsafe { (*c).deadline(&self.timeouts) } {
+      self.arm(d); // its head deadline; `arm` only moves the timer earlier
+    }
   }
 
   pub fn remove(&self, c: *const Conn) {
     self.conns.borrow_mut().retain(|&p| !ptr::eq(p, c));
+    if self.conns.borrow().is_empty() {
+      self.rearm();
+    }
+  }
+
+  /// Points the timer at the earliest deadline of any connection (no connection: stops it).
+  pub fn rearm(&self) {
+    let next = (self.conns.borrow().iter())
+      // SAFETY: connections are freed only in their close callback, after `remove`, on this thread.
+      .filter_map(|&c| unsafe { (*c).deadline(&self.timeouts) })
+      .min();
+    self.armed.set(None);
+    match next {
+      Some(d) => self.arm(d),
+      // SAFETY: the timer is live while stored in `timer`.
+      None if !self.timer.get().is_null() => drop(unsafe { ffi::uv_timer_stop(self.timer.get()) }),
+      None => {}
+    };
+  }
+
+  /// A connection has a deadline `after` from now: moves the timer up to it unless it fires earlier already.
+  /// Activity only pushes a deadline later, so the timer need not follow it: an early tick finds nothing expired.
+  pub fn arm(&self, after: Duration) {
+    let (t, due) = (self.timer.get(), std::time::Instant::now() + after);
+    if t.is_null() || self.armed.get().is_some_and(|a| a <= due) {
+      return;
+    }
+    self.armed.set(Some(due));
+    // SAFETY: the timer is live while stored in `timer`.
+    unsafe { ffi::uv_timer_start(t, on_timer, after.as_millis() as u64 + 1, 0) };
+  }
+
+  /// `closeIdleConnections()`.
+  fn close_idle(&self) {
+    let conns: Vec<_> = self.conns.borrow().clone();
+    // SAFETY: as in `rearm`.
+    conns.into_iter().for_each(|c| unsafe { (*c).shutdown_if_idle() });
   }
 
   /// After `close()`: once the listener and every connection are gone, release the loop and tell JS.
   pub fn check_drained(&self) {
     if !self.listener_closed.get() || !self.conns.borrow().is_empty() || self.finished.replace(true) {
       return;
+    }
+    let timer = self.timer.replace(ptr::null_mut());
+    if !timer.is_null() {
+      // SAFETY: the timer is live; its close callback frees it.
+      unsafe {
+        ffi::uv_timer_stop(timer);
+        ffi::uv_close(timer, on_timer_closed);
+      }
     }
     let stale = {
       let mut pending = panic::lock(&self.queue.pending);
@@ -217,6 +278,23 @@ impl Server {
   }
 }
 
+extern "C" fn on_timer(h: *mut Handle) {
+  let _ = contain(|| {
+    // SAFETY: data is the server that owns this timer; the timer is closed before the server is finished.
+    let server = unsafe { &*ffi::uv_handle_get_data(h).cast::<Server>() };
+    server.armed.set(None);
+    let conns: Vec<_> = server.conns.borrow().clone();
+    // SAFETY: as in `rearm`.
+    conns.into_iter().for_each(|c| unsafe { (*c).expire(&server.timeouts) });
+    server.rearm();
+  });
+}
+
+extern "C" fn on_timer_closed(h: *mut Handle) {
+  // SAFETY: allocated by start() with this size. Freeing cannot panic.
+  let _ = contain(|| unsafe { ffi::free(h, ffi::uv_handle_size(ffi::UV_TIMER)) });
+}
+
 extern "C" fn on_listener_closed(h: *mut Handle) {
   let _ = contain(|| {
     // SAFETY: the Rc leaked by listen(); the handle memory came from ffi::alloc.
@@ -263,95 +341,162 @@ extern "C" fn on_refused(h: *mut Handle) {
 }
 
 /// hyper's service: one JS dispatch per request.
-pub struct Svc {
+pub struct Svc(Rc<Cx>);
+
+/// What a request needs from its connection. One `Rc` per request, not one clone per field.
+struct Cx {
   server: Rc<Server>,
   peer: std::net::SocketAddr,
+  st: Arc<ConnState>,
+  idle: Rc<Idle>,
 }
 
 impl Svc {
-  pub fn new(server: Rc<Server>, peer: std::net::SocketAddr) -> Self {
-    Self { server, peer }
+  pub fn new(server: Rc<Server>, peer: std::net::SocketAddr, st: Arc<ConnState>, idle: Rc<Idle>) -> Self {
+    Self(Rc::new(Cx { server, peer, st, idle }))
   }
 }
 
 impl Service<hyper::Request<Incoming>> for Svc {
-  type Response = Response<Full<Bytes>>;
+  type Response = Response<ResBody>;
   type Error = io::Error;
   type Future = ResFuture;
 
+  /// A panic while serving one request answers that client with 500 and the lane carries on (as the Tokio lane).
   fn call(&self, req: hyper::Request<Incoming>) -> ResFuture {
-    Box::pin(handle(self.server.clone(), self.peer, req))
+    let (parts, body) = req.into_parts();
+    Box::pin(guarded(handle(self.0.clone(), Box::new(parts), body)))
   }
 }
 
-/// Clears the abort watcher when the request ends, so a closure over `req` cannot keep it alive.
-struct SlotGuard(Arc<Mutex<AbortSlot>>);
-
-impl Drop for SlotGuard {
-  fn drop(&mut self) {
-    AbortSlot::finish(&self.0);
-  }
-}
-
-async fn handle(
-  server: Rc<Server>,
-  peer: std::net::SocketAddr,
-  req: hyper::Request<Incoming>,
-) -> io::Result<Response<Full<Bytes>>> {
-  let (parts, body) = req.into_parts();
+async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Response<ResBody>> {
+  let Cx { server, peer, st, idle } = &*cx;
+  let active = Active::new(st);
+  #[cfg(feature = "test-hooks")]
+  panic::fire_connection();
   if let Some(res) = server.tier0.answer(&parts) {
-    return Ok(res);
+    return Ok(left(res));
   }
   let choice = server.native.compressor().map(|_| Compressor::choose(&parts));
-  let (parts, native_miss) = match offload_static(&server.native, parts).await {
-    Ok(res) => return Ok(res),
-    Err(unanswered) => unanswered,
-  };
-  let buffered = if body.is_end_stream() {
-    None
-  } else {
-    match Limited::new(body, MAX_BODY).collect().await {
-      Ok(c) => Some(c.to_bytes()).filter(|b| !b.is_empty()),
-      Err(e) if e.is::<http_body_util::LengthLimitError>() => {
-        return Ok(plain(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large"))
-      }
-      Err(e) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, e)),
+  let head_req = parts.method == Method::HEAD;
+  // This future is one allocation per request: it must stay under malloc's thread-cache limit (1032 bytes on
+  // glibc), or every request pays a slower malloc and free (-3% hello at one core). So the request head (176 bytes,
+  // and a copy for each move across an await) lives in a box, and the rare paths are boxed futures.
+  let (parts, native_miss) = if server.native.may_serve_static(&parts) {
+    match Box::pin(offload_static(&server.native, parts)).await {
+      Ok(res) => return Ok(left(res)),
+      Err(unanswered) => unanswered,
     }
+  } else {
+    (parts, 0)
+  };
+  let body = if body.is_end_stream() {
+    RequestBody::empty()
+  } else {
+    Box::pin(take_body(st, idle, server.timeouts.request(), body)).await?
   };
   let (tx, rx) = oneshot::channel();
-  let slot = Arc::new(Mutex::new(AbortSlot::default()));
-  let _guard = SlotGuard(slot.clone());
-  let body = RequestBody {
-    stream: None,
-    buffered,
-    deadline: None,
+  let mut guard = AbortGuard {
+    slot: Default::default(),
+    armed: true,
+    _active: active,
   };
-  if !server.call_js(Request::new(parts, body, peer, Vec::new(), tx, slot, native_miss)) {
-    return Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"));
+  if !server.call_js(Request::new(
+    *parts,
+    body,
+    *peer,
+    Vec::new(),
+    tx,
+    guard.slot.clone(),
+    native_miss,
+  )) {
+    guard.armed = false;
+    return Ok(left(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")));
   }
-  Ok(match rx.await {
-    Ok(Outcome::Reply(reply)) => compress_reply(&server.native, choice, reply).await,
-    // ponytail: streamed replies are RX-22; the body channel is dropped, so write_chunk reports a lost client.
-    Ok(Outcome::Stream(..)) => plain(
-      StatusCode::NOT_IMPLEMENTED,
-      "Streaming is not supported on the uv lane yet",
-    ),
+  let outcome = match rx.await {
+    Ok(Outcome::Stream(head, rx)) => return Ok(stream_response(&server.native, &choice, head_req, head, rx, guard)),
+    other => other,
+  };
+  guard.armed = false;
+  let mut res = match outcome {
+    Ok(Outcome::Reply(reply)) if reply.compress && server.native.compressor().is_some() => {
+      Box::pin(compress_reply(&server.native, choice, reply)).await
+    }
+    Ok(Outcome::Reply(reply)) => build(reply),
     // An Err makes hyper drop the connection, as socket.destroy() does in Node.
     Ok(Outcome::Destroy) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
-    Err(_) => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+    _ => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+  };
+  // The handler answered before the client finished its upload: say the connection ends, as Node does. The lane
+  // then half-closes and discards the rest of the upload (`Conn::begin_linger`).
+  if idle.streamed.take() && AbortSlot::body_open(&guard.slot) {
+    res.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
+  }
+  Ok(left(res))
+}
+
+/// The body JS gets. What has already arrived (a small POST sent in one go) goes whole, so `req` reads it with no
+/// hop. Otherwise the frames read so far and the rest stream through `Upload`, bounded by `requestTimeout`: the
+/// handler runs before the body ends, as in Node. `Conn::drive` ends the wait once only I/O could move it.
+async fn take_body(
+  st: &Arc<ConnState>,
+  idle: &Idle,
+  limit: Option<Duration>,
+  mut body: Incoming,
+) -> io::Result<RequestBody> {
+  let mut out = RequestBody::empty();
+  let (mut frames, mut size, mut end) = (Vec::new(), 0, false);
+  let read = poll_fn(|cx| loop {
+    match Pin::new(&mut body).poll_frame(cx) {
+      Poll::Ready(None) => {
+        end = true;
+        return Poll::Ready(Ok(()));
+      }
+      Poll::Ready(Some(Ok(frame))) => {
+        if let Ok(data) = frame.into_data() {
+          size += data.len();
+          frames.push(data);
+        }
+        if size >= PREFETCH {
+          return Poll::Ready(Ok(()));
+        }
+      }
+      Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(e)),
+      Poll::Pending if idle.wait() => return Poll::Ready(Ok(())),
+      Poll::Pending => return Poll::Pending,
+    }
   })
+  .await;
+  idle.done();
+  // The client left before the handler could run: nobody to tell. An Err ends the connection.
+  read.map_err(|e| io::Error::new(io::ErrorKind::ConnectionAborted, e))?;
+  if end || body.is_end_stream() {
+    out.buffered = match frames.len() {
+      0 => None,
+      1 => frames.pop(),
+      _ => Some(frames.concat().into()),
+    }
+    .filter(|b| !b.is_empty());
+  } else {
+    out.stream = Some(body);
+    idle.streamed.set(true);
+    out.prefix = frames;
+    out.deadline = limit.map(|d| Deadline {
+      at: tokio::time::Instant::now() + d,
+      conn: st.clone(),
+    });
+  }
+  Ok(out)
 }
 
 /// RX-23: the static stages (file reads, and compression of what they serve) run on the Tokio pool; the V8
 /// thread only polls the join handle, and the waker comes back through the connection's wake queue.
-/// Err: no stage answered. The request comes back with the bitmask of static misses.
+/// Err: no stage answered. The request comes back with the bitmask of static misses. Call it only when
+/// `may_serve_static` says a stage could answer.
 async fn offload_static(
   native: &Arc<Native>,
-  parts: hyper::http::request::Parts,
-) -> std::result::Result<Response<Full<Bytes>>, (hyper::http::request::Parts, u32)> {
-  if !native.may_serve_static(&parts) {
-    return Err((parts, 0));
-  }
+  parts: Box<Parts>,
+) -> std::result::Result<Response<Full<Bytes>>, (Box<Parts>, u32)> {
   let native = native.clone();
   let job = runtime().spawn(async move {
     let out = run_stages(&native, &parts).await;
@@ -392,6 +537,7 @@ pub struct UvServer {
   /// Filled by `addCors` / `setTier0` before `listen()`, which hands it to the `Server`.
   tier0: Tier0,
   native: Native,
+  timeouts: Arc<Timeouts>,
 }
 
 #[napi]
@@ -403,6 +549,7 @@ impl UvServer {
       server: None,
       tier0: Tier0::default(),
       native: Native::default(),
+      timeouts: Arc::default(),
     }
   }
 
@@ -510,7 +657,14 @@ impl UvServer {
       check(sys::napi_create_reference(env.raw(), value, 1, &mut own))?;
     }
     let native = Arc::new(std::mem::take(&mut self.native));
-    let server = start(env.raw(), own, std_listener, std::mem::take(&mut self.tier0), native)?;
+    let server = start(
+      env.raw(),
+      own,
+      std_listener,
+      std::mem::take(&mut self.tier0),
+      native,
+      self.timeouts.clone(),
+    )?;
     self.server = Some(server);
     Ok(ListenInfo {
       address: local.ip().to_string(),
@@ -566,12 +720,26 @@ impl UvServer {
     }
   }
 
-  // ponytail: idle-only close and timeouts are RX-22; these keep the JS surface of the Tokio lane.
+  /// `server.closeIdleConnections()`: closes keep-alive connections with no request in flight.
   #[napi(catch_unwind)]
-  pub fn close_idle_connections(&self) {}
+  pub fn close_idle_connections(&self) {
+    if let Some(s) = &self.server {
+      s.close_idle();
+    }
+  }
 
+  /// Node's `keepAliveTimeout`, `keepAliveTimeoutBuffer`, `headersTimeout`, `requestTimeout` (ms, 0 = off).
+  /// Applies to open connections too.
   #[napi(catch_unwind)]
-  pub fn set_timeout_ms(&self, _name: String, _ms: u32) {}
+  pub fn set_timeout_ms(&self, name: String, ms: u32) -> Result<()> {
+    if !self.timeouts.set(&name, ms) {
+      return Err(Error::from_reason(format!("unknown timeout {name}")));
+    }
+    if let Some(s) = &self.server {
+      s.rearm();
+    }
+    Ok(())
+  }
 }
 
 impl ObjectFinalize for UvServer {
@@ -596,6 +764,7 @@ fn start(
   std_listener: std::net::TcpListener,
   tier0: Tier0,
   native: Arc<Native>,
+  timeouts: Arc<Timeouts>,
 ) -> Result<Rc<Server>> {
   // SAFETY: loop-thread FFI; every handle is zeroed memory of libuv's own size, freed in its close callback.
   unsafe {
@@ -641,7 +810,18 @@ fn start(
       queue,
       tier0,
       native,
+      timeouts,
+      timer: Cell::new(ptr::null_mut()),
+      armed: Cell::new(None),
     });
+    let timer = ffi::alloc(ffi::uv_handle_size(ffi::UV_TIMER));
+    if ffi::uv_timer_init(lp.cast(), timer) < 0 {
+      ffi::free(timer, ffi::uv_handle_size(ffi::UV_TIMER));
+    } else {
+      ffi::uv_handle_set_data(timer, Rc::as_ptr(&server).cast_mut().cast());
+      ffi::uv_unref(timer); // timers alone never keep the process alive
+      server.timer.set(timer);
+    }
     let l = ffi::alloc(ffi::uv_handle_size(ffi::UV_TCP));
     ffi::uv_handle_set_data(l, Rc::into_raw(server.clone()).cast_mut().cast());
     server.listener.set(l);

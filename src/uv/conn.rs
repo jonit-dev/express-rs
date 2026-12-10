@@ -14,24 +14,33 @@ use std::{
     Arc,
   },
   task::{Context, Wake, Waker},
+  time::{Duration, Instant},
 };
 
 use hyper::server::conn::http1;
 
 use super::{
-  ffi::{self, Handle},
+  ffi::{self, Handle, Req},
   stream::{Io, SharedIo, UvStream},
   Server, Svc, WakeQueue,
 };
+use crate::conn::{ConnState, Expired, Timeouts};
 
 /// Node's 16 KiB header cap (`maxHeaderSize`): a larger request head gets 431.
 const MAX_HEAD: usize = 16 * 1024;
+
+/// How long a finished connection waits for the peer to end after our FIN, discarding what it sends (the same wait as
+/// Node's `req._dump()`, but bounded: a hostile client pins a socket for at most this long, and for at most
+/// `LINGER_BYTES` of input). A client still uploading after it gets the reset an immediate close would have sent.
+const LINGER: Duration = Duration::from_secs(2);
 
 type Hyper = http1::Connection<UvStream, Svc>;
 
 pub struct ConnWake {
   dirty: AtomicBool,
   in_poll: AtomicBool,
+  /// `requestTimeout` of a streamed body ended the connection (set on a Tokio thread).
+  killed: AtomicBool,
   conn: AtomicPtr<Conn>,
   queue: Arc<WakeQueue>,
 }
@@ -40,6 +49,44 @@ impl ConnWake {
   /// Called with the connection's pointer when it is freed: late wakes find nothing.
   pub fn conn(&self) -> *const Conn {
     self.conn.load(Ordering::Acquire)
+  }
+
+  /// From any thread: the next loop turn closes the connection.
+  fn kill(self: &Arc<Self>) {
+    self.killed.store(true, Ordering::SeqCst);
+    self.queue.push(self.clone());
+  }
+}
+
+/// Set while `handle` waits for a request body that has not arrived. `Conn::drive` fires it once the connection
+/// can make no progress without I/O: `handle` then stops waiting and streams the body to JS as it comes.
+#[derive(Default)]
+pub struct Idle {
+  waiting: Cell<bool>,
+  fired: Cell<bool>,
+  /// The request in flight left part of its body to the `Upload` task: the reply must check whether it was read.
+  pub streamed: Cell<bool>,
+}
+
+impl Idle {
+  /// The caller waits for I/O: true when `drive` has already given up on it.
+  pub fn wait(&self) -> bool {
+    let fired = self.fired.take();
+    self.waiting.set(!fired);
+    fired
+  }
+
+  pub fn done(&self) {
+    self.waiting.set(false);
+    self.fired.set(false);
+  }
+
+  fn give_up(&self) -> bool {
+    let waiting = self.waiting.replace(false);
+    if waiting {
+      self.fired.set(true);
+    }
+    waiting
   }
 }
 
@@ -59,40 +106,62 @@ impl Wake for ConnWake {
 pub struct Conn {
   tcp: *mut Handle,
   pub io: SharedIo,
-  fut: RefCell<Pin<Box<Hyper>>>,
+  /// Dropped as soon as hyper ends: that drops the request future, so a client that left reports its abort now.
+  fut: RefCell<Option<Pin<Box<Hyper>>>>,
   wake: Arc<ConnWake>,
   waker: Waker,
   server: Rc<Server>,
+  st: Arc<ConnState>,
+  idle: Rc<Idle>,
   done: Cell<bool>,
-  closed: Cell<bool>,
+  /// `uv_close` has started: shared with `Io` so re-entrant `closeAllConnections()` stops all `uv_*` calls.
+  closed: Rc<Cell<bool>>,
+  /// Hyper ended with an error (`socket.destroy()` or socket error): close immediately, do not linger.
+  aborted: Cell<bool>,
   /// `shutdown` came while the future was being polled (from JS): apply it when the poll ends.
   shutdown: Cell<bool>,
+  /// Graceful close asked: only a stalled request head can still expire.
+  closing: Cell<bool>,
+  /// Hyper is done and our FIN is out: input is discarded until the peer ends or this deadline.
+  linger_until: Cell<Option<Instant>>,
 }
 
 impl Conn {
   /// Boxes the connection, registers it with the server and polls it once (which starts reading).
   pub fn start(server: &Rc<Server>, tcp: *mut Handle, peer: SocketAddr) {
-    let io: SharedIo = Rc::new(RefCell::new(Io::new(tcp)));
-    let fut = http1::Builder::new()
-      .max_buf_size(MAX_HEAD)
-      .serve_connection(UvStream(io.clone()), Svc::new(server.clone(), peer));
+    let st = ConnState::polled();
+    let idle = Rc::new(Idle::default());
+    let closed = Rc::new(Cell::new(false));
+    let io: SharedIo = Rc::new(RefCell::new(Io::new(tcp, st.clone(), closed.clone())));
+    let fut = http1::Builder::new().max_buf_size(MAX_HEAD).serve_connection(
+      UvStream(io.clone()),
+      Svc::new(server.clone(), peer, st.clone(), idle.clone()),
+    );
     let wake = Arc::new(ConnWake {
       dirty: AtomicBool::new(false),
       in_poll: AtomicBool::new(false),
+      killed: AtomicBool::new(false),
       conn: AtomicPtr::new(std::ptr::null_mut()),
       queue: server.queue().clone(),
     });
     let conn = Box::into_raw(Box::new(Conn {
       tcp,
       io: io.clone(),
-      fut: RefCell::new(Box::pin(fut)),
+      fut: RefCell::new(Some(Box::pin(fut))),
       waker: Waker::from(wake.clone()),
       wake: wake.clone(),
       server: server.clone(),
+      st: st.clone(),
+      idle,
       done: Cell::new(false),
-      closed: Cell::new(false),
+      closed,
+      aborted: Cell::new(false),
       shutdown: Cell::new(false),
+      closing: Cell::new(false),
+      linger_until: Cell::new(None),
     }));
+    let w = wake.clone();
+    let _ = st.on_kill.set(Box::new(move || w.kill()));
     // SAFETY: just boxed; freed only by on_close.
     unsafe {
       ffi::uv_handle_set_data(tcp, conn.cast());
@@ -109,14 +178,19 @@ impl Conn {
     if self.closed.get() {
       return;
     }
+    if self.wake.killed.load(Ordering::SeqCst) {
+      return self.close();
+    }
     if self.done.get() {
       // Hyper finished with writes still queued: each write callback retries the close.
       self.maybe_close();
       return;
     }
-    let Ok(mut fut) = self.fut.try_borrow_mut() else { return };
+    let Ok(mut slot) = self.fut.try_borrow_mut() else {
+      return;
+    };
     let mut cx = Context::from_waker(&self.waker);
-    loop {
+    while let Some(fut) = slot.as_mut() {
       if self.shutdown.take() {
         fut.as_mut().graceful_shutdown();
       }
@@ -126,29 +200,119 @@ impl Conn {
         let _polling = InPoll::enter(&self.wake.in_poll);
         fut.as_mut().poll(&mut cx)
       };
-      if r.is_ready() {
-        // ponytail: a failed connection (client reset, destroy()) closes silently; RX-22 decides what to log.
+      if self.closed.get() {
         self.done.set(true);
+        *slot = None;
         break;
       }
-      if !self.wake.dirty.load(Ordering::SeqCst) && !self.shutdown.get() {
+      if let std::task::Poll::Ready(res) = r {
+        // A failed connection (client reset, destroy()) closes at once without lingering. Dropping the future
+        // now makes a request still in flight report its abort (`AbortGuard`) at the moment the client left.
+        if res.is_err() {
+          self.aborted.set(true);
+        }
+        self.done.set(true);
+        *slot = None;
+        break;
+      }
+      let more = self.wake.dirty.load(Ordering::SeqCst) || self.shutdown.get();
+      // Nothing left to do without I/O, and `handle` waits for a body: let it stream what comes.
+      if !more && !self.idle.give_up() {
         break;
       }
     }
-    drop(fut);
+    drop(slot);
     self.maybe_close();
+    self.arm_timer();
+  }
+
+  /// A connection that went idle has a keep-alive deadline, earlier than the head deadline the timer was armed with
+  /// for a new connection. `arm` only moves the timer earlier (and restarts it after it stopped while every
+  /// connection had a request in flight), so calling it at every idle turn is cheap and never misses a deadline.
+  fn arm_timer(&self) {
+    if !self.st.is_idle() || self.st.in_head() || self.closed.get() {
+      return;
+    }
+    if let Some(d) = self.deadline(&self.server.timeouts) {
+      self.server.arm(d);
+    }
   }
 
   /// Graceful: idle connections end now, one with a request in flight ends after its response.
   pub fn shutdown(&self) {
+    self.closing.set(true);
     self.shutdown.set(true);
     self.drive();
   }
 
+  /// `closeIdleConnections()`: a connection with no request in flight ends gracefully.
+  pub fn shutdown_if_idle(&self) {
+    if self.st.is_idle() {
+      self.shutdown();
+    }
+  }
+
+  /// The next moment a timer of this connection could expire (RX-09 rules).
+  pub(super) fn deadline(&self, t: &Timeouts) -> Option<std::time::Duration> {
+    if let Some(until) = self.linger_until.get() {
+      return Some(until.saturating_duration_since(Instant::now()));
+    }
+    let at = self.st.deadline(t, self.closing.get())?;
+    Some(at.saturating_duration_since(tokio::time::Instant::now()))
+  }
+
+  pub fn expire(&self, t: &Timeouts) {
+    if let Some(until) = self.linger_until.get() {
+      if Instant::now() >= until {
+        self.close();
+      }
+      return;
+    }
+    match self.st.expired(t, self.closing.get()) {
+      Some(Expired::Headers) => self.close(),
+      Some(Expired::KeepAlive) => self.shutdown(),
+      None => {}
+    }
+  }
+
+  /// Hyper is done and every write is out: half-close and linger (a close with unread input sends RST, which can
+  /// destroy a reply the client has not read yet), then close. A graceful server close or abort does not wait.
   fn maybe_close(&self) {
-    if self.done.get() && self.io.borrow().inflight() == 0 {
+    if self.closed.get() || !self.done.get() || self.io.borrow().inflight() != 0 {
+      return;
+    }
+    let lingering = self.linger_until.get().is_some();
+    if self.closing.get()
+      || self.aborted.get()
+      || (lingering && self.io.borrow().linger_over())
+      || (!lingering && !self.begin_linger())
+    {
       self.close();
     }
+  }
+
+  /// Sends FIN and keeps reading to discard. False: the peer or handle is gone already or the half-close failed.
+  fn begin_linger(&self) -> bool {
+    if self.closed.get() || !self.io.borrow_mut().discard_input() {
+      return false;
+    }
+    // SAFETY: the request is zeroed memory of libuv's own size, freed only in `on_shutdown`, which runs once, before
+    // the handle's close callback frees this connection (uv_close cancels a pending shutdown through it).
+    let started = unsafe {
+      let size = ffi::uv_req_size(ffi::UV_SHUTDOWN);
+      let req = ffi::alloc(size);
+      ffi::uv_req_set_data(req, std::ptr::from_ref(self).cast_mut().cast());
+      let rc = ffi::uv_shutdown(req, self.tcp, on_shutdown);
+      if rc < 0 {
+        ffi::free(req, size);
+      }
+      rc >= 0
+    };
+    if started {
+      self.linger_until.set(Some(Instant::now() + LINGER));
+      self.server.arm(LINGER);
+    }
+    started
   }
 
   /// Closes the handle now; pending writes are cancelled and `on_close` frees the connection.
@@ -157,6 +321,16 @@ impl Conn {
       // SAFETY: tcp is live until on_close.
       unsafe { ffi::uv_close(self.tcp, on_close) };
     }
+  }
+
+  /// Aborts a failed connection immediately: drops hyper's future (firing `AbortGuard`) and closes the handle.
+  pub fn abort(&self) {
+    self.aborted.set(true);
+    self.done.set(true);
+    if let Ok(mut slot) = self.fut.try_borrow_mut() {
+      *slot = None;
+    }
+    self.close();
   }
 }
 
@@ -182,6 +356,21 @@ pub fn guarded(h: *mut Handle, f: impl FnOnce(&Conn)) {
   // SAFETY: data is the Box<Conn> leaked by Conn::start, alive until its close callback.
   let conn = unsafe { &*ffi::uv_handle_get_data(h).cast::<Conn>() };
   if super::contain(|| f(conn)).is_err() {
+    conn.close();
+  }
+}
+
+extern "C" fn on_shutdown(req: *mut Req, status: c_int) {
+  // SAFETY: the data is the connection that started the shutdown; it is freed after this callback (see begin_linger).
+  let conn = unsafe { &*ffi::uv_req_get_data(req).cast::<Conn>() };
+  let r = super::contain(|| {
+    // SAFETY: allocated by begin_linger with this size.
+    unsafe { ffi::free(req, ffi::uv_req_size(ffi::UV_SHUTDOWN)) };
+    if status != 0 {
+      conn.close(); // the FIN failed, or uv_close cancelled it
+    }
+  });
+  if r.is_err() {
     conn.close();
   }
 }

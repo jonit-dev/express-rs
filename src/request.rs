@@ -32,10 +32,22 @@ pub struct AbortSlot {
   gone: bool,
   /// The request future ended: a later subscription would never fire, so it is not stored.
   done: bool,
+  /// A body upload was spawned and has not read the whole body off the connection: unread bytes may sit in the socket.
+  body_open: bool,
   cb: Option<AbortFn>,
 }
 
 impl AbortSlot {
+  /// Marks the request body as read off the connection (or no longer owed by the client).
+  pub fn set_body_open(slot: &Mutex<AbortSlot>, open: bool) {
+    panic::lock(slot).body_open = open;
+  }
+
+  /// The reply is going out while the client may still be sending the body.
+  pub fn body_open(slot: &Mutex<AbortSlot>) -> bool {
+    panic::lock(slot).body_open
+  }
+
   /// The client is gone: mark it and call the JS watcher once.
   pub fn fire(slot: &Mutex<AbortSlot>) {
     let mut slot = panic::lock(slot);
@@ -112,8 +124,22 @@ pub enum Outcome {
 /// The request body: a stream left for JS, or bytes Rust already read in full.
 pub struct RequestBody {
   pub stream: Option<Incoming>,
+  /// Frames already read off `stream` (libuv lane); empty on the Tokio lane.
+  pub prefix: Vec<Bytes>,
   pub buffered: Option<Bytes>,
   pub deadline: Option<crate::conn::Deadline>,
+}
+
+impl RequestBody {
+  #[cfg(unix)]
+  pub fn empty() -> Self {
+    Self {
+      stream: None,
+      prefix: Vec::new(),
+      buffered: None,
+      deadline: None,
+    }
+  }
 }
 
 pub struct Reply {
@@ -164,15 +190,24 @@ impl Request {
     native_miss: u32,
   ) -> Self {
     LIVE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+    let (body, prebuffered) = match body.stream {
+      Some(b) if !b.is_end_stream() => (
+        Some(Upload::spawn(b, body.prefix, abort.clone(), body.deadline)),
+        body.buffered,
+      ),
+      _ if body.buffered.is_none() && !body.prefix.is_empty() => {
+        let mut p = body.prefix;
+        let bytes = if p.len() == 1 { p.pop() } else { Some(p.concat().into()) };
+        (None, bytes.filter(|b| !b.is_empty()))
+      }
+      _ => (None, body.buffered),
+    };
     Self {
       parts,
       params,
       reply: Some(reply),
-      body: body
-        .stream
-        .filter(|b| !b.is_end_stream())
-        .map(|b| Upload::spawn(b, abort.clone(), body.deadline)),
-      prebuffered: body.buffered,
+      body,
+      prebuffered,
       peer,
       abort,
       native_miss,

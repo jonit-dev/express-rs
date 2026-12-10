@@ -11,7 +11,7 @@ use std::{
 use futures_util::FutureExt;
 use http_body_util::{BodyExt, Full};
 use hyper::{
-  body::{Bytes, Incoming},
+  body::{Body, Bytes, Incoming},
   header::{HeaderName, HeaderValue},
   service::service_fn,
   Method, Response, StatusCode,
@@ -39,14 +39,15 @@ use crate::{
     Stage,
   },
   panic,
-  request::{AbortGuard, Outcome, Reply, Request, RequestBody},
+  request::{AbortGuard, AbortSlot, Outcome, Reply, Request, RequestBody},
   stream::{self, ChanBody},
 };
 
 /// A one-shot body (`res.end(body)`, native stages) or a streamed one (RX-08).
-type ResBody = http_body_util::Either<Full<Bytes>, ChanBody>;
+// Boxed: a streamed body is 200 bytes, and every reply (and each copy hyper makes of it) would carry them.
+pub(crate) type ResBody = http_body_util::Either<Full<Bytes>, Box<ChanBody>>;
 
-fn left(res: Response<Full<Bytes>>) -> Response<ResBody> {
+pub(crate) fn left(res: Response<Full<Bytes>>) -> Response<ResBody> {
   res.map(ResBody::Left)
 }
 
@@ -228,16 +229,11 @@ impl RustServer {
   /// (ms, 0 = off). Applies to open connections too.
   #[napi(catch_unwind)]
   pub fn set_timeout_ms(&self, name: String, ms: u32) -> Result<()> {
-    let t = &self.timeouts;
-    let slot = match name.as_str() {
-      "keepAliveTimeout" => &t.keep_alive,
-      "keepAliveTimeoutBuffer" => &t.keep_alive_buffer,
-      "headersTimeout" => &t.headers,
-      "requestTimeout" => &t.request,
-      _ => return Err(Error::from_reason(format!("unknown timeout {name}"))),
-    };
-    slot.store(ms, std::sync::atomic::Ordering::Relaxed);
-    Ok(())
+    if self.timeouts.set(&name, ms) {
+      Ok(())
+    } else {
+      Err(Error::from_reason(format!("unknown timeout {name}")))
+    }
   }
 
   /// `server.closeIdleConnections()`: closes keep-alive connections with no request in flight.
@@ -469,13 +465,30 @@ async fn accept_loop(
 
 /// A panic while serving one request answers that client with 500; the connection task,
 /// the other connections and the process carry on. The default hook has already logged it.
-async fn guarded(fut: impl Future<Output = io::Result<Response<ResBody>>>) -> io::Result<Response<ResBody>> {
+pub(crate) async fn guarded(fut: impl Future<Output = io::Result<Response<ResBody>>>) -> io::Result<Response<ResBody>> {
   // AssertUnwindSafe is sound: after a panic the future is dropped, never polled again, and
   // the only state it shares (`Shared`, the abort slot) is behind poison-tolerant locks.
   match AssertUnwindSafe(fut).catch_unwind().await {
     Ok(res) => res,
-    Err(_) => Ok(left(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))),
+    Err(_) => {
+      // On the libuv lane this runs on the V8 thread: the next ordinary native error must not read as a panic.
+      panic::take_panic();
+      Ok(left(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")))
+    }
   }
+}
+
+fn match_route(shared: &Shared, parts: &hyper::http::request::Parts) -> Option<(usize, Vec<(String, String)>)> {
+  shared.routers.get(&parts.method).and_then(|r| {
+    r.at(parts.uri.path()).ok().map(|m| {
+      let params = m
+        .params
+        .iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect::<Vec<_>>();
+      (*m.value, params)
+    })
+  })
 }
 
 async fn handle(
@@ -488,16 +501,7 @@ async fn handle(
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
   let (parts, body) = req.into_parts();
-  let found = shared.routers.get(&parts.method).and_then(|r| {
-    r.at(parts.uri.path()).ok().map(|m| {
-      let params = m
-        .params
-        .iter()
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect::<Vec<_>>();
-      (*m.value, params)
-    })
-  });
+  let found = match_route(&shared, &parts);
   let mut native_miss = 0;
   if found.is_none() {
     match run_stages(&shared.native, &parts).await {
@@ -514,6 +518,8 @@ async fn handle(
   let choice = shared.native.compressor().map(|_| Compressor::choose(&parts));
   let head_req = parts.method == Method::HEAD;
 
+  let check_unread =
+    parts.version != hyper::Version::HTTP_2 && body.stream.as_ref().is_some_and(|b| !b.is_end_stream());
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
     slot: Default::default(),
@@ -551,27 +557,33 @@ async fn handle(
   };
   let outcome = match reply.await {
     Ok(Ok(Outcome::Stream(head, rx))) => {
-      return Ok(stream_response(&shared, choice.as_ref(), head_req, head, rx, guard))
+      return Ok(stream_response(&shared.native, &choice, head_req, head, rx, guard))
     }
     other => other,
   };
   guard.armed = false;
-  match outcome {
+  let mut res = match outcome {
     Ok(Ok(Outcome::Reply(reply))) => {
       let gzip = shared.native.compressor().filter(|_| reply.compress);
-      Ok(left(compress(gzip, choice.as_ref(), build(reply)).await))
+      compress(gzip, choice.as_ref(), build(reply)).await
     }
     // An Err from the service makes hyper drop the connection, as socket.destroy() does in Node.
-    Ok(Ok(Outcome::Destroy)) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
-    _ => Ok(left(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))),
+    Ok(Ok(Outcome::Destroy)) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
+    _ => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+  };
+  if check_unread && AbortSlot::body_open(&guard.slot) {
+    res
+      .headers_mut()
+      .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
   }
+  Ok(left(res))
 }
 
 /// RX-08: the head as JS set it, the body from the stream channel (compressed per chunk when the
 /// JS `compression()` layer ran). The abort guard moves into the body.
-fn stream_response(
-  shared: &Shared,
-  choice: Option<&Choice>,
+pub(crate) fn stream_response(
+  native: &Native,
+  choice: &Option<Choice>,
   head_req: bool,
   head: Reply,
   rx: stream::Receiver,
@@ -579,7 +591,7 @@ fn stream_response(
 ) -> Response<ResBody> {
   let (status, gzip) = (head.status, head.compress);
   let mut res = build(head);
-  let enc = match (shared.native.compressor().filter(|_| gzip), choice) {
+  let enc = match (native.compressor().filter(|_| gzip), choice.as_ref()) {
     (Some(c), Some(choice)) => c.stream_encoding(choice, status, res.headers_mut()),
     _ => None,
   };
@@ -589,7 +601,7 @@ fn stream_response(
     .get(hyper::header::CONTENT_LENGTH)
     .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
   let remaining = if no_body { Some(0) } else { declared };
-  res.map(|_| ResBody::Right(ChanBody::new(rx, enc, guard, remaining)))
+  res.map(|_| ResBody::Right(Box::new(ChanBody::new(rx, enc, guard, remaining))))
 }
 
 /// Reads the whole body now when a body stage wants it; otherwise leaves it to stream.
@@ -606,6 +618,7 @@ async fn take_small_body(
   if !body_stage::wants(&shared.native.bodies, parts) {
     return Ok(Some(RequestBody {
       stream: Some(body),
+      prefix: Vec::new(),
       buffered: None,
       deadline: limit.map(|d| Deadline {
         at: tokio::time::Instant::now() + d,
@@ -621,6 +634,7 @@ async fn take_small_body(
     Err(_) => Ok(None),
     Ok(Ok(collected)) => Ok(Some(RequestBody {
       stream: None,
+      prefix: Vec::new(),
       buffered: Some(collected.to_bytes()),
       deadline: None,
     })),

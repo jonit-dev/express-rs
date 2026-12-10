@@ -127,7 +127,12 @@ export declare class UvServer {
   onDrained(cb: Notify): void
   /** Drops every connection, in-flight requests included. */
   closeAllConnections(): void
+  /** `server.closeIdleConnections()`: closes keep-alive connections with no request in flight. */
   closeIdleConnections(): void
+  /**
+   * Node's `keepAliveTimeout`, `keepAliveTimeoutBuffer`, `headersTimeout`, `requestTimeout` (ms, 0 = off).
+   * Applies to open connections too.
+   */
   setTimeoutMs(name: string, ms: number): void
 }
 

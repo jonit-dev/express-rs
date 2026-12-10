@@ -3,14 +3,12 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
 export const isExpress = process.env.TARGET === 'express'
-// LANE=uv serves every app on the RX-21 libuv lane (a test-only switch on the app; RX-22 makes it the default).
+// Each lane is forced through the internal override (lib/lane.js), so a run never depends on the machine's core count:
+// LANE=uv serves every app on the libuv lane, anything else on the Tokio lane. test/integration/lane.test.mjs covers the rule.
 const rs = require('../../lib/express.js')
 export const onUv = process.env.LANE === 'uv'
-export const express = isExpress
-  ? require('express')
-  : onUv
-    ? Object.assign(() => Object.assign(rs(), { [Symbol.for('express-rs.uvLane')]: true }), rs)
-    : rs
+const forced = (lane) => Object.assign(() => Object.assign(rs(), { [Symbol.for('express-rs.lane')]: lane }), rs)
+export const express = isExpress ? require('express') : forced(onUv ? 'uv' : 'tokio')
 
 export async function start(app) {
   const server = await new Promise((resolve, reject) => {

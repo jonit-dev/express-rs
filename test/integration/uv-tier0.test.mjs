@@ -15,7 +15,7 @@ const rs = require('../../lib/express.js')
 const real = require('express')
 const realCors = require('cors')
 
-const uvApp = () => Object.assign(rs(), { [Symbol.for('express-rs.uvLane')]: true })
+const uvApp = () => Object.assign(rs(), { [Symbol.for('express-rs.lane')]: 'uv' })
 const listen = (app) =>
   new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s))

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { express, isExpress, onUv, start } from '../integration/_target.mjs'
+import { express, isExpress, start } from '../integration/_target.mjs'
 import { rawGet } from './_helpers.mjs'
 
 const jsCalls = isExpress ? () => 0 : createRequire(import.meta.url)('../../index.js').jsDispatchCount
@@ -65,11 +65,8 @@ test('AC-1: static hit: bytes, Content-Type, ETag; If-None-Match gives 304; no J
     assert.equal(r.status, 301)
     assert.equal(r.headers.get('location'), '/sub/')
     await r.arrayBuffer()
-    if (!onUv) {
-      // The directory index goes through the JS static layer, which streams: RX-22 on the uv lane.
-      r = await fetch(`${s.base}/sub/`)
-      assert.equal(await r.text(), '<h1>sub</h1>\n')
-    }
+    r = await fetch(`${s.base}/sub/`)
+    assert.equal(await r.text(), '<h1>sub</h1>\n')
   } finally {
     await s.close()
   }

@@ -1,6 +1,7 @@
 // RX-07 gate findings (agy, 2026-12-09). Each case runs on express@5.3.0 too: Node decides.
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import net from 'node:net'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { express, start } from './_target.mjs'
@@ -126,5 +127,82 @@ test('#5: a client that leaves mid-upload before the handler reads fires res clo
     assert.ok(closedAt - leftAt < 300, `close came ${(closedAt - leftAt).toFixed(0)} ms after the client left`)
   } finally {
     await s.close()
+  }
+})
+
+// agy RX-22 gate: an async write error while reading is paused at HIGH_WATER must still abort req/res and not hang server.close().
+function partialPostAndReset(base, path, sentBytes, totalBytes) {
+  const { hostname, port } = new URL(base)
+  const sock = net.connect(Number(port), hostname, () => {
+    sock.write(`POST ${path} HTTP/1.1\r\nHost: x\r\nContent-Length: ${totalBytes}\r\n\r\n`)
+    sock.write(Buffer.alloc(sentBytes, 97))
+  })
+  sock.on('error', () => {})
+  return sock
+}
+
+test('#6: async write error while paused at HIGH_WATER fires res close and does not hang server.close()', async () => {
+  let closed = false
+  let wrote = false
+  const app = express()
+  app.post('/wfail', async (req, res) => {
+    res.on('close', () => {
+      closed = true
+    })
+    res.write(Buffer.alloc(8 * 1024 * 1024, 98))
+    wrote = true
+  })
+  const s = await start(app)
+  const sock = partialPostAndReset(s.base, '/wfail', 256 * 1024, 512 * 1024)
+  try {
+    await new Promise((r) => sock.once('data', r))
+    sock.resetAndDestroy()
+    const t0 = Date.now()
+    while (!closed && Date.now() - t0 < 1500) await sleep(10)
+    assert.ok(wrote && closed, `res close fired (wrote=${wrote}, closed=${closed})`)
+    let timer
+    await Promise.race([
+      s.close(),
+      new Promise((_, rej) => {
+        timer = setTimeout(() => rej(new Error('server.close hung')), 1500)
+      }),
+    ])
+    clearTimeout(timer)
+  } finally {
+    sock.destroy()
+  }
+})
+
+test('#7: async write error while paused at HIGH_WATER errors a draining req stream instead of deadlocking', async () => {
+  let reqErr = null
+  const app = express()
+  app.post('/wdrain', async (req, res) => {
+    res.write(Buffer.alloc(8 * 1024 * 1024, 98))
+    try {
+      let n = 0
+      for await (const c of req) n += c.length
+      assert.ok(n >= 0)
+    } catch (e) {
+      reqErr = e
+    }
+  })
+  const s = await start(app)
+  const sock = partialPostAndReset(s.base, '/wdrain', 256 * 1024, 512 * 1024)
+  try {
+    await new Promise((r) => sock.once('data', r))
+    sock.resetAndDestroy()
+    const t0 = Date.now()
+    while (!reqErr && Date.now() - t0 < 1500) await sleep(10)
+    assert.ok(reqErr, 'req stream errored after RST')
+    let timer
+    await Promise.race([
+      s.close(),
+      new Promise((_, rej) => {
+        timer = setTimeout(() => rej(new Error('server.close hung')), 1500)
+      }),
+    ])
+    clearTimeout(timer)
+  } finally {
+    sock.destroy()
   }
 })

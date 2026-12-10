@@ -16,7 +16,7 @@ cat >"$SNAP/hello.cjs" <<'JS'
 const target = process.env.TARGET // express | tokio | uv
 const express = require(target === 'express' ? 'express' : './lib/express.js')
 const app = express()
-if (target === 'uv') app[Symbol.for('express-rs.uvLane')] = true
+app[Symbol.for('express-rs.lane')] = target === 'uv' ? 'uv' : 'tokio'
 let hits = 0
 app.get('/users/:id', (req, res) => res.json({ id: req.params.id, q: req.query.q, n: ++hits }))
 app.listen(Number(process.env.PORT), '127.0.0.1')
