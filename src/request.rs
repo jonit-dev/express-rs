@@ -78,6 +78,8 @@ pub struct Reply {
   /// `name:value\n` lines. Header names cannot hold `:`, values cannot hold `\n`.
   pub headers: String,
   pub body: Bytes,
+  /// The JS `compression()` layer ran for this request: Rust compresses the reply.
+  pub compress: bool,
 }
 
 /// Opaque request handle. Fields cross into JS only when JS asks for them.
@@ -269,14 +271,20 @@ impl Request {
 
   /// Sends the response. `headers` holds `name:value\n` lines (one FFI string, not one per header).
   #[napi]
-  pub fn reply(&mut self, status: u32, headers: String, body: Either<String, Buffer>) -> Result<()> {
+  pub fn reply(
+    &mut self,
+    status: u32,
+    headers: String,
+    body: Either<String, &[u8]>,
+    compress: Option<bool>,
+  ) -> Result<()> {
     let tx = self
       .reply
       .take()
       .ok_or_else(|| Error::from_reason("response already sent"))?;
     let body = match body {
       Either::A(s) => Bytes::from(s),
-      Either::B(b) => Bytes::copy_from_slice(&b),
+      Either::B(b) => Bytes::copy_from_slice(b),
     };
     // Drop an unread body first so hyper closes instead of stalling keep-alive (RFC 9112 9.6).
     self.body = None;
@@ -284,6 +292,7 @@ impl Request {
       status: status as u16,
       headers,
       body,
+      compress: compress.unwrap_or(false),
     }));
     Ok(())
   }

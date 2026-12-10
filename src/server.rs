@@ -370,7 +370,9 @@ async fn handle(
   let Some((idx, params)) = found.or_else(|| shared.fallback.map(|f| (f, Vec::new()))) else {
     return Ok(plain(StatusCode::NOT_FOUND, "Not Found"));
   };
-  let body = take_small_body(&shared.native, &parts, body).await?;
+  let Some(body) = take_small_body(&shared, &parts, body).await? else {
+    return Ok(plain(StatusCode::REQUEST_TIMEOUT, "Request Timeout"));
+  };
   let choice = shared.native.compressor().map(|_| Compressor::choose(&parts));
 
   let (tx, rx) = oneshot::channel();
@@ -398,7 +400,10 @@ async fn handle(
   let outcome = tokio::time::timeout(shared.timeout, rx).await;
   guard.armed = false;
   match outcome {
-    Ok(Ok(Outcome::Reply(reply))) => Ok(compress(shared.native.compressor(), choice.as_ref(), build(reply)).await),
+    Ok(Ok(Outcome::Reply(reply))) => {
+      let gzip = shared.native.compressor().filter(|_| reply.compress);
+      Ok(compress(gzip, choice.as_ref(), build(reply)).await)
+    }
     // An Err from the service makes hyper drop the connection, as socket.destroy() does in Node.
     Ok(Ok(Outcome::Destroy)) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
     _ => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")),
@@ -406,23 +411,25 @@ async fn handle(
 }
 
 /// Reads the whole body now when a body stage wants it; otherwise leaves it to stream.
+/// None: the body did not arrive within the request timeout (Node answers 408 too).
 async fn take_small_body(
-  native: &Native,
+  shared: &Shared,
   parts: &hyper::http::request::Parts,
   body: Incoming,
-) -> io::Result<RequestBody> {
-  if !body_stage::wants(&native.bodies, parts) {
-    return Ok(RequestBody {
+) -> io::Result<Option<RequestBody>> {
+  if !body_stage::wants(&shared.native.bodies, parts) {
+    return Ok(Some(RequestBody {
       stream: Some(body),
       buffered: None,
-    });
+    }));
   }
-  match body.collect().await {
-    Ok(collected) => Ok(RequestBody {
+  match tokio::time::timeout(shared.timeout, body.collect()).await {
+    Err(_) => Ok(None),
+    Ok(Ok(collected)) => Ok(Some(RequestBody {
       stream: None,
       buffered: Some(collected.to_bytes()),
-    }),
-    Err(e) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, e)),
+    })),
+    Ok(Err(e)) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, e)),
   }
 }
 
@@ -432,14 +439,17 @@ async fn run_stages(
   native: &Native,
   parts: &hyper::http::request::Parts,
 ) -> std::result::Result<Response<Full<Bytes>>, u32> {
-  let (mut miss, mut bit, mut gzip) = (0u32, 0u32, None);
+  let (mut miss, mut bit, mut gzip, mut cors_seen) = (0u32, 0u32, None, None);
   for stage in &native.stages {
     let res = match stage {
       Stage::Compress(c) => {
         gzip = Some(c);
         continue;
       }
-      Stage::Cors(spec) => cors::preflight(spec, parts, native.powered_by),
+      Stage::Cors(spec) => {
+        cors_seen = Some(spec);
+        cors::preflight(spec, parts, native.powered_by)
+      }
       Stage::Static(spec) => {
         bit += 1;
         match static_files::serve(spec, parts, &native.mime, native.powered_by).await {
@@ -452,7 +462,10 @@ async fn run_stages(
         }
       }
     };
-    if let Some(res) = res {
+    if let Some(mut res) = res {
+      if let (Some(spec), Stage::Static(_)) = (cors_seen, stage) {
+        cors::add_simple(spec, res.headers_mut());
+      }
       return Ok(compress(gzip, gzip.map(|_| Compressor::choose(parts)).as_ref(), res).await);
     }
   }

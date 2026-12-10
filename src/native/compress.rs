@@ -58,7 +58,11 @@ impl Compressor {
   pub async fn apply(&self, choice: &Choice, res: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
     let (mut head, body) = res.into_parts();
     let bytes = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
-    let Some(enc) = self.decide(&mut head.headers, choice, bytes.len()) else {
+    let has_body = !bytes.is_empty()
+      && !head.status.is_informational()
+      && head.status.as_u16() != 204
+      && head.status.as_u16() != 304;
+    let Some(enc) = self.decide(&mut head.headers, choice, bytes.len()).filter(|_| has_body) else {
       return Response::from_parts(head, Full::new(bytes));
     };
     let name = match enc {
@@ -70,8 +74,15 @@ impl Compressor {
       .headers
       .insert(header::CONTENT_ENCODING, HeaderValue::from_static(name));
     head.headers.remove(header::CONTENT_LENGTH);
-    // ponytail: compresses on the runtime thread; move bodies over ~1 MiB to spawn_blocking if p99 shows it.
-    Response::from_parts(head, Full::new(encode(enc, &bytes)))
+    // Big bodies compress off the runtime threads so other connections keep moving.
+    let out = if bytes.len() > 256 * 1024 {
+      tokio::task::spawn_blocking(move || encode(enc, &bytes))
+        .await
+        .unwrap_or_default()
+    } else {
+      encode(enc, &bytes)
+    };
+    Response::from_parts(head, Full::new(out))
   }
 
   /// compression's onHeaders order: filter, no-transform, Vary, threshold, encoded, HEAD, negotiate.
@@ -127,7 +138,7 @@ fn no_transform(h: &HeaderMap) -> bool {
 }
 
 /// The `vary` package: append `field` unless it, or `*`, is already listed.
-fn vary(h: &mut HeaderMap, field: &str) {
+pub(crate) fn vary(h: &mut HeaderMap, field: &str) {
   let cur: Vec<_> = h.get_all(header::VARY).iter().filter_map(|v| v.to_str().ok()).collect();
   let cur = cur.join(", ");
   if cur

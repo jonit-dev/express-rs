@@ -11,9 +11,9 @@ test('a server whose listen() result is dropped keeps serving after GC', async (
   const script = `
     const app = require(${JSON.stringify(entry)})()
     app.get('/', (req, res) => res.send('alive'))
-    const port = 20000 + (process.pid % 20000)
-    app.listen(port, '127.0.0.1', async () => {
-      const url = 'http://127.0.0.1:' + port + '/'
+    // Port 0 and this.address(): Express calls the listen callback with this = server.
+    app.listen(0, '127.0.0.1', async function () {
+      const url = 'http://127.0.0.1:' + this.address().port + '/'
       globalThis.gc()
       await new Promise((r) => setTimeout(r, 50))
       globalThis.gc()

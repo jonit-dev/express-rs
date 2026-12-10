@@ -4,7 +4,7 @@
 use http_body_util::Full;
 use hyper::{
   body::Bytes,
-  header::{self, HeaderName, HeaderValue},
+  header::{self, HeaderMap, HeaderName, HeaderValue},
   http::request::Parts,
   Method, Response, StatusCode,
 };
@@ -17,6 +17,19 @@ pub struct CorsSpec {
   pub headers: String,
   /// No `allowedHeaders` option: echo `Access-Control-Request-Headers` back, as `cors` does.
   pub reflect_headers: bool,
+  /// `name:value\n` lines `cors` sets on a non-OPTIONS request (added to native static hits).
+  pub simple_headers: String,
+}
+
+/// The headers the JS `cors` layer would have set before a later stage answered.
+pub fn add_simple(spec: &CorsSpec, h: &mut HeaderMap) {
+  for (k, v) in spec.simple_headers.lines().filter_map(|l| l.split_once(':')) {
+    if k.eq_ignore_ascii_case("vary") {
+      crate::native::compress::vary(h, v);
+    } else if let (Ok(k), Ok(v)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
+      h.insert(k, v);
+    }
+  }
 }
 
 /// Every OPTIONS request is a preflight to `cors` (it does not check the request headers).

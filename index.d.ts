@@ -43,7 +43,7 @@ export declare class Request {
   headers(): Array<string>
   /** Sends the response. `headers` holds `name:value
   ` lines (one FFI string, not one per header). */
-  reply(status: number, headers: string, body: string | Buffer): void
+  reply(status: number, headers: string, body: string | Uint8Array, compress?: boolean | undefined | null): void
   /** `socket.destroy()`: abort the connection without a response. */
   destroy(): void
 }
@@ -96,6 +96,8 @@ export interface CorsSpec {
   headers: string
   /** No `allowedHeaders` option: echo `Access-Control-Request-Headers` back, as `cors` does. */
   reflectHeaders: boolean
+  /** `name:value\n` lines `cors` sets on a non-OPTIONS request (added to native static hits). */
+  simpleHeaders: string
 }
 
 export declare function headerFfiCalls(): number
