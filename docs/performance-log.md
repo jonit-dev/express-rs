@@ -35,3 +35,9 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 - Before -> after: hello 37,094 → 36,605 (−1.3%) and, in reverse order, 36,213 → 35,291 (−2.5%); round spread 27.7k–41.3k, so inside the noise band, load 9–11/24. 150 KB streamed JSON POST 1,381 → 1,388 (neutral). Tests 120/120 + 108/108, compat 1259/1261, base `ea5af69`.
 - Cause: the saved `ReadableState` allocation is small next to the rest of the request; kept because AC-3 requires it and it is not measurably slower.
 - Next: fewer napi calls per request (napi-rs 3.17 class calls cost about 245 ns each: class-identity check + native-borrow registration on `&str` returns).
+
+### 2026-12-09: cached header keys + no second check of string header values (E6): DISCARD
+- Change tried: `lib/response.js` — validate and lower-case each header name once (internalized key cache), skip the serialize-time re-check for string values.
+- Before -> after: hello 41,813 → 42,704 RPS, paired same-round ratio 1.015x (8 rounds, order alternated), load 8–10/24, base `1c1ca88`. Under the 3% bar: reverted.
+- Kept: `test/integration/routing.test.mjs` "array value changed after setHeader" — express-rs re-checks arrays at serialize time (Node 24 sends the late value; we are stricter). Passes before and after.
+- Learned: the A/B script favored the first slot in each round (two runs disagreed by 12%). It now alternates order per round and prints the paired ratio; trust the paired ratio.

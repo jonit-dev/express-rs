@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { express, start } from './_target.mjs'
+import { express, isExpress, start } from './_target.mjs'
 
 test('AC-1: nested routers report baseUrl, originalUrl, path and params', async () => {
   const app = express()
@@ -93,6 +93,27 @@ test('header injection: CR/LF in a header value throws, as in Node', async () =>
     const r = await fetch(`${s.base}/inject`)
     assert.equal(r.headers.get('set-cookie'), null)
     assert.equal(await r.text(), 'ERR_INVALID_CHAR')
+  } finally {
+    await s.close()
+  }
+})
+
+// Stricter than Node: Node 24 sends the late array value as is (a second Set-Cookie reaches the
+// client). express-rs re-checks arrays when it serializes the head, so the injection never leaves.
+test('header injection: an array value changed after setHeader is checked again at send', {
+  skip: isExpress,
+}, async () => {
+  const app = express()
+  app.get('/late', (req, res) => {
+    const values = ['a']
+    res.setHeader('X-A', values)
+    values.push('b\r\nSet-Cookie: evil=1')
+    res.send('sent')
+  })
+  const s = await start(app)
+  try {
+    const r = await fetch(`${s.base}/late`).catch(() => null) // the connection may close instead
+    assert.equal(r?.headers.get('set-cookie') ?? null, null)
   } finally {
     await s.close()
   }
