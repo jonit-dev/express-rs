@@ -17,7 +17,7 @@ const compression = native ? express.compression : require('compression')
 const clusterSize = process.env.CLUSTER ? Number(process.env.CLUSTER) : undefined
 
 const app = target === 'fulmine' && clusterSize ? express({ cluster: clusterSize }) : express()
-if (target === 'express-rs' && process.env.LANE === 'uv') app[Symbol.for('express-rs.uvLane')] = true // RX-21 switch
+if (target === 'express-rs') app[Symbol.for('express-rs.lane')] = process.env.LANE === 'uv' ? 'uv' : 'tokio' // forced: A/B runs name the lane
 const workload = process.argv[2]
 const publicDir = fileURLToPath(new URL('./public', import.meta.url))
 let hits = 0 // makes every body differ per request, so no target can precompile or cache a response

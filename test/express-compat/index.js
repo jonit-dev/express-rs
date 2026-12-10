@@ -1,9 +1,9 @@
 // The vendored tests require('..') and the examples require('../../'); both land here.
-// LANE=uv serves every app on the libuv lane (RX-22): the test-only override, as in test/integration/_target.mjs.
+// The lane is forced (internal override of lib/lane.js): LANE=uv the libuv lane, otherwise the Tokio lane.
 const target = () => {
   if (process.env.TARGET === 'express') return require('express')
   const rs = require('../../lib/express.js')
-  if (process.env.LANE !== 'uv') return rs
-  return Object.assign(() => Object.assign(rs(), { [Symbol.for('express-rs.uvLane')]: true }), rs)
+  const lane = process.env.LANE === 'uv' ? 'uv' : 'tokio'
+  return Object.assign(() => Object.assign(rs(), { [Symbol.for('express-rs.lane')]: lane }), rs)
 }
 module.exports = target()

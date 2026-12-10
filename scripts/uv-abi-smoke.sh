@@ -22,7 +22,7 @@ cat >"$APP/probe.cjs" <<'JS'
 const assert = require('node:assert')
 const express = require('./lib/express.js')
 const app = express()
-app[Symbol.for('express-rs.uvLane')] = true // the test-only lane switch
+app[Symbol.for('express-rs.lane')] = 'uv' // the internal test override
 app.get('/users/:id', (req, res) => res.json({ id: req.params.id, q: req.query.q }))
 const server = app.listen(0, '127.0.0.1', async () => {
   try {

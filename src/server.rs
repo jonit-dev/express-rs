@@ -44,7 +44,8 @@ use crate::{
 };
 
 /// A one-shot body (`res.end(body)`, native stages) or a streamed one (RX-08).
-pub(crate) type ResBody = http_body_util::Either<Full<Bytes>, ChanBody>;
+// Boxed: a streamed body is 200 bytes, and every reply (and each copy hyper makes of it) would carry them.
+pub(crate) type ResBody = http_body_util::Either<Full<Bytes>, Box<ChanBody>>;
 
 pub(crate) fn left(res: Response<Full<Bytes>>) -> Response<ResBody> {
   res.map(ResBody::Left)
@@ -588,7 +589,7 @@ pub(crate) fn stream_response(
     .get(hyper::header::CONTENT_LENGTH)
     .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
   let remaining = if no_body { Some(0) } else { declared };
-  res.map(|_| ResBody::Right(ChanBody::new(rx, enc, guard, remaining)))
+  res.map(|_| ResBody::Right(Box::new(ChanBody::new(rx, enc, guard, remaining))))
 }
 
 /// Reads the whole body now when a body stage wants it; otherwise leaves it to stream.

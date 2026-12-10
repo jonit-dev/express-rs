@@ -16,7 +16,7 @@ const opts = { skip: isExpress || !require('../../index.js').UvServer }
 const FD_DIR = ['/proc/self/fd', '/dev/fd'].find((d) => existsSync(d))
 function uvApp() {
   const express = require('../../lib/express.js')
-  return Object.assign(express(), { [Symbol.for('express-rs.uvLane')]: true })
+  return Object.assign(express(), { [Symbol.for('express-rs.lane')]: 'uv' })
 }
 const express = require('../../lib/express.js')
 

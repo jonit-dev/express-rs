@@ -76,3 +76,11 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 - Variants DISCARDED: encode up to 32 KiB inline on the V8 thread 18,135 -> 12,405 (0.68x); encode on `runtime().spawn` instead of `spawn_blocking` 18,797 -> 18,038 (paired 1.03x, inside the noise).
 - `npm run bench -- api` (AC-3, smoke): Tokio lane 28,512 vs fulmine 21,666 = 1.32x (target 1.5x), uv lane 19,287 vs 20,949 = 0.92x. Open.
 - Next: the uv api row is V8-thread bound (JS cors layer, `res.json`, ETag per request, about 50 us); only RX-20-style JS savings move it. The Tokio api row needs another 14%.
+
+### 2026-12-10: RX-22 — lane crossover and the core-count rule: KEEP
+- Change: `lib/lane.js` picks the libuv lane for a plain listener only when `os.availableParallelism() <= 1` and the app has no native static/compression layer; else Tokio. Parity work on the libuv lane (disconnect, streamed replies, timers, closeIdleConnections, drain) came with it.
+- Crossover (`bench/ab.sh`, same build, both lanes, server pinned to 1-4 cores, 7 rounds x 4 s, paired): uv / Tokio at 1 core hello 1.026x, json-post 1.204x, api 0.806x, static 0.852x; at 2 cores 0.758x, 0.860x, 0.750x, 0.921x; at 3 cores 0.528x, 0.706x, 0.777x, 0.966x; at 4 cores 0.447x, 0.608x, 0.718x, 0.921x. The libuv lane wins only at 1 core, and only on rows that stay on the V8 thread.
+- 1 core after the rule vs Express (11 rounds): hello 1.163x (uv), json-post 1.225x (uv), api 2.372x (Tokio), static 4.455x (Tokio).
+- Regression hunt: the first parity build was 0.93-0.95x the RX-21 uv lane on hello. Causes found and removed: a 2.3 KB per-request future (above glibc's 1032-byte tcache limit; now 728 bytes by boxing the head and the rare paths), clock reads and locked ops on the idle watchdog that only the Tokio lane needs, three `Arc`/`Rc` clones per request. Residual 2-3% on hello (0.973x, 15 rounds, pinned) is open: `perf stat` shows equal instructions and cycles per request. A control build with one extra no-op napi function reads 1.006x.
+- Learned: single builds differ by +-1.5% from code layout alone; compare against a no-op control build, and use medians next to the paired ratio when the row is noisy (api +-5%).
+

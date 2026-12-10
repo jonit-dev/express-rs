@@ -111,12 +111,14 @@ pub struct Conn {
   shutdown: Cell<bool>,
   /// Graceful close asked: only a stalled request head can still expire.
   closing: Cell<bool>,
+  /// The server's timer already covers this connection's idle (keep-alive) deadline, which only moves later.
+  idle_armed: Cell<bool>,
 }
 
 impl Conn {
   /// Boxes the connection, registers it with the server and polls it once (which starts reading).
   pub fn start(server: &Rc<Server>, tcp: *mut Handle, peer: SocketAddr) {
-    let st = ConnState::new();
+    let st = ConnState::polled();
     let idle = Rc::new(Idle::default());
     let io: SharedIo = Rc::new(RefCell::new(Io::new(tcp, st.clone())));
     let fut = http1::Builder::new().max_buf_size(MAX_HEAD).serve_connection(
@@ -143,6 +145,7 @@ impl Conn {
       closed: Cell::new(false),
       shutdown: Cell::new(false),
       closing: Cell::new(false),
+      idle_armed: Cell::new(false),
     }));
     let w = wake.clone();
     let _ = st.on_kill.set(Box::new(move || w.kill()));
@@ -202,13 +205,15 @@ impl Conn {
     self.arm_timer();
   }
 
-  /// A connection with no request in flight has a deadline the server's timer may not cover yet (it was just
-  /// accepted, or its request just ended): `arm` moves the timer up only when it is later than that.
+  /// A connection that has served a request has a keep-alive deadline, earlier than the head deadline the timer was
+  /// armed with for a new connection. Arm once: later requests only push the deadline back, and an early tick is cheap.
   fn arm_timer(&self) {
-    if self.st.is_idle() && !self.closed.get() {
-      if let Some(d) = self.deadline(&self.server.timeouts) {
-        self.server.arm(d);
-      }
+    if self.idle_armed.get() || !self.st.is_idle() || self.st.in_head() || self.closed.get() {
+      return;
+    }
+    self.idle_armed.set(true);
+    if let Some(d) = self.deadline(&self.server.timeouts) {
+      self.server.arm(d);
     }
   }
 

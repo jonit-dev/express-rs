@@ -94,10 +94,23 @@ pub struct ConnState {
   kill: Notify,
   /// A lane with no task per connection (libuv, RX-22) learns of `kill` here: it runs on the caller's thread.
   pub on_kill: OnceLock<Box<dyn Fn() + Send + Sync>>,
+  /// A task waits on `idle` (the Tokio lane). The libuv lane reads this state from its timer instead, so a request
+  /// that ends costs it no wake and no clock read.
+  watched: bool,
 }
 
 impl ConnState {
   pub(crate) fn new() -> Arc<Self> {
+    Self::with(true)
+  }
+
+  /// For a connection whose timers are polled (the libuv lane).
+  #[cfg(unix)]
+  pub(crate) fn polled() -> Arc<Self> {
+    Self::with(false)
+  }
+
+  fn with(watched: bool) -> Arc<Self> {
     let now = now_ms();
     Arc::new(Self {
       last: AtomicU64::new(now),
@@ -107,6 +120,7 @@ impl ConnState {
       idle: Notify::new(),
       kill: Notify::new(),
       on_kill: OnceLock::new(),
+      watched,
     })
   }
 
@@ -114,10 +128,15 @@ impl ConnState {
   pub(crate) fn note_read(&self) {
     let now = now_ms();
     self.last.store(now, Ordering::Release);
-    if self.active.load(Ordering::Acquire) == 0 {
+    if self.active.load(Ordering::Acquire) != 0 {
+      return;
+    }
+    if self.watched {
       let _ = self
         .head_start
         .compare_exchange(0, now, Ordering::AcqRel, Ordering::Relaxed);
+    } else if self.head_start.load(Ordering::Relaxed) == 0 {
+      self.head_start.store(now, Ordering::Release); // one thread writes a polled connection: no locked op
     }
   }
 
@@ -129,6 +148,12 @@ impl ConnState {
   #[cfg(unix)]
   pub(crate) fn is_idle(&self) -> bool {
     self.active.load(Ordering::Acquire) == 0
+  }
+
+  /// A request head has begun and is not complete (`headersTimeout` runs), or the connection is new.
+  #[cfg(unix)]
+  pub(crate) fn in_head(&self) -> bool {
+    self.head_start.load(Ordering::Acquire) != 0
   }
 
   /// Ends the connection now (`requestTimeout` for a streamed body).
@@ -145,7 +170,13 @@ pub struct Active(Arc<ConnState>);
 
 impl Active {
   pub fn new(st: &Arc<ConnState>) -> Self {
-    st.active.fetch_add(1, Ordering::AcqRel);
+    if st.watched {
+      st.active.fetch_add(1, Ordering::AcqRel);
+    } else {
+      // One thread counts a polled connection: a plain load and store, not a locked add.
+      st.active
+        .store(st.active.load(Ordering::Relaxed) + 1, Ordering::Release);
+    }
     st.head_start.store(0, Ordering::Release);
     Self(st.clone())
   }
@@ -153,9 +184,16 @@ impl Active {
 
 impl Drop for Active {
   fn drop(&mut self) {
-    self.0.last.store(now_ms(), Ordering::Release);
-    if self.0.active.fetch_sub(1, Ordering::AcqRel) == 1 {
-      self.0.idle.notify_one();
+    let st = &self.0;
+    // Unwatched (libuv lane): the bytes of the reply move `last`, and the timer finds the connection idle by itself.
+    if st.watched {
+      st.last.store(now_ms(), Ordering::Release);
+    }
+    if !st.watched {
+      st.active
+        .store(st.active.load(Ordering::Relaxed) - 1, Ordering::Release);
+    } else if st.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+      st.idle.notify_one();
     }
   }
 }

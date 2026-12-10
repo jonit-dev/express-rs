@@ -118,6 +118,18 @@ pub struct RequestBody {
   pub deadline: Option<crate::conn::Deadline>,
 }
 
+impl RequestBody {
+  #[cfg(unix)]
+  pub fn empty() -> Self {
+    Self {
+      stream: None,
+      prefix: Vec::new(),
+      buffered: None,
+      deadline: None,
+    }
+  }
+}
+
 pub struct Reply {
   pub status: u16,
   /// `name:value\n` lines. Header names cannot hold `:`, values cannot hold `\n`.

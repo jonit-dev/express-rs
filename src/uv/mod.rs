@@ -32,6 +32,7 @@ use std::{
 use http_body_util::Full;
 use hyper::{
   body::{Body, Bytes, Incoming},
+  http::request::Parts,
   service::Service,
   Method, Response, StatusCode,
 };
@@ -156,6 +157,9 @@ impl Server {
 
   pub fn add(&self, c: *const Conn) {
     self.conns.borrow_mut().push(c);
+    if self.armed.get().is_none() {
+      self.rearm(); // the first connection: its head deadline starts the timer
+    }
   }
 
   pub fn remove(&self, c: *const Conn) {
@@ -335,7 +339,10 @@ extern "C" fn on_refused(h: *mut Handle) {
 }
 
 /// hyper's service: one JS dispatch per request.
-pub struct Svc {
+pub struct Svc(Rc<Cx>);
+
+/// What a request needs from its connection. One `Rc` per request, not one clone per field.
+struct Cx {
   server: Rc<Server>,
   peer: std::net::SocketAddr,
   st: Arc<ConnState>,
@@ -344,7 +351,7 @@ pub struct Svc {
 
 impl Svc {
   pub fn new(server: Rc<Server>, peer: std::net::SocketAddr, st: Arc<ConnState>, idle: Rc<Idle>) -> Self {
-    Self { server, peer, st, idle }
+    Self(Rc::new(Cx { server, peer, st, idle }))
   }
 }
 
@@ -355,32 +362,37 @@ impl Service<hyper::Request<Incoming>> for Svc {
 
   /// A panic while serving one request answers that client with 500 and the lane carries on (as the Tokio lane).
   fn call(&self, req: hyper::Request<Incoming>) -> ResFuture {
-    let (server, st, idle, peer) = (self.server.clone(), self.st.clone(), self.idle.clone(), self.peer);
-    Box::pin(guarded(handle(server, st, idle, peer, req)))
+    let (parts, body) = req.into_parts();
+    Box::pin(guarded(handle(self.0.clone(), Box::new(parts), body)))
   }
 }
 
-async fn handle(
-  server: Rc<Server>,
-  st: Arc<ConnState>,
-  idle: Rc<Idle>,
-  peer: std::net::SocketAddr,
-  req: hyper::Request<Incoming>,
-) -> io::Result<Response<ResBody>> {
-  let active = Active::new(&st);
+async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Response<ResBody>> {
+  let Cx { server, peer, st, idle } = &*cx;
+  let active = Active::new(st);
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
-  let (parts, body) = req.into_parts();
   if let Some(res) = server.tier0.answer(&parts) {
     return Ok(left(res));
   }
   let choice = server.native.compressor().map(|_| Compressor::choose(&parts));
   let head_req = parts.method == Method::HEAD;
-  let (parts, native_miss) = match offload_static(&server.native, parts).await {
-    Ok(res) => return Ok(left(res)),
-    Err(unanswered) => unanswered,
+  // This future is one allocation per request: it must stay under malloc's thread-cache limit (1032 bytes on
+  // glibc), or every request pays a slower malloc and free (-3% hello at one core). So the request head (176 bytes,
+  // and a copy for each move across an await) lives in a box, and the rare paths are boxed futures.
+  let (parts, native_miss) = if server.native.may_serve_static(&parts) {
+    match Box::pin(offload_static(&server.native, parts)).await {
+      Ok(res) => return Ok(left(res)),
+      Err(unanswered) => unanswered,
+    }
+  } else {
+    (parts, 0)
   };
-  let body = take_body(&st, &idle, server.timeouts.request(), body).await?;
+  let body = if body.is_end_stream() {
+    RequestBody::empty()
+  } else {
+    Box::pin(take_body(st, idle, server.timeouts.request(), body)).await?
+  };
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
     slot: Default::default(),
@@ -388,9 +400,9 @@ async fn handle(
     _active: active,
   };
   if !server.call_js(Request::new(
-    parts,
+    *parts,
     body,
-    peer,
+    *peer,
     Vec::new(),
     tx,
     guard.slot.clone(),
@@ -405,7 +417,10 @@ async fn handle(
   };
   guard.armed = false;
   Ok(left(match outcome {
-    Ok(Outcome::Reply(reply)) => compress_reply(&server.native, choice, reply).await,
+    Ok(Outcome::Reply(reply)) if reply.compress && server.native.compressor().is_some() => {
+      Box::pin(compress_reply(&server.native, choice, reply)).await
+    }
+    Ok(Outcome::Reply(reply)) => build(reply),
     // An Err makes hyper drop the connection, as socket.destroy() does in Node.
     Ok(Outcome::Destroy) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
     _ => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
@@ -421,15 +436,7 @@ async fn take_body(
   limit: Option<Duration>,
   mut body: Incoming,
 ) -> io::Result<RequestBody> {
-  let mut none = RequestBody {
-    stream: None,
-    prefix: Vec::new(),
-    buffered: None,
-    deadline: None,
-  };
-  if body.is_end_stream() {
-    return Ok(none);
-  }
+  let mut out = RequestBody::empty();
   let (mut frames, mut size, mut end) = (Vec::new(), 0, false);
   let read = poll_fn(|cx| loop {
     match Pin::new(&mut body).poll_frame(cx) {
@@ -456,33 +463,31 @@ async fn take_body(
   // The client left before the handler could run: nobody to tell. An Err ends the connection.
   read.map_err(|e| io::Error::new(io::ErrorKind::ConnectionAborted, e))?;
   if end {
-    none.buffered = match frames.len() {
+    out.buffered = match frames.len() {
       0 => None,
       1 => frames.pop(),
       _ => Some(frames.concat().into()),
     }
     .filter(|b| !b.is_empty());
   } else {
-    none.stream = Some(body);
-    none.prefix = frames;
-    none.deadline = limit.map(|d| Deadline {
+    out.stream = Some(body);
+    out.prefix = frames;
+    out.deadline = limit.map(|d| Deadline {
       at: tokio::time::Instant::now() + d,
       conn: st.clone(),
     });
   }
-  Ok(none)
+  Ok(out)
 }
 
 /// RX-23: the static stages (file reads, and compression of what they serve) run on the Tokio pool; the V8
 /// thread only polls the join handle, and the waker comes back through the connection's wake queue.
-/// Err: no stage answered. The request comes back with the bitmask of static misses.
+/// Err: no stage answered. The request comes back with the bitmask of static misses. Call it only when
+/// `may_serve_static` says a stage could answer.
 async fn offload_static(
   native: &Arc<Native>,
-  parts: hyper::http::request::Parts,
-) -> std::result::Result<Response<Full<Bytes>>, (hyper::http::request::Parts, u32)> {
-  if !native.may_serve_static(&parts) {
-    return Err((parts, 0));
-  }
+  parts: Box<Parts>,
+) -> std::result::Result<Response<Full<Bytes>>, (Box<Parts>, u32)> {
   let native = native.clone();
   let job = runtime().spawn(async move {
     let out = run_stages(&native, &parts).await;

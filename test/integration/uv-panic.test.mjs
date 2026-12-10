@@ -16,7 +16,7 @@ const skip = isExpress
       'needs a test-hooks build: npx napi build --platform --features test-hooks'
 
 const uvApp = () => {
-  const app = Object.assign(require('../../lib/express.js')(), { [Symbol.for('express-rs.uvLane')]: true })
+  const app = Object.assign(require('../../lib/express.js')(), { [Symbol.for('express-rs.lane')]: 'uv' })
   app.get('/ok', (req, res) => res.send('ok'))
   return app
 }
