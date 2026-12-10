@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { rawGet } from '../native/_helpers.mjs'
-import { express, isExpress, start } from './_target.mjs'
+import { express, start } from './_target.mjs'
 
 const realExpress = createRequire(import.meta.url)('express')
 
@@ -45,11 +45,8 @@ test('/:a-:b: dash-heavy paths answer fast (no ReDoS) and match express', async 
   }
 })
 
-// Node rejects a request line over its 16 KB header cap with 431. hyper has no such cap yet, so on
-// express-rs this is a known-red `todo` until the Rust header limit lands (PRD-RX-11 AC-6, Decisions).
-test('a 50,000-char path is rejected with 431 before routing', {
-  todo: !isExpress && 'needs a 16 KB header cap in src/server.rs',
-}, async () => {
+// Node rejects a request line over its 16 KB header cap with 431, before any route runs.
+test('a 50,000-char path is rejected with 431 before routing', async () => {
   let routed = false
   const app = express()
   app.get('/:a-:b', (req, res) => {

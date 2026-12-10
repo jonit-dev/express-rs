@@ -27,7 +27,7 @@
 | RX-08 | [Streaming, backpressure and SSE](PRD-RX-08-streaming-backpressure-sse.md) | Agent | 1–2 days | RX-07 | ✅ DONE 2026-12-09 (agy re-gate pending) |
 | RX-09 | [Graceful shutdown and server lifecycle](PRD-RX-09-graceful-shutdown-server-lifecycle.md) | Agent | 3–6 h | RX-07 | ✅ DONE 2026-12-09 (agy gate pending) |
 | RX-10 | [Types, async context, tracing, supertest](PRD-RX-10-ecosystem-types-async-context-testing.md) | Agent | 4–8 h | RX-07 | ✅ DONE 2026-12-09 |
-| RX-11 | [Production hardening](PRD-RX-11-production-hardening.md) | Agent | 3–5 h | RX-02 (AC-6 after RX-03) | 🟡 IN PROGRESS: AC-6 (16 KB header cap) open |
+| RX-11 | [Production hardening](PRD-RX-11-production-hardening.md) | Agent | 3–5 h | RX-02 (AC-6 after RX-03) | ✅ DONE 2026-12-09 (16 KiB head cap → 431) |
 | RX-12 | [Native TLS and HTTP/2](PRD-RX-12-native-tls-http2.md) | Agent | 1–2 days | RX-05, RX-08, RX-09 | HTTPS + h2 via ALPN on the Tokio lane; release matrix builds |
 | RX-13 | [Positioning benchmark suite](PRD-RX-13-positioning-benchmark-suite.md) | Agent | 3–6 h | RX-03, RX-08 | `npm run bench`: 4 FR workloads vs express and fulmine.js |
 | RX-14 | [Static and compression throughput](PRD-RX-14-static-compression-throughput.md) | Agent | 4–8 h | RX-13, RX-22 | static-br ≥15x or ceiling recorded |
@@ -50,7 +50,7 @@ flowchart LR
   subgraph W0["Wave 0 · done / finishing"]
     RX0004["RX-00..RX-04 ✅"]
     RX0710["RX-07..RX-10 ✅<br/>agy re-gates pending"]
-    RX11["RX-11 🟡 AC-6"]
+    RX11["RX-11 ✅"]
   end
   subgraph W1["Wave 1 · measure"]
     RX13["RX-13 head-to-head suite"]
@@ -88,7 +88,7 @@ flowchart LR
 
 **Next up, in order:**
 
-1. **RX-11** AC-6 — another agent is finishing it now.
+1. ~~**RX-11** AC-6~~ — ✅ done 2026-12-09.
 2. **RX-13** — every later target is measured with this suite.
 3. **RX-20** — the cheapest JS-cost fix. Its profile decides whether RX-21 starts.
 4. **RX-15** — after RX-20, because both edit `lib/request.js`. It owns fulmine's 1,000-route headline row.

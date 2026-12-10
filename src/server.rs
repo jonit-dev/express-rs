@@ -357,6 +357,8 @@ fn to_matchit(path: &str) -> String {
     .join("/")
 }
 
+const MAX_HEAD: usize = 16 * 1024;
+
 async fn accept_loop(
   listener: tokio::net::TcpListener,
   shared: Arc<Shared>,
@@ -373,7 +375,10 @@ async fn accept_loop(
         let (io, st) = conn::track(stream);
         let (sh, st2) = (shared.clone(), st.clone());
         let svc = service_fn(move |req| guarded(handle(sh.clone(), st2.clone(), peer, req)));
-        let conn = auto::Builder::new(TokioExecutor::new())
+        let mut builder = auto::Builder::new(TokioExecutor::new());
+        // Node's 16 KiB header cap (maxHeaderSize): a larger request head gets 431, not a route.
+        builder.http1().max_buf_size(MAX_HEAD);
+        let conn = builder
           .serve_connection(TokioIo::new(io), svc)
           .into_owned();
         life.live.send_modify(|n| *n += 1);
