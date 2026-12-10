@@ -6,7 +6,7 @@ use std::{
   time::Duration,
 };
 
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::{
   body::{Bytes, Incoming},
   header::{HeaderName, HeaderValue},
@@ -25,8 +25,11 @@ use napi_derive::napi;
 use tokio::sync::{oneshot, watch};
 
 use crate::{
-  native::static_files::{self, StaticSpec},
-  request::{AbortGuard, Outcome, Reply, Request},
+  native::{
+    body::{self as body_stage, BodySpec},
+    static_files::{self, StaticSpec},
+  },
+  request::{AbortGuard, Outcome, Reply, Request, RequestBody},
 };
 
 type Handler = ThreadsafeFunction<Request, (), Request, Status, false>;
@@ -81,6 +84,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 #[derive(Default)]
 struct Native {
   statics: Vec<StaticSpec>,
+  bodies: Vec<BodySpec>,
   /// Extension (no dot, lower case) to Content-Type, built from send's mime-types in JS.
   mime: HashMap<String, String>,
   powered_by: bool,
@@ -161,6 +165,12 @@ impl RustServer {
   #[napi]
   pub fn add_static(&mut self, spec: StaticSpec) {
     self.native.statics.push(spec);
+  }
+
+  /// Registers a native body stage (`express.json()` / `express.urlencoded()`).
+  #[napi]
+  pub fn add_body(&mut self, spec: BodySpec) {
+    self.native.bodies.push(spec);
   }
 
   /// `ext\ttype` lines; native stages use them for Content-Type.
@@ -335,6 +345,7 @@ async fn handle(
   let Some((idx, params)) = found.or_else(|| shared.fallback.map(|f| (f, Vec::new()))) else {
     return Ok(plain(StatusCode::NOT_FOUND, "Not Found"));
   };
+  let body = take_small_body(&shared.native, &parts, body).await?;
 
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
@@ -365,6 +376,27 @@ async fn handle(
     // An Err from the service makes hyper drop the connection, as socket.destroy() does in Node.
     Ok(Ok(Outcome::Destroy)) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
     _ => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")),
+  }
+}
+
+/// Reads the whole body now when a body stage wants it; otherwise leaves it to stream.
+async fn take_small_body(
+  native: &Native,
+  parts: &hyper::http::request::Parts,
+  body: Incoming,
+) -> io::Result<RequestBody> {
+  if !body_stage::wants(&native.bodies, parts) {
+    return Ok(RequestBody {
+      stream: Some(body),
+      buffered: None,
+    });
+  }
+  match body.collect().await {
+    Ok(collected) => Ok(RequestBody {
+      stream: None,
+      buffered: Some(collected.to_bytes()),
+    }),
+    Err(e) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, e)),
   }
 }
 

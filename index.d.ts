@@ -19,6 +19,8 @@ export declare class Request {
   get httpVersion(): string
   get remoteAddress(): string
   get remotePort(): number
+  /** The body Rust buffered before dispatch, once; None when it must be streamed. */
+  takeBody(): Buffer | null
   /** True when the request has no body left to read. */
   get bodyEmpty(): boolean
   /** Streams the body into `sink` chunk by chunk, then `null`. Reads only when JS asks. */
@@ -51,6 +53,8 @@ export declare class RustServer {
   setFallback(handler: Handler): void
   /** Appends a native `express.static` stage (call in Express order, before listen). */
   addStatic(spec: StaticSpec): void
+  /** Registers a native body stage (`express.json()` / `express.urlencoded()`). */
+  addBody(spec: BodySpec): void
   /** `ext\ttype` lines; native stages use them for Content-Type. */
   setMimeTypes(table: string): void
   /** Mirrors `app.enabled('x-powered-by')` on native responses. */
@@ -63,6 +67,15 @@ export declare class RustServer {
   onDrained(cb: Notify): void
   close(): void
 }
+
+export interface BodySpec {
+  /** Content-Type essences, lower case (body-parser's default `type`). */
+  types: Array<string>
+  /** body-parser `limit` in bytes. Larger bodies stream to JS, which answers 413. */
+  limit: number
+}
+
+export declare function bodyStreamCount(): number
 
 export declare function headerFfiCalls(): number
 

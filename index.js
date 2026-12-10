@@ -844,5 +844,6 @@ module.exports.__napiBindingTarget = __napiStampBindingTarget(nativeBinding, __n
 module.exports = nativeBinding
 module.exports.Request = nativeBinding.Request
 module.exports.RustServer = nativeBinding.RustServer
+module.exports.bodyStreamCount = nativeBinding.bodyStreamCount
 module.exports.headerFfiCalls = nativeBinding.headerFfiCalls
 module.exports.jsDispatchCount = nativeBinding.jsDispatchCount

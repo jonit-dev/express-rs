@@ -50,6 +50,14 @@ impl Drop for AbortGuard {
   }
 }
 
+/// Body reads that streamed chunk by chunk (test probe: buffered bodies do not count).
+pub static BODY_STREAMS: AtomicU64 = AtomicU64::new(0);
+
+#[napi]
+pub fn body_stream_count() -> i64 {
+  BODY_STREAMS.load(Ordering::Relaxed) as i64
+}
+
 /// Counts header materializations across the FFI (RX-02 AC-5).
 pub static HEADER_FFI_CALLS: AtomicU64 = AtomicU64::new(0);
 
@@ -57,6 +65,12 @@ pub enum Outcome {
   Reply(Reply),
   /// `socket.destroy()`: reset the connection, send nothing.
   Destroy,
+}
+
+/// The request body: a stream left for JS, or bytes Rust already read in full.
+pub struct RequestBody {
+  pub stream: Option<Incoming>,
+  pub buffered: Option<Bytes>,
 }
 
 pub struct Reply {
@@ -73,6 +87,8 @@ pub struct Request {
   params: Vec<(String, String)>,
   reply: Option<oneshot::Sender<Outcome>>,
   body: Option<Incoming>,
+  /// Body Rust already read in full (RX-03 body stages).
+  prebuffered: Option<Bytes>,
   peer: SocketAddr,
   rt: Handle,
   abort: Arc<Mutex<AbortSlot>>,
@@ -82,7 +98,7 @@ pub struct Request {
 impl Request {
   pub fn new(
     parts: Parts,
-    body: Incoming,
+    body: RequestBody,
     peer: SocketAddr,
     params: Vec<(String, String)>,
     reply: oneshot::Sender<Outcome>,
@@ -93,7 +109,8 @@ impl Request {
       parts,
       params,
       reply: Some(reply),
-      body: Some(body),
+      body: body.stream,
+      prebuffered: body.buffered,
       peer,
       rt: Handle::current(),
       abort,
@@ -144,6 +161,12 @@ impl Request {
     self.peer.port() as u32
   }
 
+  /// The body Rust buffered before dispatch, once; None when it must be streamed.
+  #[napi]
+  pub fn take_body(&mut self) -> Option<Buffer> {
+    self.prebuffered.take().map(|b| b.to_vec().into())
+  }
+
   /// True when the request has no body left to read.
   #[napi(getter)]
   pub fn body_empty(&self) -> bool {
@@ -158,6 +181,7 @@ impl Request {
       sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
       return;
     };
+    BODY_STREAMS.fetch_add(1, Ordering::Relaxed);
     self.rt.spawn(async move {
       while let Some(frame) = body.frame().await {
         match frame {

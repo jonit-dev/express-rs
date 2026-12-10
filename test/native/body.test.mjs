@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { test } from 'node:test'
+import { express, isExpress, start } from '../integration/_target.mjs'
+
+const streams = isExpress ? () => 0 : createRequire(import.meta.url)('../../index.js').bodyStreamCount
+
+function makeApp() {
+  const app = express()
+  app.use(express.json({ limit: '1kb' }))
+  app.use(express.urlencoded({ extended: false }))
+  app.post('/echo', (req, res) => res.json({ body: req.body ?? null }))
+  app.use((err, req, res, next) => res.status(err.status).json({ type: err.type }))
+  return app
+}
+
+const post = (base, body, type, extra = {}) =>
+  fetch(`${base}/echo`, { method: 'POST', headers: { 'content-type': type, ...extra }, body })
+
+test('AC-3: valid JSON and urlencoded reach req.body; Rust buffers them (no body stream)', async () => {
+  const s = await start(makeApp())
+  try {
+    const before = streams()
+    let r = await post(s.base, JSON.stringify({ a: [1, 2], b: 'x' }), 'application/json')
+    assert.deepEqual(await r.json(), { body: { a: [1, 2], b: 'x' } })
+    r = await post(s.base, 'a=1&b=two', 'application/x-www-form-urlencoded')
+    assert.deepEqual(await r.json(), { body: { a: '1', b: 'two' } })
+    if (!isExpress) assert.equal(streams() - before, 0)
+  } finally {
+    await s.close()
+  }
+})
+
+test('AC-3: over the limit is 413, malformed JSON is 400, both reach the error handler', async () => {
+  const s = await start(makeApp())
+  try {
+    let r = await post(s.base, JSON.stringify({ pad: 'x'.repeat(2048) }), 'application/json')
+    assert.equal(r.status, 413)
+    assert.deepEqual(await r.json(), { type: 'entity.too.large' })
+    r = await post(s.base, '{"a":', 'application/json')
+    assert.equal(r.status, 400)
+    assert.deepEqual(await r.json(), { type: 'entity.parse.failed' })
+  } finally {
+    await s.close()
+  }
+})
+
+test('a chunked JSON body (no Content-Length) still parses', async () => {
+  const s = await start(makeApp())
+  try {
+    const body = new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('{"chunk'))
+        c.enqueue(new TextEncoder().encode('ed":true}'))
+        c.close()
+      },
+    })
+    const r = await fetch(`${s.base}/echo`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body,
+      duplex: 'half',
+    })
+    assert.deepEqual(await r.json(), { body: { chunked: true } })
+  } finally {
+    await s.close()
+  }
+})
