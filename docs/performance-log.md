@@ -117,3 +117,10 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
   - `static-gzip`: express `7,605` / express-rs **`309,902`** / fulmine `21,834` (**40.75x** express, **14.19x** fulmine, p99 `1.1` vs `21.2` ms, RSS `87` MiB).
 - Lane check (`RUNS=1 DUR=5 RECORD=0 LANE=uv`): `static-br` `89,412` RPS (`8.24x` express, `5.73x` fulmine); `static-gzip` `79,407` RPS (`9.89x` express, `3.90x` fulmine) — confirms `lib/lane.js` keeping native static/compression on Tokio gives ~3.5x higher throughput.
 
+### 2026-12-10: RX-16 prep (`rx16-abort-fix`) — shared per-server weak AbortNotify TSFN + httpVersion cache + immutable header fast-path: KEEP
+- Change: Replaced per-request `AbortFn` TSFN (`src/request.rs`) with one shared weak `AbortNotify` TSFN per server (`src/server.rs`, `src/uv/mod.rs`, `lib/express.js`, `lib/request.js`, `lib/response.js`) keyed by integer ID in `_aborts`, plus `httpVersion` getter caching and skipping duplicate `validateHeaderValue` on immutable primitive header strings/numbers while still validating mutated arrays. Fixed `onDrained` `setImmediate` vs queued `abort_notify` TSFN ordering (`test/gc/abort-watch-rss.test.mjs`, 100/100 stress pass).
+- Before (`ba4ab74`) -> after (`rx16-abort-fix`, `RUNS=3 DUR=10 RECORD=0`, `LANE=auto`, release `.node`):
+  - `realistic-stack`: express `11,400` / express-rs **`17,477`** (`1.53x` express vs `1.09x` / `12,432` before, **+40.6%**) / fulmine `23,880`; p99 **`16.5 -> 8.5 ms`** (beats Express `12.0 ms`); RSS **`2,671 -> 1,304 MiB`**.
+  - `sse-10k` (10,000 idle streams held 60 s): `247 / 354 / 110 MiB` (`1.43x` Express vs `374 MiB` before).
+- Remaining `realistic-stack` RSS diagnosis (`/proc/PID/smaps` after 8 s `oha -c 100`): V8 `heapTotal = 81–91 MiB`, `external = 4.1 MiB`, `liveReq = 700–1578`, `_aborts = 0`, while ~`717 MiB` (`Pss_Anon` / `Private_Dirty` across `43 MiB` anonymous regions) is glibc `ptmalloc2` multi-arena retention from cross-thread Tokio <-> V8 alloc/free (`MALLOC_ARENA_MAX=2` alone keeps similar anonymous arenas because V8 + Tokio threads still churn across shared arenas). Handed to RX-16 allocator step (`mimalloc`).
+
