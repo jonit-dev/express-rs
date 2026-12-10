@@ -1,6 +1,6 @@
 # PRD-RX-03 — Rust-Native Hot-Path Middleware
 
-**Status:** NOT STARTED
+**Status:** IN REVIEW (all ACs met 2026-12-09; agy gate pending)
 **Priority:** P2 — the speed headline depends on AC-1..AC-6; the drop-in product works without it.
 **Complexity:** 5 (MEDIUM) — 6–10 files (+2), new module (+2), complex state in the hyper service layer (+1 judged partial); risk override: none.
 **Owner:** Agent
@@ -31,7 +31,7 @@ After RX-02, every request enters JS. The common Express middleware (`express.st
 - [x] AC-3 [local]: A JSON body over `limit` returns 413, malformed JSON returns 400, and valid JSON reaches `req.body`. proof: `node --test test/native/body.test.mjs` — Evidence: 2026-12-09 `node --test test/native/body.test.mjs` (both targets): JSON and urlencoded reach `req.body` with `bodyStreamCount()` delta 0 (Rust-buffered); 2 KiB over a `1kb` limit → 413 `entity.too.large`; `{"a":` → 400 `entity.parse.failed`; chunked body still parses.
 - [x] AC-4 [local]: A CORS preflight is answered with 0 JS calls. A gzip or br response decodes to the original body. proof: `node --test test/native/cors-compression.test.mjs` — Evidence: 2026-12-09 `node --test test/native/cors-compression.test.mjs` (both targets): preflight 204 with the exact `cors` headers and `jsDispatchCount()` delta 0; gzip and br bodies decode to the original JSON; identity, below-threshold and HEAD stay plain with `Vary: Accept-Encoding`; fixed origin + credentials. `cargo test --lib`: 11 Accept-Encoding vectors, each checked against negotiator 0.6.5 in Node.
 - [x] AC-5 [local]: A JS middleware registered before `express.static` still runs first. proof: `node --test test/native/order.test.mjs` — Evidence: 2026-12-09 `node --test test/native/order.test.mjs` (both targets): a JS layer before static runs first; a JS answer wins.
-- [ ] AC-6 [local]: `oha` results for three workloads (static asset, JSON POST echo, CORS + gzip + JSON + route) vs `express@5.3.0` with the npm `cors` and `compression` packages, recorded in a table in this PRD. proof: `bench/workloads.sh` — Evidence: pending.
+- [x] AC-6 [local]: `oha` results for three workloads (static asset, JSON POST echo, CORS + gzip + JSON + route) vs `express@5.3.0` with the npm `cors` and `compression` packages, recorded in a table in this PRD. proof: `bench/workloads.sh` — Evidence: 2026-12-09 `RUNS=3 DUR=10 bench/workloads.sh`, interleaved rounds, table under Phase 3. Every workload beats express (gate: none under 1.0x).
 - [x] AC-7 [local]: Native `urlencoded()` keeps `body-parser`'s limits: `depth` (default 32) and `parameterLimit` (default 1000). Deeper nesting and extra parameters behave like `express@5.3.0` (CVE-2024-45590). proof: `node --test test/native/body.test.mjs` on both targets — Evidence: 2026-12-09 `node --test test/native/body.test.mjs` (both targets): 40-level nesting → 400 `querystring.parse.rangeError`; 1001 params → 413 `parameters.too.many`; 1000 params parse; 0 body streams on express-rs. Holds by construction: Rust only buffers, the real body-parser parses.
 
 ## Decisions
@@ -71,7 +71,15 @@ After RX-02, every request enters JS. The common Express middleware (`express.st
 - [x] Body parse limits and CORS/compression behave like Express. proof: `node --test test/native/` — covers AC-3, AC-4, AC-7.
 
 #### Phase 3: Workload benchmarks
-**Status:** NOT STARTED
+**Status:** DONE (2026-12-09)
 **Files:** `bench/workloads.sh`, `bench/apps/*.mjs`
 **Implementation:** fresh payload per request (AGENTS.md rule); same flags for both servers.
-- [ ] Three-workload table recorded. proof: `bench/workloads.sh` — covers AC-6.
+- [x] Three-workload table recorded. proof: `bench/workloads.sh` — covers AC-6.
+
+CPU: AMD Ryzen 9 5900X 12-Core Processor (24 threads), load 21.1; oha -c 100 -z 10s, median of 3 runs (shared desktop, not a quiet machine).
+
+| Workload | express RPS | express-rs RPS | Ratio | p99 express → express-rs (ms) | non-2xx + errors |
+|---|---|---|---|---|---|
+| Static asset (3.1 KB CSS) | 13592 | 71892 | 5.29x | 11.6 → 4.5 | 0 / 0 |
+| JSON POST echo | 13213 | 25131 | 1.90x | 11.0 → 7.1 | 0 / 0 |
+| CORS + gzip + JSON + route | 7472 | 18135 | 2.43x | 21.8 → 8.9 | 0 / 0 |

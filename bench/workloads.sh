@@ -18,17 +18,18 @@ oha_args() { # workload -> oha flags + URL
   esac
 }
 
+# Interleaved rounds (express, express-rs, express, ...) so machine load drift hits both alike.
 for w in static json api; do
-  for target in express express-rs; do
-    TARGET=$target PORT=$PORT node bench/workloads-app.mjs $w >"$OUT/log" 2>&1 & pid=$!
-    until grep -q ready "$OUT/log" 2>/dev/null; do sleep 0.1; done
-    # shellcheck disable=SC2046
-    oha -c 50 -z 2s --no-tui --output-format quiet $(oha_args $w) >/dev/null
-    for run in $(seq "$RUNS"); do
+  for run in $(seq "$RUNS"); do
+    for target in express express-rs; do
+      TARGET=$target PORT=$PORT node bench/workloads-app.mjs $w >"$OUT/log" 2>&1 & pid=$!
+      until grep -q ready "$OUT/log" 2>/dev/null; do sleep 0.1; done
+      # shellcheck disable=SC2046
+      oha -c 50 -z 2s --no-tui --output-format quiet $(oha_args $w) >/dev/null
       # shellcheck disable=SC2046
       oha -c "$CONNS" -z "${DUR}s" -w --no-tui --output-format json $(oha_args $w) >"$OUT/$w-$target-$run.json"
+      kill $pid; wait $pid 2>/dev/null || true
     done
-    kill $pid; wait $pid 2>/dev/null || true
   done
 done
 
