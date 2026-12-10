@@ -295,12 +295,14 @@ test('6: backpressure without Content-Length (>1 MiB) triggers false, drain, and
   }
 })
 
-function sendPausedBurst(res, chunk, onBackpressure) {
+function sendPausedBurst(res, chunk, onBackpressure, watchClose = true) {
   let active = true
   let signaled = false
-  res.on('close', () => {
-    active = false
-  })
+  if (watchClose) {
+    res.on('close', () => {
+      active = false
+    })
+  }
   const pump = () => {
     while (active && res.write(chunk)) {}
     if (!active) return
@@ -406,23 +408,30 @@ test('8: consecutive pipelined SSE handoffs after 9 KiB warmup preserve trailing
 })
 
 test('9: backpressured disconnect without close listener leaks zero Request handles', { skip: isExpress }, async () => {
-  const { liveRequestCount } = require('../../index.js')
+  const { liveRequestCount, abortWatchCount } = require('../../index.js')
   const gc = exposeGc()
   const app = express()
   const chunk = Buffer.alloc(64 * 1024, 'b')
   app.get('/big', (req, res) => {
     res.setHeader('content-type', 'text/event-stream')
     res.flushHeaders()
-    sendPausedBurst(res, chunk)
+    sendPausedBurst(res, chunk, undefined, false)
   })
   const s = await listen(app)
   try {
+    for (let i = 0; i < 10; i++) {
+      gc()
+      await sleep(10)
+      if (liveRequestCount() === 0) break
+    }
     const baseLive = liveRequestCount()
+    const baseWatches = abortWatchCount()
     for (let i = 0; i < 5; i++) {
       const sock = await connect(s.address().port)
       sock.pause()
       sock.write('GET /big HTTP/1.1\r\nhost: x\r\n\r\n')
       await sleep(30)
+      assert.equal(abortWatchCount(), baseWatches, 'Test 9 must not attach a close listener')
       sock.destroy()
     }
     let live = liveRequestCount()
@@ -431,6 +440,7 @@ test('9: backpressured disconnect without close listener leaks zero Request hand
       await sleep(25)
       live = liveRequestCount()
     }
+    assert.equal(abortWatchCount(), baseWatches, 'abortWatchCount must remain at baseline')
     assert.ok(live <= baseLive, `expected liveRequestCount <= ${baseLive}, got ${live}`)
   } finally {
     await new Promise((r) => s.close(r))
