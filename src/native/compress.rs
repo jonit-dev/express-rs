@@ -1,0 +1,285 @@
+//! `compression()` in Rust: the same decisions as the npm `compression` 1.8 package, on the
+//! full response body (the shim buffers JS responses until `res.end`).
+use std::{collections::HashMap, io::Write};
+
+use http_body_util::{BodyExt, Full};
+use hyper::{
+  body::Bytes,
+  header::{self, HeaderMap, HeaderValue},
+  http::request::Parts,
+  Method, Response,
+};
+use napi_derive::napi;
+
+#[napi(object)]
+pub struct CompressSpec {
+  pub threshold: u32,
+  /// `type\t1|0` lines: mime-db's `compressible` field, as the `compressible` package reads it.
+  pub table: String,
+}
+
+pub struct Compressor {
+  threshold: f64,
+  table: HashMap<String, bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Encoding {
+  Br,
+  Gzip,
+  Deflate,
+  Identity,
+}
+
+/// What the request allows, taken before the request moves to JS.
+pub struct Choice {
+  encoding: Encoding,
+  head: bool,
+}
+
+impl Compressor {
+  pub fn new(spec: CompressSpec) -> Self {
+    let table = spec.table.lines().filter_map(|l| l.split_once('\t'));
+    Self {
+      threshold: spec.threshold as f64,
+      table: table.map(|(t, c)| (t.to_owned(), c == "1")).collect(),
+    }
+  }
+
+  pub fn choose(parts: &Parts) -> Choice {
+    let accept = parts.headers.get_all(header::ACCEPT_ENCODING);
+    let accept: Vec<_> = accept.iter().filter_map(|v| v.to_str().ok()).collect();
+    Choice {
+      encoding: negotiate(&accept.join(", ")),
+      head: parts.method == Method::HEAD,
+    }
+  }
+
+  pub async fn apply(&self, choice: &Choice, res: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
+    let (mut head, body) = res.into_parts();
+    let bytes = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+    let Some(enc) = self.decide(&mut head.headers, choice, bytes.len()) else {
+      return Response::from_parts(head, Full::new(bytes));
+    };
+    let name = match enc {
+      Encoding::Br => "br",
+      Encoding::Gzip => "gzip",
+      _ => "deflate",
+    };
+    head
+      .headers
+      .insert(header::CONTENT_ENCODING, HeaderValue::from_static(name));
+    head.headers.remove(header::CONTENT_LENGTH);
+    // ponytail: compresses on the runtime thread; move bodies over ~1 MiB to spawn_blocking if p99 shows it.
+    Response::from_parts(head, Full::new(encode(enc, &bytes)))
+  }
+
+  /// compression's onHeaders order: filter, no-transform, Vary, threshold, encoded, HEAD, negotiate.
+  fn decide(&self, h: &mut HeaderMap, choice: &Choice, len: usize) -> Option<Encoding> {
+    let ctype = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
+    if !ctype.is_some_and(|t| self.compressible(t)) || no_transform(h) {
+      return None;
+    }
+    vary(h, "Accept-Encoding");
+    let declared = h
+      .get(header::CONTENT_LENGTH)
+      .map(|v| js_number(v.to_str().unwrap_or("x")));
+    let encoded = h
+      .get(header::CONTENT_ENCODING)
+      .is_some_and(|v| v.as_bytes() != b"identity");
+    let small = declared.map_or(len as f64, |n| n) < self.threshold;
+    (!small && !encoded && !choice.head && choice.encoding != Encoding::Identity).then_some(choice.encoding)
+  }
+
+  fn compressible(&self, ctype: &str) -> bool {
+    let essence = ctype.trim_start().split([';', ' ', '\t']).next().unwrap_or("");
+    let essence = essence.to_ascii_lowercase();
+    match self.table.get(&essence) {
+      Some(&c) => c,
+      None => essence.starts_with("text/") || ["+json", "+text", "+xml"].iter().any(|s| essence.ends_with(s)),
+    }
+  }
+}
+
+fn encode(enc: Encoding, bytes: &[u8]) -> Bytes {
+  let out = match enc {
+    Encoding::Br => {
+      let mut w = brotli::CompressorWriter::new(Vec::new(), 4096, 4, 22);
+      w.write_all(bytes).and_then(|_| w.flush()).map(|_| w.into_inner())
+    }
+    Encoding::Gzip => {
+      let mut w = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+      w.write_all(bytes).and_then(|_| w.finish())
+    }
+    _ => {
+      let mut w = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+      w.write_all(bytes).and_then(|_| w.finish())
+    }
+  };
+  // Writing to a Vec cannot fail.
+  Bytes::from(out.unwrap_or_default())
+}
+
+fn no_transform(h: &HeaderMap) -> bool {
+  h.get(header::CACHE_CONTROL)
+    .and_then(|v| v.to_str().ok())
+    .is_some_and(|cc| cc.split(',').any(|d| d.trim() == "no-transform"))
+}
+
+/// The `vary` package: append `field` unless it, or `*`, is already listed.
+fn vary(h: &mut HeaderMap, field: &str) {
+  let cur: Vec<_> = h.get_all(header::VARY).iter().filter_map(|v| v.to_str().ok()).collect();
+  let cur = cur.join(", ");
+  if cur
+    .split(',')
+    .map(str::trim)
+    .any(|f| f == "*" || f.eq_ignore_ascii_case(field))
+  {
+    return;
+  }
+  let v = if cur.is_empty() {
+    field.to_owned()
+  } else {
+    format!("{cur}, {field}")
+  };
+  if let Ok(v) = HeaderValue::from_str(&v) {
+    h.insert(header::VARY, v);
+  }
+}
+
+/// JS `Number(s)`: NaN for anything that is not a whole number string.
+fn js_number(s: &str) -> f64 {
+  s.trim().parse().unwrap_or(f64::NAN)
+}
+
+/// JS `parseFloat`: the longest leading float prefix, or NaN.
+fn parse_float(s: &str) -> f64 {
+  let s = s.trim_start();
+  (1..=s.len())
+    .rev()
+    .find_map(|n| s.get(..n)?.parse::<f64>().ok())
+    .unwrap_or(f64::NAN)
+}
+
+/// JS `a || b` on numbers.
+fn or(a: f64, b: f64) -> f64 {
+  if a == 0.0 || a.is_nan() {
+    b
+  } else {
+    a
+  }
+}
+
+struct Accept {
+  name: String,
+  q: f64,
+  i: usize,
+}
+
+/// negotiator 0.6.5 `encoding(['br','gzip','deflate','identity'], ['br','gzip'])`, plus
+/// compression's rule that a missing or empty header means identity.
+fn negotiate(header: &str) -> Encoding {
+  if header.is_empty() {
+    return Encoding::Identity;
+  }
+  let accepts = parse_accept(header);
+  let provided = [
+    ("br", Encoding::Br),
+    ("gzip", Encoding::Gzip),
+    ("deflate", Encoding::Deflate),
+    ("identity", Encoding::Identity),
+  ];
+  let ranked = provided.iter().filter_map(|&(name, enc)| {
+    let (s, q, o) = priority(name, &accepts)?;
+    (q > 0.0).then_some((enc, name, s, q, o))
+  });
+  let pref = |n: &str| ["br", "gzip"].iter().position(|p| *p == n);
+  ranked
+    .min_by(|a, b| {
+      let by_q = b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal);
+      by_q.then_with(|| match (pref(a.1), pref(b.1)) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => b.2.cmp(&a.2).then(a.4.cmp(&b.4)),
+      })
+    })
+    .map_or(Encoding::Identity, |r| r.0)
+}
+
+fn parse_accept(header: &str) -> Vec<Accept> {
+  let parts: Vec<_> = header.split(',').collect();
+  let mut out: Vec<Accept> = parts
+    .iter()
+    .enumerate()
+    .filter_map(|(i, raw)| {
+      let raw = raw.trim();
+      let (name, params) = raw.split_once(';').map_or((raw, None), |(n, p)| (n, Some(p)));
+      let name = name.trim();
+      if name.is_empty() || name.contains(char::is_whitespace) {
+        return None;
+      }
+      let q = params
+        .and_then(|p| {
+          p.split(';')
+            .map(|kv| kv.trim().split('=').collect::<Vec<_>>())
+            .find(|kv| kv[0] == "q")
+        })
+        .map_or(1.0, |kv| parse_float(kv.get(1).unwrap_or(&"")));
+      Some(Accept {
+        name: name.to_owned(),
+        q,
+        i,
+      })
+    })
+    .collect();
+  if !out.iter().any(|a| a.name.eq_ignore_ascii_case("identity")) {
+    let min_q = out.iter().fold(1.0f64, |m, a| m.min(or(a.q, 1.0)));
+    out.push(Accept {
+      name: "identity".into(),
+      q: min_q,
+      i: parts.len(),
+    });
+  }
+  out
+}
+
+/// Best (specificity, q, order) match for `name`, as negotiator's getEncodingPriority.
+fn priority(name: &str, accepts: &[Accept]) -> Option<(u8, f64, i64)> {
+  let mut best: Option<(u8, f64, i64)> = None;
+  for a in accepts {
+    let s = if a.name.eq_ignore_ascii_case(name) {
+      1
+    } else if a.name == "*" {
+      0
+    } else {
+      continue;
+    };
+    let (bs, bq, bo) = best.unwrap_or((0, 0.0, -1));
+    let d = or(or((bs as f64) - (s as f64), bq - a.q), (bo - a.i as i64) as f64);
+    if d < 0.0 {
+      best = Some((s, a.q, a.i as i64));
+    }
+  }
+  best
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{negotiate, Encoding::*};
+
+  #[test]
+  fn negotiates_like_negotiator() {
+    assert_eq!(negotiate(""), Identity);
+    assert_eq!(negotiate("gzip"), Gzip);
+    assert_eq!(negotiate("gzip, deflate, br"), Br);
+    assert_eq!(negotiate("deflate, gzip"), Gzip);
+    assert_eq!(negotiate("deflate"), Deflate);
+    assert_eq!(negotiate("identity"), Identity);
+    assert_eq!(negotiate("br;q=0.5, gzip;q=0.8"), Gzip);
+    assert_eq!(negotiate("*"), Br);
+    assert_eq!(negotiate("gzip;q=0, *;q=0.1"), Br);
+    assert_eq!(negotiate("gzip;q=0, br;q=0, deflate;q=0"), Identity);
+    assert_eq!(negotiate("identity;q=0"), Identity);
+  }
+}

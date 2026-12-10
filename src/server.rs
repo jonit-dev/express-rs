@@ -27,7 +27,10 @@ use tokio::sync::{oneshot, watch};
 use crate::{
   native::{
     body::{self as body_stage, BodySpec},
+    compress::{Choice, CompressSpec, Compressor},
+    cors::{self, CorsSpec},
     static_files::{self, StaticSpec},
+    Stage,
   },
   request::{AbortGuard, Outcome, Reply, Request, RequestBody},
 };
@@ -83,11 +86,21 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 /// RX-03 native stages: the leading run of native middleware, in Express order.
 #[derive(Default)]
 struct Native {
-  statics: Vec<StaticSpec>,
+  stages: Vec<Stage>,
   bodies: Vec<BodySpec>,
   /// Extension (no dot, lower case) to Content-Type, built from send's mime-types in JS.
   mime: HashMap<String, String>,
   powered_by: bool,
+}
+
+impl Native {
+  /// The compression stage, if any. Every JS reply comes after the whole native run.
+  fn compressor(&self) -> Option<&Compressor> {
+    self.stages.iter().find_map(|s| match s {
+      Stage::Compress(c) => Some(c),
+      _ => None,
+    })
+  }
 }
 
 struct Shared {
@@ -164,7 +177,19 @@ impl RustServer {
   /// Appends a native `express.static` stage (call in Express order, before listen).
   #[napi]
   pub fn add_static(&mut self, spec: StaticSpec) {
-    self.native.statics.push(spec);
+    self.native.stages.push(Stage::Static(spec));
+  }
+
+  /// Appends a native `cors()` preflight stage.
+  #[napi]
+  pub fn add_cors(&mut self, spec: CorsSpec) {
+    self.native.stages.push(Stage::Cors(spec));
+  }
+
+  /// Appends a native `compression()` stage.
+  #[napi]
+  pub fn add_compress(&mut self, spec: CompressSpec) {
+    self.native.stages.push(Stage::Compress(Compressor::new(spec)));
   }
 
   /// Registers a native body stage (`express.json()` / `express.urlencoded()`).
@@ -346,6 +371,7 @@ async fn handle(
     return Ok(plain(StatusCode::NOT_FOUND, "Not Found"));
   };
   let body = take_small_body(&shared.native, &parts, body).await?;
+  let choice = shared.native.compressor().map(|_| Compressor::choose(&parts));
 
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
@@ -372,7 +398,7 @@ async fn handle(
   let outcome = tokio::time::timeout(shared.timeout, rx).await;
   guard.armed = false;
   match outcome {
-    Ok(Ok(Outcome::Reply(reply))) => Ok(build(reply)),
+    Ok(Ok(Outcome::Reply(reply))) => Ok(compress(shared.native.compressor(), choice.as_ref(), build(reply)).await),
     // An Err from the service makes hyper drop the connection, as socket.destroy() does in Node.
     Ok(Ok(Outcome::Destroy)) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
     _ => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")),
@@ -406,15 +432,42 @@ async fn run_stages(
   native: &Native,
   parts: &hyper::http::request::Parts,
 ) -> std::result::Result<Response<Full<Bytes>>, u32> {
-  let mut miss = 0u32;
-  for (i, spec) in native.statics.iter().enumerate().take(32) {
-    match static_files::serve(spec, parts, &native.mime, native.powered_by).await {
-      static_files::Outcome::Served(res) => return Ok(res),
-      static_files::Outcome::Miss => miss |= 1 << i,
-      static_files::Outcome::Pass => {}
+  let (mut miss, mut bit, mut gzip) = (0u32, 0u32, None);
+  for stage in &native.stages {
+    let res = match stage {
+      Stage::Compress(c) => {
+        gzip = Some(c);
+        continue;
+      }
+      Stage::Cors(spec) => cors::preflight(spec, parts, native.powered_by),
+      Stage::Static(spec) => {
+        bit += 1;
+        match static_files::serve(spec, parts, &native.mime, native.powered_by).await {
+          static_files::Outcome::Served(res) => Some(res),
+          static_files::Outcome::Miss => {
+            miss |= 1 << (bit - 1);
+            None
+          }
+          static_files::Outcome::Pass => None,
+        }
+      }
+    };
+    if let Some(res) = res {
+      return Ok(compress(gzip, gzip.map(|_| Compressor::choose(parts)).as_ref(), res).await);
     }
   }
   Err(miss)
+}
+
+async fn compress(
+  c: Option<&Compressor>,
+  choice: Option<&Choice>,
+  res: Response<Full<Bytes>>,
+) -> Response<Full<Bytes>> {
+  match (c, choice) {
+    (Some(c), Some(choice)) => c.apply(choice, res).await,
+    _ => res,
+  }
 }
 
 fn build(reply: Reply) -> Response<Full<Bytes>> {

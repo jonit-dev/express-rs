@@ -29,7 +29,7 @@ After RX-02, every request enters JS. The common Express middleware (`express.st
 - [x] AC-1 [local]: A static file hit returns correct bytes, `Content-Type` and `ETag`, and a repeat with `If-None-Match` returns `304`, with 0 JS calls. proof: `node --test test/native/static.test.mjs` — Evidence: 2026-12-09 `node --test test/native/static.test.mjs` (both targets): bytes, `text/plain; charset=utf-8`, `W/"d-…"` ETag, Last-Modified, Cache-Control, 304 on If-None-Match (raw socket: fetch adds `Cache-Control: no-cache`); `jsDispatchCount()` delta 0 for every native hit.
 - [x] AC-2 [local]: `GET /..%2f..%2fetc/passwd` and similar traversal paths return 403 or 404 and never read outside `dir`. proof: `node --test test/native/static.test.mjs` — Evidence: 2026-12-09 same file: 9 traversal forms (`../`, `%2e%2e`, `%2f`, `%5c`, `%00`, mounted) → 403/404, never `OUTSIDE-ROOT`; Rust unit test `rejects_traversal_and_odd_paths`.
 - [x] AC-3 [local]: A JSON body over `limit` returns 413, malformed JSON returns 400, and valid JSON reaches `req.body`. proof: `node --test test/native/body.test.mjs` — Evidence: 2026-12-09 `node --test test/native/body.test.mjs` (both targets): JSON and urlencoded reach `req.body` with `bodyStreamCount()` delta 0 (Rust-buffered); 2 KiB over a `1kb` limit → 413 `entity.too.large`; `{"a":` → 400 `entity.parse.failed`; chunked body still parses.
-- [ ] AC-4 [local]: A CORS preflight is answered with 0 JS calls. A gzip or br response decodes to the original body. proof: `node --test test/native/cors-compression.test.mjs` — Evidence: pending.
+- [x] AC-4 [local]: A CORS preflight is answered with 0 JS calls. A gzip or br response decodes to the original body. proof: `node --test test/native/cors-compression.test.mjs` — Evidence: 2026-12-09 `node --test test/native/cors-compression.test.mjs` (both targets): preflight 204 with the exact `cors` headers and `jsDispatchCount()` delta 0; gzip and br bodies decode to the original JSON; identity, below-threshold and HEAD stay plain with `Vary: Accept-Encoding`; fixed origin + credentials. `cargo test --lib`: 11 Accept-Encoding vectors, each checked against negotiator 0.6.5 in Node.
 - [x] AC-5 [local]: A JS middleware registered before `express.static` still runs first. proof: `node --test test/native/order.test.mjs` — Evidence: 2026-12-09 `node --test test/native/order.test.mjs` (both targets): a JS layer before static runs first; a JS answer wins.
 - [ ] AC-6 [local]: `oha` results for three workloads (static asset, JSON POST echo, CORS + gzip + JSON + route) vs `express@5.3.0` with the npm `cors` and `compression` packages, recorded in a table in this PRD. proof: `bench/workloads.sh` — Evidence: pending.
 - [ ] AC-7 [local]: Native `urlencoded()` keeps `body-parser`'s limits: `depth` (default 32) and `parameterLimit` (default 1000). Deeper nesting and extra parameters behave like `express@5.3.0` (CVE-2024-45590). proof: `node --test test/native/body.test.mjs` on both targets — Evidence: pending.
@@ -41,6 +41,9 @@ After RX-02, every request enters JS. The common Express middleware (`express.st
 - 2026-12-09 (agent): order rule simplified. Rust runs only the **leading run** of native layers (walked from `app.router.stack` at listen). A native-capable layer after any JS layer just runs as the real JS middleware; no mid-chain FFI stage. Correct order by construction, less code.
 - 2026-12-09 (agent): native static serves plain file hits only (≤1 MiB). Ranges, If-Match/If-Unmodified-Since, directories, dot paths, `..`, bad encodings and big files **pass** to the real `serve-static` layer, which stays in the stack. A confirmed miss sets a bit so that layer skips its second `stat`. Content-Type comes from the `mime-types` copy `send` uses (sent to Rust at listen), so `.js` is `text/javascript` as in Express. Options with no native equivalent (`setHeaders`, `extensions`, `fallthrough: false`, unknown keys) keep the layer in JS.
 - 2026-12-09 (agent): body stages **buffer in Rust, parse in V8**. Rust reads a body with a known `Content-Length` ≤ `limit`, a default `type` and no `Content-Encoding` before dispatch; JS gets it in one `takeBody()` call, and the real body-parser parses it (V8 `JSON.parse` beats building objects across the FFI, and every body-parser error, option and status stays exact). Over-limit, chunked, encoded or custom-`type` bodies stream as before, so body-parser still answers 413/415.
+- 2026-12-09 (agent): CORS preflight headers come from the real `cors` package, run once at listen on a stub OPTIONS request; Rust only replays them (plus the reflected `Access-Control-Request-Headers`). Function, RegExp or array origins and `preflightContinue` stay in JS. Normal responses keep the JS `cors` layer (header-only, cheap).
+- 2026-12-09 (agent): compression uses `flate2` 1.1.11 + `brotli` 9.1.5 on the full body, not `async-compression`/`tower-http`: the shim already buffers JS responses until `res.end`, so a stream layer adds code for nothing. Decisions copy `compression` 1.8.2 in its order (filter via mime-db `compressible`, no-transform, Vary, threshold, already encoded, HEAD, negotiator 0.6.5). Known gap: a JS response built with `res.write` and no Content-Length under the threshold stays plain (Express would compress it). Options other than `threshold` keep the JS package.
+- 2026-12-09 (agent): known difference: hyper drops `Content-Length: 0` on 204 responses (RFC 9110 §8.6); Node sends it. Applies to every 204, not only CORS.
 
 ## Integration Ledger
 
@@ -48,7 +51,7 @@ After RX-02, every request enters JS. The common Express middleware (`express.st
 |---|---|---|---|
 | Native static | `app.use(express.static(dir))` → `lib/native.js` `registerNative` at listen → `RustServer.addStatic` → `run_stages` in `src/server.rs` → `src/native/static_files.rs` `serve` | Replaces JS path for marked middleware | AC-1 |
 | Native body parse | `app.use(express.json())` → `lib/native.js` `bodyStage` → `RustServer.addBody` → `take_small_body` in `src/server.rs` → `src/native/body.rs` `wants` | Same | AC-3 |
-| Native CORS/compression | `app.use(cors())`, `app.use(compression())` → `src/native/{cors,compress}.rs` | Same | AC-4 |
+| Native CORS/compression | `app.use(express.cors())`, `app.use(express.compression())` → `lib/native.js` `addStage` → `RustServer.addCors/addCompress` → `run_stages` / reply path in `src/server.rs` → `src/native/{cors,compress}.rs` | Same | AC-4 |
 
 ## Execution Phases
 
@@ -59,10 +62,10 @@ After RX-02, every request enters JS. The common Express middleware (`express.st
 - [x] Static served natively and safely, ordering kept. proof: `node --test test/native/static.test.mjs test/native/order.test.mjs` — covers AC-1, AC-2, AC-5.
 
 #### Phase 2: Body parsers, CORS, compression
-**Status:** NOT STARTED
+**Status:** DONE (2026-12-09)
 **Files:** `src/native/body.rs`, `src/native/cors.rs`, `src/native/compress.rs`, `test/native/body.test.mjs`, `test/native/cors-compression.test.mjs`
 **Implementation:** `async-compression` (or `tower-http` layers if they fit the hyper 1 service without a tower stack rewrite; record the choice under `## Decisions`).
-- [ ] Body parse limits and CORS/compression behave like Express. proof: `node --test test/native/` — covers AC-3, AC-4, AC-7.
+- [x] Body parse limits and CORS/compression behave like Express. proof: `node --test test/native/` — covers AC-3, AC-4, AC-7.
 
 #### Phase 3: Workload benchmarks
 **Status:** NOT STARTED

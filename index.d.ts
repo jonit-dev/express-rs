@@ -53,6 +53,10 @@ export declare class RustServer {
   setFallback(handler: Handler): void
   /** Appends a native `express.static` stage (call in Express order, before listen). */
   addStatic(spec: StaticSpec): void
+  /** Appends a native `cors()` preflight stage. */
+  addCors(spec: CorsSpec): void
+  /** Appends a native `compression()` stage. */
+  addCompress(spec: CompressSpec): void
   /** Registers a native body stage (`express.json()` / `express.urlencoded()`). */
   addBody(spec: BodySpec): void
   /** `ext\ttype` lines; native stages use them for Content-Type. */
@@ -76,6 +80,20 @@ export interface BodySpec {
 }
 
 export declare function bodyStreamCount(): number
+
+export interface CompressSpec {
+  threshold: number
+  /** `type\t1|0` lines: mime-db's `compressible` field, as the `compressible` package reads it. */
+  table: string
+}
+
+export interface CorsSpec {
+  status: number
+  /** `name:value\n` lines, in the order `cors` set them. */
+  headers: string
+  /** No `allowedHeaders` option: echo `Access-Control-Request-Headers` back, as `cors` does. */
+  reflectHeaders: boolean
+}
 
 export declare function headerFfiCalls(): number
 

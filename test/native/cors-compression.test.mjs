@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { createRequire } from 'node:module'
+import { test } from 'node:test'
+import zlib from 'node:zlib'
+import { express, isExpress, start } from '../integration/_target.mjs'
+
+const require = createRequire(import.meta.url)
+const cors = isExpress ? require('cors') : express.cors
+const compression = isExpress ? require('compression') : express.compression
+const jsCalls = isExpress ? () => 0 : require('../../index.js').jsDispatchCount
+
+// node:http keeps the encoded bytes (fetch would decode them).
+function get(base, path, { method = 'GET', headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    http
+      .request(base + path, { method, headers }, (res) => {
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
+      })
+      .on('error', reject)
+      .end()
+  })
+}
+
+const big = { items: Array.from({ length: 200 }, (_, i) => ({ i, name: `item-${i}` })) }
+
+function makeApp(corsOptions) {
+  const app = express()
+  app.use(cors(corsOptions))
+  app.use(compression())
+  app.get('/data', (req, res) => res.json(big))
+  app.get('/small', (req, res) => res.json({ ok: true }))
+  return app
+}
+
+test('AC-4: a CORS preflight is answered with 0 JS calls', async () => {
+  const s = await start(makeApp())
+  try {
+    const before = jsCalls()
+    const r = await get(s.base, '/data', {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://a.example',
+        'access-control-request-method': 'PUT',
+        'access-control-request-headers': 'x-a',
+      },
+    })
+    assert.equal(r.status, 204)
+    assert.equal(r.headers['access-control-allow-origin'], '*')
+    assert.equal(r.headers['access-control-allow-methods'], 'GET,HEAD,PUT,PATCH,POST,DELETE')
+    assert.equal(r.headers['access-control-allow-headers'], 'x-a')
+    assert.equal(r.headers.vary, 'Access-Control-Request-Headers')
+    // cors sets Content-Length: 0; hyper drops it on 204 (RFC 9110 §8.6), Node keeps it.
+    assert.ok([undefined, '0'].includes(r.headers['content-length']))
+    if (!isExpress) assert.equal(jsCalls() - before, 0)
+  } finally {
+    await s.close()
+  }
+})
+
+test('AC-4: gzip and br responses decode to the original body; small bodies stay plain', async () => {
+  const s = await start(makeApp())
+  try {
+    let r = await get(s.base, '/data', { headers: { 'accept-encoding': 'gzip' } })
+    assert.equal(r.headers['content-encoding'], 'gzip')
+    assert.equal(r.headers['access-control-allow-origin'], '*')
+    assert.match(r.headers.vary, /Accept-Encoding/)
+    assert.deepEqual(JSON.parse(zlib.gunzipSync(r.body)), big)
+
+    r = await get(s.base, '/data', { headers: { 'accept-encoding': 'gzip, deflate, br' } })
+    assert.equal(r.headers['content-encoding'], 'br')
+    assert.deepEqual(JSON.parse(zlib.brotliDecompressSync(r.body)), big)
+
+    r = await get(s.base, '/data', { headers: { 'accept-encoding': 'identity' } })
+    assert.equal(r.headers['content-encoding'], undefined)
+    assert.deepEqual(JSON.parse(r.body), big)
+
+    r = await get(s.base, '/small', { headers: { 'accept-encoding': 'gzip' } })
+    assert.equal(r.headers['content-encoding'], undefined)
+    assert.equal(r.headers.vary, 'Accept-Encoding')
+    assert.deepEqual(JSON.parse(r.body), { ok: true })
+
+    r = await get(s.base, '/data', { method: 'HEAD', headers: { 'accept-encoding': 'gzip' } })
+    assert.equal(r.headers['content-encoding'], undefined)
+  } finally {
+    await s.close()
+  }
+})
+
+test('fixed origin with credentials sets Vary: Origin', async () => {
+  const s = await start(makeApp({ origin: 'https://app.example', credentials: true, exposedHeaders: ['X-Id'] }))
+  try {
+    const r = await get(s.base, '/small', { headers: { origin: 'https://evil.example' } })
+    assert.equal(r.headers['access-control-allow-origin'], 'https://app.example')
+    assert.equal(r.headers['access-control-allow-credentials'], 'true')
+    assert.equal(r.headers['access-control-expose-headers'], 'X-Id')
+    assert.match(r.headers.vary, /Origin/)
+  } finally {
+    await s.close()
+  }
+})
