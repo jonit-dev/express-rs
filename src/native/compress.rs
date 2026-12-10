@@ -55,6 +55,15 @@ impl Compressor {
     }
   }
 
+  /// RX-08: the encoding for a streamed response, decided on its head (length unknown, as the
+  /// npm package sees a `res.write()` response). Marks the headers when it compresses.
+  pub fn stream_encoding(&self, choice: &Choice, status: u16, h: &mut HeaderMap) -> Option<StreamEncoder> {
+    let has_body = status >= 200 && status != 204 && status != 304;
+    let enc = self.decide(h, choice, f64::INFINITY).filter(|_| has_body)?;
+    mark(h, enc);
+    Some(StreamEncoder::new(enc))
+  }
+
   pub async fn apply(&self, choice: &Choice, res: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
     let (mut head, body) = res.into_parts();
     let bytes = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
@@ -62,18 +71,13 @@ impl Compressor {
       && !head.status.is_informational()
       && head.status.as_u16() != 204
       && head.status.as_u16() != 304;
-    let Some(enc) = self.decide(&mut head.headers, choice, bytes.len()).filter(|_| has_body) else {
+    let Some(enc) = self
+      .decide(&mut head.headers, choice, bytes.len() as f64)
+      .filter(|_| has_body)
+    else {
       return Response::from_parts(head, Full::new(bytes));
     };
-    let name = match enc {
-      Encoding::Br => "br",
-      Encoding::Gzip => "gzip",
-      _ => "deflate",
-    };
-    head
-      .headers
-      .insert(header::CONTENT_ENCODING, HeaderValue::from_static(name));
-    head.headers.remove(header::CONTENT_LENGTH);
+    mark(&mut head.headers, enc);
     // Big bodies compress off the runtime threads so other connections keep moving.
     let out = if bytes.len() > 256 * 1024 {
       tokio::task::spawn_blocking(move || encode(enc, &bytes))
@@ -86,7 +90,7 @@ impl Compressor {
   }
 
   /// compression's onHeaders order: filter, no-transform, Vary, threshold, encoded, HEAD, negotiate.
-  fn decide(&self, h: &mut HeaderMap, choice: &Choice, len: usize) -> Option<Encoding> {
+  fn decide(&self, h: &mut HeaderMap, choice: &Choice, len: f64) -> Option<Encoding> {
     let ctype = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
     if !ctype.is_some_and(|t| self.compressible(t)) || no_transform(h) {
       return None;
@@ -98,7 +102,7 @@ impl Compressor {
     let encoded = h
       .get(header::CONTENT_ENCODING)
       .is_some_and(|v| v.as_bytes() != b"identity");
-    let small = declared.map_or(len as f64, |n| n) < self.threshold;
+    let small = declared.map_or(len, |n| n) < self.threshold;
     (!small && !encoded && !choice.head && choice.encoding != Encoding::Identity).then_some(choice.encoding)
   }
 
@@ -109,6 +113,59 @@ impl Compressor {
       Some(&c) => c,
       None => essence.starts_with("text/") || ["+json", "+text", "+xml"].iter().any(|s| essence.ends_with(s)),
     }
+  }
+}
+
+fn mark(h: &mut HeaderMap, enc: Encoding) {
+  let name = match enc {
+    Encoding::Br => "br",
+    Encoding::Gzip => "gzip",
+    _ => "deflate",
+  };
+  h.insert(header::CONTENT_ENCODING, HeaderValue::from_static(name));
+  h.remove(header::CONTENT_LENGTH);
+}
+
+/// Compresses a streamed body chunk by chunk. Each chunk is flushed (sync flush), so an SSE event
+/// reaches the client at once, as `res.flush()` does with the npm package.
+pub enum StreamEncoder {
+  Gzip(flate2::write::GzEncoder<Vec<u8>>),
+  Deflate(flate2::write::ZlibEncoder<Vec<u8>>),
+  Br(Box<brotli::CompressorWriter<Vec<u8>>>),
+}
+
+impl StreamEncoder {
+  fn new(enc: Encoding) -> Self {
+    match enc {
+      Encoding::Br => Self::Br(Box::new(brotli::CompressorWriter::new(Vec::new(), 4096, 4, 22))),
+      Encoding::Gzip => Self::Gzip(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+      )),
+      _ => Self::Deflate(flate2::write::ZlibEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+      )),
+    }
+  }
+
+  pub fn chunk(&mut self, bytes: &[u8]) -> Bytes {
+    // Writing to a Vec cannot fail.
+    let out = match self {
+      Self::Gzip(w) => w.write_all(bytes).and_then(|_| w.flush()).map(|_| w.get_mut()),
+      Self::Deflate(w) => w.write_all(bytes).and_then(|_| w.flush()).map(|_| w.get_mut()),
+      Self::Br(w) => w.write_all(bytes).and_then(|_| w.flush()).map(|_| w.get_mut()),
+    };
+    out.map(|v| Bytes::from(std::mem::take(v))).unwrap_or_default()
+  }
+
+  pub fn finish(self) -> Bytes {
+    let out = match self {
+      Self::Gzip(w) => w.finish(),
+      Self::Deflate(w) => w.finish(),
+      Self::Br(w) => Ok(w.into_inner()),
+    };
+    Bytes::from(out.unwrap_or_default())
   }
 }
 

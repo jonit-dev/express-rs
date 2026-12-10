@@ -37,7 +37,15 @@ use crate::{
   },
   panic,
   request::{AbortGuard, Outcome, Reply, Request, RequestBody},
+  stream::{self, ChanBody},
 };
+
+/// A one-shot body (`res.end(body)`, native stages) or a streamed one (RX-08).
+type ResBody = http_body_util::Either<Full<Bytes>, ChanBody>;
+
+fn left(res: Response<Full<Bytes>>) -> Response<ResBody> {
+  res.map(ResBody::Left)
+}
 
 type Handler = ThreadsafeFunction<Request, (), Request, Status, false>;
 type Notify = ThreadsafeFunction<(), (), (), Status, false>;
@@ -350,20 +358,16 @@ async fn accept_loop(
 
 /// A panic while serving one request answers that client with 500; the connection task,
 /// the other connections and the process carry on. The default hook has already logged it.
-async fn guarded(fut: impl Future<Output = io::Result<Response<Full<Bytes>>>>) -> io::Result<Response<Full<Bytes>>> {
+async fn guarded(fut: impl Future<Output = io::Result<Response<ResBody>>>) -> io::Result<Response<ResBody>> {
   // AssertUnwindSafe is sound: after a panic the future is dropped, never polled again, and
   // the only state it shares (`Shared`, the abort slot) is behind poison-tolerant locks.
   match AssertUnwindSafe(fut).catch_unwind().await {
     Ok(res) => res,
-    Err(_) => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")),
+    Err(_) => Ok(left(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))),
   }
 }
 
-async fn handle(
-  shared: Arc<Shared>,
-  peer: SocketAddr,
-  req: hyper::Request<Incoming>,
-) -> io::Result<Response<Full<Bytes>>> {
+async fn handle(shared: Arc<Shared>, peer: SocketAddr, req: hyper::Request<Incoming>) -> io::Result<Response<ResBody>> {
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
   let (parts, body) = req.into_parts();
@@ -380,15 +384,15 @@ async fn handle(
   let mut native_miss = 0;
   if found.is_none() {
     match run_stages(&shared.native, &parts).await {
-      Ok(res) => return Ok(res),
+      Ok(res) => return Ok(left(res)),
       Err(miss) => native_miss = miss,
     }
   }
   let Some((idx, params)) = found.or_else(|| shared.fallback.map(|f| (f, Vec::new()))) else {
-    return Ok(plain(StatusCode::NOT_FOUND, "Not Found"));
+    return Ok(left(plain(StatusCode::NOT_FOUND, "Not Found")));
   };
   let Some(body) = take_small_body(&shared, &parts, body).await? else {
-    return Ok(plain(StatusCode::REQUEST_TIMEOUT, "Request Timeout"));
+    return Ok(left(plain(StatusCode::REQUEST_TIMEOUT, "Request Timeout")));
   };
   let choice = shared.native.compressor().map(|_| Compressor::choose(&parts));
 
@@ -410,21 +414,43 @@ async fn handle(
   JS_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
   if status != Status::Ok {
     guard.armed = false;
-    return Ok(plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable"));
+    return Ok(left(plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")));
   }
 
   // A dropped sender (handler threw) or a timeout (handler never replied) both become 500.
-  let outcome = tokio::time::timeout(shared.timeout, rx).await;
+  // The timeout covers the head only: a stream lives until the client or the handler ends it.
+  let outcome = match tokio::time::timeout(shared.timeout, rx).await {
+    Ok(Ok(Outcome::Stream(head, rx))) => return Ok(stream_response(&shared, choice.as_ref(), head, rx, guard)),
+    other => other,
+  };
   guard.armed = false;
   match outcome {
     Ok(Ok(Outcome::Reply(reply))) => {
       let gzip = shared.native.compressor().filter(|_| reply.compress);
-      Ok(compress(gzip, choice.as_ref(), build(reply)).await)
+      Ok(left(compress(gzip, choice.as_ref(), build(reply)).await))
     }
     // An Err from the service makes hyper drop the connection, as socket.destroy() does in Node.
     Ok(Ok(Outcome::Destroy)) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
-    _ => Ok(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")),
+    _ => Ok(left(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))),
   }
+}
+
+/// RX-08: the head as JS set it, the body from the stream channel (compressed per chunk when the
+/// JS `compression()` layer ran). The abort guard moves into the body.
+fn stream_response(
+  shared: &Shared,
+  choice: Option<&Choice>,
+  head: Reply,
+  rx: stream::Receiver,
+  guard: AbortGuard,
+) -> Response<ResBody> {
+  let (status, gzip) = (head.status, head.compress);
+  let mut res = build(head);
+  let enc = match (shared.native.compressor().filter(|_| gzip), choice) {
+    (Some(c), Some(choice)) => c.stream_encoding(choice, status, res.headers_mut()),
+    _ => None,
+  };
+  res.map(|_| ResBody::Right(ChanBody::new(rx, enc, guard)))
 }
 
 /// Reads the whole body now when a body stage wants it; otherwise leaves it to stream.

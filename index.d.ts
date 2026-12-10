@@ -26,8 +26,10 @@ export declare class Request {
   takeBody(): Buffer | null
   /** True when the request has no body left to read. */
   get bodyEmpty(): boolean
-  /** Streams the body into `sink` chunk by chunk, then `null`. Reads only when JS asks. */
+  /** Streams the body into `sink` chunk by chunk, then `null` (see `upload.rs`). */
   readBody(sink: BodySink): void
+  /** The JS stream wants the next body chunk. */
+  pullBody(): void
   /** Bit i set: native static stage i confirmed this path is not a file (RX-03). */
   get nativeMiss(): number
   /** True once the client disconnected before the response was sent. */
@@ -43,7 +45,15 @@ export declare class Request {
   headers(): Array<string>
   /** Sends the response. `headers` holds `name:value
   ` lines (one FFI string, not one per header). */
-  reply(status: number, headers: string, body: string | Uint8Array, compress?: boolean | undefined | null): void
+  reply(status: number, headers: string, body: string | Uint8Array, compress?: boolean | undefined | null): boolean
+  /** RX-08: sends the head now; the body follows through `writeChunk` until `endStream`. */
+  startStream(status: number, headers: string, compress?: boolean | undefined | null): boolean
+  /** Queues a body chunk. False when the queue is full (wait for drain) or the client is gone. */
+  writeChunk(chunk: string | Uint8Array): boolean
+  /** Calls `cb` when the queue falls under the high-water mark again. */
+  onDrain(cb: DrainFn): void
+  /** Ends the streamed body after the queued chunks. */
+  endStream(): void
   /** `socket.destroy()`: abort the connection without a response. */
   destroy(): void
 }

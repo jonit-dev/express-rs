@@ -1,0 +1,111 @@
+//! A streamed request body (RX-07, RX-08). One task per body reads ahead up to `PREFETCH` bytes,
+//! as Node's socket reads ahead to its highWaterMark: a client that leaves mid-upload is seen
+//! even before JS reads. Frames go to JS one per pull, so a stalled reader stops the reads and
+//! TCP flow control slows the uploader.
+use std::{
+  collections::VecDeque,
+  sync::{Arc, Mutex},
+};
+
+use http_body_util::BodyExt;
+use hyper::body::{Bytes, Incoming};
+use napi::{
+  bindgen_prelude::{Buffer, Error},
+  threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
+};
+use tokio::sync::{oneshot, Semaphore};
+
+use crate::request::{AbortSlot, BODY_STREAMS};
+
+pub const PREFETCH: usize = 64 * 1024;
+
+pub type BodySink = ThreadsafeFunction<Option<Buffer>>;
+
+/// `Ok(None)` ends the body; `Err` means the client left.
+type Item = std::result::Result<Option<Bytes>, String>;
+
+pub struct Upload {
+  sink: Option<oneshot::Sender<BodySink>>,
+  pull: Arc<Semaphore>,
+  /// Dropped with the upload: the task stops and lets hyper discard the rest.
+  _cancel: oneshot::Sender<()>,
+}
+
+impl Upload {
+  pub fn spawn(body: Incoming, abort: Arc<Mutex<AbortSlot>>) -> Self {
+    let (sink_tx, sink_rx) = oneshot::channel();
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let pull = Arc::new(Semaphore::new(0));
+    tokio::spawn(run(body, abort, sink_rx, pull.clone(), cancel_rx));
+    Self {
+      sink: Some(sink_tx),
+      pull,
+      _cancel: cancel_tx,
+    }
+  }
+
+  /// JS starts reading: chunks go to `sink`, the first one now.
+  pub fn start(&mut self, sink: BodySink) {
+    if let Some(tx) = self.sink.take() {
+      BODY_STREAMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      let _ = tx.send(sink);
+      self.pull.add_permits(1);
+    }
+  }
+
+  /// The JS stream wants the next chunk.
+  pub fn pull(&self) {
+    self.pull.add_permits(1);
+  }
+}
+
+async fn run(
+  mut body: Incoming,
+  abort: Arc<Mutex<AbortSlot>>,
+  mut sink_rx: oneshot::Receiver<BodySink>,
+  pull: Arc<Semaphore>,
+  mut cancel: oneshot::Receiver<()>,
+) {
+  let (mut queue, mut queued, mut done, mut sink) = (VecDeque::<Item>::new(), 0usize, false, None);
+  loop {
+    tokio::select! {
+      biased;
+      _ = &mut cancel => return,
+      s = &mut sink_rx, if sink.is_none() => match s {
+        Ok(s) => sink = Some(s),
+        Err(_) => return,
+      },
+      p = pull.acquire(), if sink.is_some() && !queue.is_empty() => {
+        let (Ok(p), Some(item), Some(sink)) = (p, queue.pop_front(), sink.as_ref()) else { return };
+        p.forget();
+        queued -= item.as_ref().map_or(0, |c| c.as_ref().map_or(0, Bytes::len));
+        let last = !matches!(item, Ok(Some(_)));
+        let item = item
+          .map(|c| c.map(|b| Buffer::from(b.to_vec())))
+          .map_err(Error::from_reason);
+        sink.call(item, ThreadsafeFunctionCallMode::NonBlocking);
+        if last {
+          return;
+        }
+      }
+      frame = body.frame(), if !done && queued < PREFETCH => match frame {
+        None => {
+          done = true;
+          queue.push_back(Ok(None));
+        }
+        Some(Err(e)) => {
+          done = true;
+          AbortSlot::fire(&abort);
+          queue.push_back(Err(e.to_string()));
+        }
+        // Trailers and empty frames carry no data.
+        Some(Ok(frame)) => {
+          if let Ok(data) = frame.into_data().map_err(drop).and_then(|d| if d.is_empty() { Err(()) } else { Ok(d) }) {
+            queued += data.len();
+            queue.push_back(Ok(Some(data)));
+          }
+        }
+      },
+    }
+  }
+}

@@ -7,7 +7,6 @@ use std::{
   },
 };
 
-use http_body_util::BodyExt;
 use hyper::{
   body::{Body, Bytes, Incoming},
   http::request::Parts,
@@ -17,12 +16,13 @@ use napi::{
   threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use napi_derive::napi;
-use tokio::{runtime::Handle, sync::oneshot};
+use tokio::sync::oneshot;
 
 use crate::panic;
+use crate::stream;
+use crate::upload::{BodySink, Upload};
 
 /// Receives `(err, chunk)`; `chunk` is `null` at the end of the body.
-type BodySink = ThreadsafeFunction<Option<Buffer>>;
 // Weak: a pending abort watcher must not keep the Node process alive.
 type AbortFn = ThreadsafeFunction<(), (), (), Status, false, true>;
 
@@ -33,6 +33,17 @@ pub struct AbortSlot {
   /// The request future ended: a later subscription would never fire, so it is not stored.
   done: bool,
   cb: Option<AbortFn>,
+}
+
+impl AbortSlot {
+  /// The client is gone: mark it and call the JS watcher once.
+  pub fn fire(slot: &Mutex<AbortSlot>) {
+    let mut slot = panic::lock(slot);
+    slot.gone = true;
+    if let Some(cb) = slot.cb.take() {
+      cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
+    }
+  }
 }
 
 /// Dropped with the per-request future. Still armed means the client left before the reply.
@@ -46,15 +57,12 @@ impl Drop for AbortGuard {
   /// strong ref to a JS closure over `req`, and `req` owns this slot, so keeping it would leak
   /// every watched request that finished normally (a cycle V8 cannot see).
   fn drop(&mut self) {
+    if self.armed {
+      AbortSlot::fire(&self.slot);
+    }
     let mut slot = panic::lock(&self.slot);
     slot.done = true;
-    let cb = slot.cb.take();
-    if self.armed {
-      slot.gone = true;
-      if let Some(cb) = cb {
-        cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
-      }
-    }
+    slot.cb = None;
   }
 }
 
@@ -86,6 +94,8 @@ pub static HEADER_FFI_CALLS: AtomicU64 = AtomicU64::new(0);
 
 pub enum Outcome {
   Reply(Reply),
+  /// RX-08: the head now (its `body` is empty), the body as JS writes it.
+  Stream(Reply, stream::Receiver),
   /// `socket.destroy()`: reset the connection, send nothing.
   Destroy,
 }
@@ -111,22 +121,29 @@ pub struct Request {
   parts: Parts,
   params: Vec<(String, String)>,
   reply: Option<oneshot::Sender<Outcome>>,
-  body: Option<Incoming>,
+  /// None: no body left (or none at all).
+  body: Option<Upload>,
   /// Body Rust already read in full (RX-03 body stages).
   prebuffered: Option<Bytes>,
   peer: SocketAddr,
-  rt: Handle,
   abort: Arc<Mutex<AbortSlot>>,
   native_miss: u32,
+  stream: Option<stream::Sender>,
 }
 
 impl Drop for Request {
   fn drop(&mut self) {
     LIVE_REQUESTS.fetch_sub(1, Ordering::Relaxed);
+    self.drop_body();
   }
 }
 
 impl Request {
+  /// Lets hyper discard the unread body, also when a `read_body` task holds it.
+  fn drop_body(&mut self) {
+    self.body = None;
+  }
+
   pub fn new(
     parts: Parts,
     body: RequestBody,
@@ -141,12 +158,15 @@ impl Request {
       parts,
       params,
       reply: Some(reply),
-      body: body.stream,
+      body: body
+        .stream
+        .filter(|b| !b.is_end_stream())
+        .map(|b| Upload::spawn(b, abort.clone())),
       prebuffered: body.buffered,
       peer,
-      rt: Handle::current(),
       abort,
       native_miss,
+      stream: None,
     }
   }
 }
@@ -207,37 +227,26 @@ impl Request {
   /// True when the request has no body left to read.
   #[napi(getter, catch_unwind)]
   pub fn body_empty(&self) -> bool {
-    self.body.as_ref().is_none_or(|b| b.is_end_stream())
+    self.body.is_none()
   }
 
-  /// Streams the body into `sink` chunk by chunk, then `null`. Reads only when JS asks.
-  // ponytail: no backpressure; a slow JS consumer buffers chunks. Add pause/resume if uploads get large.
+  /// Streams the body into `sink` chunk by chunk, then `null` (see `upload.rs`).
   #[napi(catch_unwind)]
   pub fn read_body(&mut self, sink: BodySink) {
-    let Some(mut body) = self.body.take() else {
-      sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
-      return;
-    };
-    BODY_STREAMS.fetch_add(1, Ordering::Relaxed);
-    self.rt.spawn(async move {
-      while let Some(frame) = body.frame().await {
-        match frame {
-          Ok(frame) => {
-            if let Ok(data) = frame.into_data() {
-              sink.call(Ok(Some(data.to_vec().into())), ThreadsafeFunctionCallMode::NonBlocking);
-            }
-          }
-          Err(e) => {
-            sink.call(
-              Err(Error::from_reason(e.to_string())),
-              ThreadsafeFunctionCallMode::NonBlocking,
-            );
-            return;
-          }
-        }
+    match &mut self.body {
+      Some(upload) => upload.start(sink),
+      None => {
+        sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
       }
-      sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
-    });
+    }
+  }
+
+  /// The JS stream wants the next body chunk.
+  #[napi(catch_unwind)]
+  pub fn pull_body(&self) {
+    if let Some(upload) = &self.body {
+      upload.pull();
+    }
   }
 
   /// Bit i set: native static stage i confirmed this path is not a file (RX-03).
@@ -267,7 +276,7 @@ impl Request {
   /// Drops the unread body so hyper can discard it.
   #[napi(catch_unwind)]
   pub fn discard_body(&mut self) {
-    self.body = None;
+    self.drop_body();
   }
 
   #[napi(catch_unwind)]
@@ -308,7 +317,7 @@ impl Request {
     headers: String,
     body: Either<String, &[u8]>,
     compress: Option<bool>,
-  ) -> Result<()> {
+  ) -> Result<bool> {
     let tx = self
       .reply
       .take()
@@ -318,20 +327,66 @@ impl Request {
       Either::B(b) => Bytes::copy_from_slice(b),
     };
     // Drop an unread body first so hyper closes instead of stalling keep-alive (RFC 9112 9.6).
-    self.body = None;
-    let _ = tx.send(Outcome::Reply(Reply {
+    self.drop_body();
+    let sent = tx.send(Outcome::Reply(Reply {
       status: status as u16,
       headers,
       body,
       compress: compress.unwrap_or(false),
     }));
-    Ok(())
+    Ok(sent.is_ok())
+  }
+
+  /// RX-08: sends the head now; the body follows through `writeChunk` until `endStream`.
+  #[napi(catch_unwind)]
+  pub fn start_stream(&mut self, status: u32, headers: String, compress: Option<bool>) -> Result<bool> {
+    let tx = self
+      .reply
+      .take()
+      .ok_or_else(|| Error::from_reason("response already sent"))?;
+    let (sender, receiver) = stream::channel();
+    self.stream = Some(sender);
+    let head = Reply {
+      status: status as u16,
+      headers,
+      body: Bytes::new(),
+      compress: compress.unwrap_or(false),
+    };
+    Ok(tx.send(Outcome::Stream(head, receiver)).is_ok())
+  }
+
+  /// Queues a body chunk. False when the queue is full (wait for drain) or the client is gone.
+  #[napi(catch_unwind)]
+  pub fn write_chunk(&self, chunk: Either<String, &[u8]>) -> bool {
+    let Some(stream) = &self.stream else { return false };
+    stream.write(match chunk {
+      Either::A(s) => Bytes::from(s),
+      Either::B(b) => Bytes::copy_from_slice(b),
+    })
+  }
+
+  /// Calls `cb` when the queue falls under the high-water mark again.
+  #[napi(catch_unwind)]
+  pub fn on_drain(&self, cb: stream::DrainFn) {
+    if let Some(stream) = &self.stream {
+      stream.on_drain(cb);
+    }
+  }
+
+  /// Ends the streamed body after the queued chunks.
+  #[napi(catch_unwind)]
+  pub fn end_stream(&mut self) {
+    self.stream = None;
+    self.drop_body();
   }
 
   /// `socket.destroy()`: abort the connection without a response.
   #[napi(catch_unwind)]
   pub fn destroy(&mut self) {
-    self.body = None;
+    if let Some(stream) = self.stream.take() {
+      stream.abort();
+    }
+    self.drop_body();
     if let Some(tx) = self.reply.take() {
       let _ = tx.send(Outcome::Destroy);
     }

@@ -1,0 +1,63 @@
+{
+  "suite": "workloads",
+  "date": "2026-12-10",
+  "recordedAt": "2026-12-10T04:11:49.321Z",
+  "commit": "6817193",
+  "dirty": true,
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "load": 10.3,
+  "node": "v24.22.1",
+  "source": "bench/workloads.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 10,
+    "runs": 3,
+    "flags": "-c 100 -z 10s -w",
+    "aggregate": "median"
+  },
+  "workloads": [
+    {
+      "key": "static",
+      "name": "Static asset (3.1 KB CSS)",
+      "express": {
+        "rps": 15974.561745901023,
+        "p99Ms": 9.837558999999999,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 93417.6521488006,
+        "p99Ms": 2.586174,
+        "errors": 0
+      }
+    },
+    {
+      "key": "json",
+      "name": "JSON POST echo",
+      "express": {
+        "rps": 16029.116573911435,
+        "p99Ms": 9.395131,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 28116.83841922521,
+        "p99Ms": 6.252871,
+        "errors": 0
+      }
+    },
+    {
+      "key": "api",
+      "name": "CORS + gzip + JSON + route",
+      "express": {
+        "rps": 8871.816116741526,
+        "p99Ms": 17.59778,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 20194.343053215805,
+        "p99Ms": 7.832921,
+        "errors": 0
+      }
+    }
+  ]
+}

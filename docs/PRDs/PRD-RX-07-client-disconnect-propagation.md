@@ -1,6 +1,6 @@
 # PRD-RX-07 — Client Disconnect Propagation
 
-**Status:** DONE (2026-12-09; agy gate pending)
+**Status:** DONE (2026-12-09; agy gate FIX → fixed, re-gate pending)
 **Priority:** P1 — without it, handlers keep running database queries and LLM calls for clients that are gone. RX-08 streaming depends on it.
 **Complexity:** 3 (LOW) — 1–5 files (+1), cross-thread lifecycle state between Tokio and V8 (+2); risk override: none. Rust detection already exists (RX-04), so the work is mostly JS.
 **Owner:** Agent
@@ -67,3 +67,10 @@
 **Files:** `lib/request.js`, `lib/response.js`, `test/integration/lazy.test.mjs`
 **Implementation:** shared subscribe helper for `req`/`res`/socket. Node event order and flags. No-op writes after disconnect.
 - [x] Events and flags match Node on both targets, with no cost when unused. proof: `node --test test/integration/ && TARGET=express node --test test/integration/ && bench/gate.sh` — covers AC-1..AC-4, AC-6.
+- 2026-12-09 (agent): agy gate verdict FIX, 5 findings; red tests in `test/integration/disconnect-edges.test.mjs`, each also run on `TARGET=express` (Node decides). Before the fix: 5/5 red on express-rs. After: 5/5 green on both.
+  1. `res.end()` after an unwatched disconnect emitted `finish`: `reply()`/`startStream()` now return false when the request future is gone, and `end()` reports a disconnect instead. (Its second half, `_takeBody` calling `write()`, was already gone with RX-08.)
+  2. A disconnect after native `express.json()` consumed the body emitted `req` `aborted`: a consumed body now counts as finished, as body-parser leaves it.
+  3. A `req.socket` first built after a disconnect read as alive: it now starts destroyed. agy also said `res.writable` must turn false; Node 24 keeps it `true`, so that part was not taken (the test asserts Node's value).
+  4. `_clientGone()` ran listeners before it released hyper and before `res` knew: it now calls `handle.destroy()` first, marks `res` gone before any event, and emits `aborted` from `_destroy()` so `req.destroyed` is true inside the listener (Node order kept).
+  5. A client leaving mid-upload before the handler read was not seen: fixed by the RX-08 read-ahead body task (`src/upload.rs`).
+
