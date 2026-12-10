@@ -45,14 +45,22 @@ test('/:a-:b: dash-heavy paths answer fast (no ReDoS) and match express', async 
   }
 })
 
-// Node rejects a request line over its 16 KB header cap with 431; hyper does not. Record, do not hide.
-test('a 50,000-char path: Node answers 431, express-rs serves it (documented divergence)', async () => {
+// Node rejects a request line over its 16 KB header cap with 431. hyper has no such cap yet, so on
+// express-rs this is a known-red `todo` until the Rust header limit lands (PRD-RX-11 AC-6, Decisions).
+test('a 50,000-char path is rejected with 431 before routing', {
+  todo: !isExpress && 'needs a 16 KB header cap in src/server.rs',
+}, async () => {
+  let routed = false
   const app = express()
-  app.get('/:a-:b', (req, res) => res.json({ n: req.params.a.length + req.params.b.length }))
+  app.get('/:a-:b', (req, res) => {
+    routed = true
+    res.json({ n: req.params.a.length + req.params.b.length })
+  })
   const s = await start(app)
   try {
     const r = await rawGet(s.base, `/${'-'.repeat(50_000)}`)
-    assert.equal(r.status, isExpress ? 431 : 200)
+    assert.equal(r.status, 431)
+    assert.equal(routed, false)
   } finally {
     await s.close()
   }
