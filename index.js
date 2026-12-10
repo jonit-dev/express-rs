@@ -845,3 +845,4 @@ module.exports = nativeBinding
 module.exports.Request = nativeBinding.Request
 module.exports.RustServer = nativeBinding.RustServer
 module.exports.headerFfiCalls = nativeBinding.headerFfiCalls
+module.exports.jsDispatchCount = nativeBinding.jsDispatchCount
