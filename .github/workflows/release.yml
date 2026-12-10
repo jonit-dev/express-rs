@@ -62,31 +62,29 @@ jobs:
           path: express-rs.${{ matrix.abi }}.node
           if-no-files-found: error
 
-  # Every target runs the suites against its own binary on a runner (or container) that can execute it.
+  # Every target runs the suites against its own binary. musl binaries run inside a node:24-alpine
+  # `docker run` step: the runner has no Alpine Node for JS actions on arm64, so no job container.
   test:
     name: test ${{ matrix.abi }}
     needs: build
     runs-on: ${{ matrix.test_os }}
-    container: ${{ matrix.container || null }}
     defaults:
       run:
-        shell: ${{ matrix.shell }}
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { abi: linux-x64-gnu, test_os: ubuntu-24.04, shell: bash, compat: true }
-          - { abi: linux-x64-musl, test_os: ubuntu-24.04, shell: sh, container: "node:24-alpine" }
-          - { abi: linux-arm64-gnu, test_os: ubuntu-24.04-arm, shell: bash }
-          - { abi: linux-arm64-musl, test_os: ubuntu-24.04-arm, shell: sh, container: "node:24-alpine" }
-          - { abi: darwin-arm64, test_os: macos-15, shell: bash }
-          - { abi: darwin-x64, test_os: macos-15-intel, shell: bash }
-          - { abi: win32-x64-msvc, test_os: windows-2025, shell: bash }
+          - { abi: linux-x64-gnu, test_os: ubuntu-24.04, compat: true }
+          - { abi: linux-x64-musl, test_os: ubuntu-24.04, alpine: true }
+          - { abi: linux-arm64-gnu, test_os: ubuntu-24.04-arm }
+          - { abi: linux-arm64-musl, test_os: ubuntu-24.04-arm, alpine: true }
+          - { abi: darwin-arm64, test_os: macos-15 }
+          - { abi: darwin-x64, test_os: macos-15-intel }
+          - { abi: win32-x64-msvc, test_os: windows-2025 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The alpine containers already ship Node 24.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: ${{ !matrix.container }}
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: npm ci
@@ -94,7 +92,15 @@ jobs:
         with:
           name: bindings-${{ matrix.abi }}
           path: .
-      - run: node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs'
+      - name: Tests
+        if: ${{ !matrix.alpine }}
+        run: node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
+      # node_modules is pure JS, so the host's npm ci tree mounts into the musl container as is.
+      - name: Tests (musl, node:24-alpine)
+        if: ${{ matrix.alpine }}
+        run: >-
+          docker run --rm -v "$PWD:/w" -w /w node:24-alpine
+          node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
       # The Express compat gate runs once, on the Linux x64 glibc binary: 1259 of 1261 pass today.
       - name: Compat gate (at least 1259 passes)
         if: ${{ matrix.compat }}
