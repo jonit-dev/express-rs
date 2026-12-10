@@ -14,7 +14,7 @@ use std::{
     atomic::{AtomicBool, AtomicPtr, Ordering},
     Arc,
   },
-  task::{Context, Poll, Wake, Waker},
+  task::{Context, Wake, Waker},
 };
 
 use hyper::server::conn::http1;
@@ -120,10 +120,8 @@ impl Conn {
       self.wake.dirty.store(false, Ordering::SeqCst);
       let r = fut.as_mut().poll(&mut cx);
       self.wake.in_poll.store(false, Ordering::SeqCst);
-      if let Poll::Ready(res) = r {
-        if let Err(e) = res {
-          eprintln!("[express-rs] uv connection ended: {e}");
-        }
+      if r.is_ready() {
+        // ponytail: a failed connection (client reset, destroy()) closes silently; RX-22 decides what to log.
         self.done.set(true);
         break;
       }

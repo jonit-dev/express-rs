@@ -3,7 +3,14 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
 export const isExpress = process.env.TARGET === 'express'
-export const express = isExpress ? require('express') : require('../../lib/express.js')
+// LANE=uv serves every app on the RX-21 libuv lane (a test-only switch on the app; RX-22 makes it the default).
+const rs = require('../../lib/express.js')
+export const onUv = process.env.LANE === 'uv'
+export const express = isExpress
+  ? require('express')
+  : onUv
+    ? Object.assign(() => Object.assign(rs(), { [Symbol.for('express-rs.uvLane')]: true }), rs)
+    : rs
 
 export async function start(app) {
   const server = await new Promise((resolve, reject) => {
