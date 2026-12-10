@@ -75,6 +75,8 @@ export declare class RustServer {
   close(): void
 }
 
+export declare function abortWatchCount(): number
+
 export interface BodySpec {
   /** Content-Type essences, lower case (body-parser's default `type`). */
   types: Array<string>
@@ -109,6 +111,8 @@ export interface ListenInfo {
   family: string
   port: number
 }
+
+export declare function liveRequestCount(): number
 
 export interface StaticSpec {
   /** Mount path without a trailing slash; "" for the root. */

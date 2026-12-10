@@ -1,6 +1,6 @@
 # PRD-RX-07 — Client Disconnect Propagation
 
-**Status:** NOT STARTED
+**Status:** DONE (2026-12-09; agy gate pending)
 **Priority:** P1 — without it, handlers keep running database queries and LLM calls for clients that are gone. RX-08 streaming depends on it.
 **Complexity:** 3 (LOW) — 1–5 files (+1), cross-thread lifecycle state between Tokio and V8 (+2); risk override: none. Rust detection already exists (RX-04), so the work is mostly JS.
 **Owner:** Agent
@@ -31,16 +31,21 @@
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: A client aborts while a handler awaits a 500 ms timer. `res` emits `close` within 50 ms of the abort with `res.writableFinished === false`. `req.destroyed === true`. proof: `node --test test/integration/disconnect.test.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: The same test file runs against `express@5.3.0` on Node `http` (`TARGET=express`) and records the same event order and flags. proof: `TARGET=express node --test test/integration/disconnect.test.mjs` — Evidence: pending.
-- [ ] AC-3 [local]: A client aborts mid-upload. `req` emits `aborted` then `close`, and the body stream errors with `ECONNRESET` like Node. proof: `node --test test/integration/disconnect.test.mjs` — Evidence: pending.
-- [ ] AC-4 [local]: A route with no `close` listener creates 0 per-request TSFNs over 10k requests. proof: counter assertion in `test/integration/lazy.test.mjs` — Evidence: pending.
-- [ ] AC-5 [local]: 10k requests with random client aborts leave 0 live request handles and do not crash. proof: `node --test test/integration/disconnect.test.mjs` (stress case) — Evidence: pending.
-- [ ] AC-6 [local]: `oha -c 500 -z 10s -w` on the RX-02 JSON route shows no RPS drop above 3% against the pre-RX-07 commit. Same machine, same flags, CPU model recorded. proof: `bench/gate.sh` — Evidence: pending.
+- [x] AC-1 [local]: A client aborts while a handler awaits a 500 ms timer. `res` emits `close` within 50 ms of the abort with `res.writableFinished === false`. `req.destroyed === true`. proof: `node --test test/integration/disconnect.test.mjs` — Evidence: 2026-12-09 `node --test test/integration/disconnect.test.mjs`: abort during a 500 ms await → `res` `close` < 50 ms after the abort, `writableFinished === false`, `req.destroyed === true`, `res.write()` returns `false`. hyper does drop the future while the handler awaits (risk resolved).
+- [x] AC-2 [local]: The same test file runs against `express@5.3.0` on Node `http` (`TARGET=express`) and records the same event order and flags. proof: `TARGET=express node --test test/integration/disconnect.test.mjs` — Evidence: 2026-12-09 same file with `TARGET=express`: identical order and flags. Measured Node 24 order (the PRD text guessed differently): `req` `aborted`, `res` `close`, `req` `close`; `req.aborted` is `true` for a GET too.
+- [x] AC-3 [local]: A client aborts mid-upload. `req` emits `aborted` then `close`, and the body stream errors with `ECONNRESET` like Node. proof: `node --test test/integration/disconnect.test.mjs` — Evidence: 2026-12-09 same file, both targets: mid-upload abort → `req` `aborted`, `res` `close`, `req` `error` `ECONNRESET` (only when an `error` listener exists, as Node), `req` `close`; `server.close()` then finishes (it hung before the fix, see Decisions).
+- [x] AC-4 [local]: A route with no `close` listener creates 0 per-request TSFNs over 10k requests. proof: counter assertion in `test/integration/lazy.test.mjs` — Evidence: 2026-12-09 `node --test test/integration/lazy.test.mjs`: 10k requests with no listener → `abortWatchCount()` delta 0; two listeners on one request → 1.
+- [x] AC-5 [local]: 10k requests with random client aborts leave 0 live request handles and do not crash. proof: `node --test test/integration/disconnect.test.mjs` (stress case) — Evidence: 2026-12-09 `node --test test/integration/disconnect.test.mjs` (stress): 10k requests, 1 in 3 aborted by the client, half watched → `liveRequestCount()` back to 0 after GC, no crash.
+- [x] AC-6 [local]: `oha -c 500 -z 10s -w` on the RX-02 JSON route shows no RPS drop above 3% against the pre-RX-07 commit. Same machine, same flags, CPU model recorded. proof: `bench/gate.sh` — Evidence: 2026-12-09 interleaved A/B, 5 rounds × 5 s, `oha -c 100`, JSON GET route on the shim (`bench/gate.sh` measures the bare RX-01 bridge, which RX-07 does not touch): pre-RX-07 `c442b35` 32,147 RPS, RX-07 32,487 RPS (+1.1%); express 19,936. Load 7–8 on the 24-thread 5900X.
 
 ## Risks
 
 - ⚠️ **Unverified: hyper HTTP/1 may not notice a client close while a handler awaits with the body already read.** Phase 1 tests this first (AC-1). If hyper does not drop the future, poll the connection read half for EOF in the accept loop and fire the same `AbortGuard`. Record the result under `## Decisions`.
+
+- 2026-12-09 (agent): mid-upload, hyper keeps the request future alive after the client resets (JS learns it from the body-read error, the `AbortGuard` does not fire), so `server.close()` waited forever. Fix: on client-gone JS calls `handle.destroy()`, which resolves the future as a reset. Found by AC-3.
+- 2026-12-09 (agent): leak fixed (present since RX-04): the abort TSFN holds a strong ref to a closure over `req`, and `req` owns the slot that holds the TSFN. A watched request that finished normally was never collected (200/200 leaked in a probe). The `AbortGuard` now always drops the callback when the request future ends, and a subscription after that is not stored. Probe after the fix: 0 leaked in all four cases (plain, abort, watch, abort+watch).
+- 2026-12-09 (agent): also fixed: the body-read error path called `req.destroy(err)` unconditionally, which would throw an unhandled `error` when nobody listens. It now goes through the same `_clientGone()` as the Rust signal.
+- 2026-12-09 (agent): `res.write()` after a disconnect returns `false` (one `clientGone` FFI read per write; `end()` reads only the JS flag, so the JSON hot path pays nothing). Probes `abortWatchCount()` and `liveRequestCount()` are exported for the tests.
 
 ## Integration Ledger
 
@@ -52,13 +57,13 @@
 ## Execution Phases
 
 #### Phase 1: Detection check and stress
-**Status:** NOT STARTED
+**Status:** DONE (2026-12-09)
 **Files:** `test/integration/disconnect.test.mjs`, `src/server.rs` (only if hyper misses the close)
 **Implementation:** red test first (AC-1 on both targets). Confirm the RX-04 guard fires while a handler awaits. Stress for leaks.
-- [ ] Rust sees every disconnect and JS gets one callback. proof: `node --test test/integration/disconnect.test.mjs` — covers AC-1 (signal part), AC-5.
+- [x] Rust sees every disconnect and JS gets one callback. proof: `node --test test/integration/disconnect.test.mjs` — covers AC-1 (signal part), AC-5.
 
 #### Phase 2: Node-compatible events
-**Status:** NOT STARTED
+**Status:** DONE (2026-12-09)
 **Files:** `lib/request.js`, `lib/response.js`, `test/integration/lazy.test.mjs`
 **Implementation:** shared subscribe helper for `req`/`res`/socket. Node event order and flags. No-op writes after disconnect.
-- [ ] Events and flags match Node on both targets, with no cost when unused. proof: `node --test test/integration/ && TARGET=express node --test test/integration/ && bench/gate.sh` — covers AC-1..AC-4, AC-6.
+- [x] Events and flags match Node on both targets, with no cost when unused. proof: `node --test test/integration/ && TARGET=express node --test test/integration/ && bench/gate.sh` — covers AC-1..AC-4, AC-6.

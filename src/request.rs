@@ -30,6 +30,8 @@ type AbortFn = ThreadsafeFunction<(), (), (), Status, false, true>;
 #[derive(Default)]
 pub struct AbortSlot {
   gone: bool,
+  /// The request future ended: a later subscription would never fire, so it is not stored.
+  done: bool,
   cb: Option<AbortFn>,
 }
 
@@ -40,14 +42,18 @@ pub struct AbortGuard {
 }
 
 impl Drop for AbortGuard {
+  /// Runs when the request future ends. The callback is always dropped here: the TSFN holds a
+  /// strong ref to a JS closure over `req`, and `req` owns this slot, so keeping it would leak
+  /// every watched request that finished normally (a cycle V8 cannot see).
   fn drop(&mut self) {
-    if !self.armed {
-      return;
-    }
     let mut slot = panic::lock(&self.slot);
-    slot.gone = true;
-    if let Some(cb) = slot.cb.take() {
-      cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
+    slot.done = true;
+    let cb = slot.cb.take();
+    if self.armed {
+      slot.gone = true;
+      if let Some(cb) = cb {
+        cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
+      }
     }
   }
 }
@@ -58,6 +64,21 @@ pub static BODY_STREAMS: AtomicU64 = AtomicU64::new(0);
 #[napi(catch_unwind)]
 pub fn body_stream_count() -> i64 {
   BODY_STREAMS.load(Ordering::Relaxed) as i64
+}
+
+/// Abort subscriptions (RX-07 AC-4: 0 when nobody listens for close/aborted).
+pub static ABORT_WATCHES: AtomicU64 = AtomicU64::new(0);
+/// Request handles alive on the Rust side (RX-07 AC-5: back to 0 after aborts).
+pub static LIVE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+#[napi(catch_unwind)]
+pub fn abort_watch_count() -> i64 {
+  ABORT_WATCHES.load(Ordering::Relaxed) as i64
+}
+
+#[napi(catch_unwind)]
+pub fn live_request_count() -> i64 {
+  LIVE_REQUESTS.load(Ordering::Relaxed) as i64
 }
 
 /// Counts header materializations across the FFI (RX-02 AC-5).
@@ -99,6 +120,12 @@ pub struct Request {
   native_miss: u32,
 }
 
+impl Drop for Request {
+  fn drop(&mut self) {
+    LIVE_REQUESTS.fetch_sub(1, Ordering::Relaxed);
+  }
+}
+
 impl Request {
   pub fn new(
     parts: Parts,
@@ -109,6 +136,7 @@ impl Request {
     abort: Arc<Mutex<AbortSlot>>,
     native_miss: u32,
   ) -> Self {
+    LIVE_REQUESTS.fetch_add(1, Ordering::Relaxed);
     Self {
       parts,
       params,
@@ -227,10 +255,11 @@ impl Request {
   /// Calls `cb` once if the client disconnects before the reply (at once if it already has).
   #[napi(catch_unwind)]
   pub fn on_abort(&self, cb: AbortFn) {
+    ABORT_WATCHES.fetch_add(1, Ordering::Relaxed);
     let mut slot = panic::lock(&self.abort);
     if slot.gone {
       cb.call((), ThreadsafeFunctionCallMode::NonBlocking);
-    } else {
+    } else if !slot.done {
       slot.cb = Some(cb);
     }
   }
