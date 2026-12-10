@@ -1,0 +1,62 @@
+# PRD-RX-03 — Rust-Native Hot-Path Middleware
+
+**Status:** NOT STARTED
+**Priority:** P2 — the speed headline depends on AC-1..AC-6; the drop-in product works without it.
+**Complexity:** 5 (MEDIUM) — 6–10 files (+2), new module (+2), complex state in the hyper service layer (+1 judged partial); risk override: none.
+**Owner:** Agent
+**Depends on:** PRD-RX-02
+
+## Context
+
+After RX-02, every request enters JS. The common Express middleware (`express.static`, `express.json`, `express.urlencoded`, `cors`, `compression`) does work that Rust can do before V8 wakes up, or instead of V8. This is where the large wins come from.
+
+## Solution
+
+- **Detection:** `express.static()`, `express.json()`, `express.urlencoded()`, and the package's own `cors()` and `compression()` exports return marked middleware functions. `app.use()` sees the marker and registers a native stage in Rust instead of a JS layer. Unmarked third-party middleware stays in JS.
+- **Order rule:** a native stage runs in Rust only while every layer before it is also native. If a JS layer comes first, the native stage runs at its place in the JS chain through an FFI call. This keeps Express ordering correct.
+- **`express.static(dir)`:** `tokio::fs`, MIME from the extension, weak `ETag`, `Last-Modified`, `304` on `If-None-Match`, path-traversal guard (reject `..` after decode), `index.html` for directories. A hit never enters JS. A miss falls through to the next layer.
+- **`express.json()` / `urlencoded()`:** buffer and parse in Rust with `limit` (default `100kb`), `413` over the limit, `400` on bad JSON. JS reads `req.body` lazily.
+- **`cors()`:** preflight `OPTIONS` answered in Rust. Headers added on normal responses.
+- **`compression()`:** gzip and brotli on the response stream by `Accept-Encoding`, with a size threshold.
+
+## Non-Goals
+
+- The third-party `cors` and `compression` npm packages are not intercepted. Users switch to this package's exports to get the native path.
+- Range requests and `dotfiles` options for static, unless RX-04 tests require them.
+
+## Acceptance Criteria
+
+- [ ] AC-1 [local]: A static file hit returns correct bytes, `Content-Type` and `ETag`, and a repeat with `If-None-Match` returns `304`, with 0 JS calls. proof: `node --test test/native/static.test.mjs` — Evidence: pending.
+- [ ] AC-2 [local]: `GET /..%2f..%2fetc/passwd` and similar traversal paths return 403 or 404 and never read outside `dir`. proof: `node --test test/native/static.test.mjs` — Evidence: pending.
+- [ ] AC-3 [local]: A JSON body over `limit` returns 413, malformed JSON returns 400, and valid JSON reaches `req.body`. proof: `node --test test/native/body.test.mjs` — Evidence: pending.
+- [ ] AC-4 [local]: A CORS preflight is answered with 0 JS calls. A gzip or br response decodes to the original body. proof: `node --test test/native/cors-compression.test.mjs` — Evidence: pending.
+- [ ] AC-5 [local]: A JS middleware registered before `express.static` still runs first. proof: `node --test test/native/order.test.mjs` — Evidence: pending.
+- [ ] AC-6 [local]: `oha` results for three workloads (static asset, JSON POST echo, CORS + gzip + JSON + route) vs `express@5.3.0` with the npm `cors` and `compression` packages, recorded in a table in this PRD. proof: `bench/workloads.sh` — Evidence: pending.
+
+## Integration Ledger
+
+| Capability | Reachable consumer/trigger | Replaces / disposition | Evidence |
+|---|---|---|---|
+| Native static | `app.use(express.static(dir))` → `src/native/static.rs` (fill `file:line`) | Replaces JS path for marked middleware | AC-1 |
+| Native body parse | `app.use(express.json())` → `src/native/body.rs` | Same | AC-3 |
+| Native CORS/compression | `app.use(cors())`, `app.use(compression())` → `src/native/{cors,compress}.rs` | Same | AC-4 |
+
+## Execution Phases
+
+#### Phase 1: Native static
+**Status:** NOT STARTED
+**Files:** `src/native/static.rs`, `src/native/mod.rs`, `lib/middleware.js`, `test/native/static.test.mjs`, `test/native/order.test.mjs`
+**Implementation:** marker detection in `app.use`; native-prefix rule; traversal guard.
+- [ ] Static served natively and safely, ordering kept. proof: `node --test test/native/static.test.mjs test/native/order.test.mjs` — covers AC-1, AC-2, AC-5.
+
+#### Phase 2: Body parsers, CORS, compression
+**Status:** NOT STARTED
+**Files:** `src/native/body.rs`, `src/native/cors.rs`, `src/native/compress.rs`, `test/native/body.test.mjs`, `test/native/cors-compression.test.mjs`
+**Implementation:** `async-compression` (or `tower-http` layers if they fit the hyper 1 service without a tower stack rewrite; record the choice under `## Decisions`).
+- [ ] Body parse limits and CORS/compression behave like Express. proof: `node --test test/native/` — covers AC-3, AC-4.
+
+#### Phase 3: Workload benchmarks
+**Status:** NOT STARTED
+**Files:** `bench/workloads.sh`, `bench/apps/*.mjs`
+**Implementation:** fresh payload per request (AGENTS.md rule); same flags for both servers.
+- [ ] Three-workload table recorded. proof: `bench/workloads.sh` — covers AC-6.

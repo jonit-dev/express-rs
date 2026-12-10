@@ -1,0 +1,30 @@
+{
+  "name": "express-rs",
+  "version": "0.0.0",
+  "description": "Drop-in express@5 replacement with a Rust (hyper + tokio) core, bridged to V8 via napi v3",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT",
+  "repository": "github:jonit-dev/express-rs",
+  "engines": { "node": ">= 20.3.0" },
+  "napi": {
+    "binaryName": "express-rs",
+    "targets": [
+      "x86_64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-gnu",
+      "aarch64-unknown-linux-musl",
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin",
+      "x86_64-pc-windows-msvc"
+    ]
+  },
+  "scripts": {
+    "build": "napi build --platform --release",
+    "build:debug": "napi build --platform"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.12.0",
+    "express": "5.3.0"
+  }
+}
