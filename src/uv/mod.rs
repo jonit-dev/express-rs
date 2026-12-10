@@ -59,7 +59,7 @@ use crate::{
     Stage,
   },
   panic,
-  request::{AbortGuard, AbortSlot, Outcome, Reply, Request, RequestBody},
+  request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
   server::{
     bind, build, build_parts, guarded, left, plain, run_stages, runtime, stream_response, ListenInfo, Native, Notify,
     ResBody, JS_DISPATCHES,
@@ -134,6 +134,7 @@ pub struct Server {
   env: napi_env,
   ctx: napi_async_context,
   handler: napi_ref,
+  abort_notify: RefCell<Option<Arc<AbortNotify>>>,
   lp: *mut std::ffi::c_void,
   listener: Cell<*mut Handle>,
   conns: RefCell<Vec<*const Conn>>,
@@ -227,6 +228,7 @@ impl Server {
     };
     drop(stale);
     // SAFETY: env is valid on the loop thread, which is where close callbacks run.
+    *self.abort_notify.borrow_mut() = None;
     unsafe {
       sys::napi_delete_reference(self.env, self.handler);
       sys::napi_async_destroy(self.env, self.ctx);
@@ -397,7 +399,7 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
   };
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
-    slot: Default::default(),
+    slot: Arc::new(Mutex::new(AbortSlot::new(server.abort_notify.borrow().clone()))),
     armed: true,
     _active: active,
   };
@@ -533,6 +535,7 @@ async fn compress_reply(native: &Native, choice: Option<Choice>, reply: Reply) -
 #[napi(custom_finalize)]
 pub struct UvServer {
   handler: napi_ref,
+  abort_notify: Option<Arc<AbortNotify>>,
   server: Option<Rc<Server>>,
   /// Filled by `addCors` / `setTier0` before `listen()`, which hands it to the `Server`.
   tier0: Tier0,
@@ -546,6 +549,7 @@ impl UvServer {
   pub fn new() -> Self {
     Self {
       handler: ptr::null_mut(),
+      abort_notify: None,
       server: None,
       tier0: Tier0::default(),
       native: Native::default(),
@@ -562,6 +566,16 @@ impl UvServer {
       let value = ToNapiValue::to_napi_value(env.raw(), handler)?;
       check(sys::napi_create_reference(env.raw(), value, 1, &mut self.handler))
     }
+  }
+
+  /// Registers the shared weak abort handler notified with the watched request id on disconnect.
+  #[napi(catch_unwind, ts_args_type = "handler: (id: number) => void")]
+  pub fn set_abort_handler(&mut self, handler: AbortNotify) {
+    let notify = Some(Arc::new(handler));
+    if let Some(s) = &self.server {
+      *s.abort_notify.borrow_mut() = notify.clone();
+    }
+    self.abort_notify = notify;
   }
 
   /// A leading `cors()` layer: its preflight is answered without JS.
@@ -660,6 +674,7 @@ impl UvServer {
     let server = start(
       env.raw(),
       own,
+      self.abort_notify.take(),
       std_listener,
       std::mem::take(&mut self.tier0),
       native,
@@ -692,6 +707,7 @@ impl UvServer {
   /// Stops accepting; idle connections close now, busy ones after their response.
   #[napi(catch_unwind)]
   pub fn close(&mut self, env: Env) {
+    self.abort_notify = None;
     if let Some(s) = &self.server {
       s.close();
     }
@@ -761,6 +777,7 @@ fn check(status: sys::napi_status) -> Result<()> {
 fn start(
   env: napi_env,
   handler: napi_ref,
+  abort_notify: Option<Arc<AbortNotify>>,
   std_listener: std::net::TcpListener,
   tier0: Tier0,
   native: Arc<Native>,
@@ -801,6 +818,7 @@ fn start(
       env,
       ctx,
       handler,
+      abort_notify: RefCell::new(abort_notify),
       lp: lp.cast(),
       listener: Cell::new(ptr::null_mut()),
       conns: RefCell::new(Vec::new()),

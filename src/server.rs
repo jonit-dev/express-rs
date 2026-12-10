@@ -4,7 +4,7 @@ use std::{
   io,
   net::{Ipv4Addr, Ipv6Addr, SocketAddr},
   panic::AssertUnwindSafe,
-  sync::{mpsc, Arc, OnceLock, RwLock},
+  sync::{mpsc, Arc, Mutex, OnceLock, RwLock},
   time::Duration,
 };
 
@@ -39,7 +39,7 @@ use crate::{
     Stage,
   },
   panic,
-  request::{AbortGuard, AbortSlot, Outcome, Reply, Request, RequestBody},
+  request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
   stream::{self, ChanBody},
 };
 
@@ -188,6 +188,7 @@ struct Shared {
   native: Native,
   // Cleared on close so the TSFNs release the Node event loop.
   handlers: RwLock<Vec<Handler>>,
+  abort_notify: RwLock<Option<Arc<AbortNotify>>>,
   /// A handler that has not replied by then gets a 500 (bridge benchmarks only; Node has none).
   timeout: Option<Duration>,
   timeouts: Arc<Timeouts>,
@@ -199,6 +200,7 @@ pub struct RustServer {
   handlers: Vec<Handler>,
   fallback: Option<usize>,
   native: Native,
+  abort_notify: Option<Arc<AbortNotify>>,
   timeout: Option<Duration>,
   timeouts: Arc<Timeouts>,
   shared: Option<Arc<Shared>>,
@@ -217,6 +219,7 @@ impl RustServer {
       handlers: Vec::new(),
       fallback: None,
       native: Native::default(),
+      abort_notify: None,
       timeout: timeout_ms.map(|ms| Duration::from_millis(ms as u64)),
       timeouts: Default::default(),
       shared: None,
@@ -284,6 +287,16 @@ impl RustServer {
     Ok(())
   }
 
+  /// Registers the shared weak abort handler notified with the watched request id on disconnect.
+  #[napi(catch_unwind, ts_args_type = "handler: (id: number) => void")]
+  pub fn set_abort_handler(&mut self, handler: AbortNotify) {
+    let notify = Some(Arc::new(handler));
+    if let Some(shared) = &self.shared {
+      *panic::write(&shared.abort_notify) = notify.clone();
+    }
+    self.abort_notify = notify;
+  }
+
   /// Appends a native `express.static` stage (call in Express order, before listen).
   #[napi(catch_unwind)]
   pub fn add_static(&mut self, spec: StaticSpec) {
@@ -345,6 +358,7 @@ impl RustServer {
       fallback: self.fallback,
       native: std::mem::take(&mut self.native),
       handlers: RwLock::new(std::mem::take(&mut self.handlers)),
+      abort_notify: RwLock::new(self.abort_notify.take()),
       timeout: self.timeout,
       timeouts: self.timeouts.clone(),
     });
@@ -391,6 +405,7 @@ impl RustServer {
   #[napi(catch_unwind)]
   pub fn close(&mut self) {
     self.handlers.clear();
+    self.abort_notify = None;
     if let Some(life) = &self.life {
       life.stop.send_replace(true);
     }
@@ -406,6 +421,7 @@ impl RustServer {
       runtime().spawn(async move {
         let _ = live.wait_for(|n| *n == 0).await;
         panic::write(&shared.handlers).clear();
+        *panic::write(&shared.abort_notify) = None;
       });
     }
   }
@@ -522,7 +538,7 @@ async fn handle(
     parts.version != hyper::Version::HTTP_2 && body.stream.as_ref().is_some_and(|b| !b.is_end_stream());
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
-    slot: Default::default(),
+    slot: Arc::new(Mutex::new(AbortSlot::new(panic::read(&shared.abort_notify).clone()))),
     armed: true,
     _active: active,
   };

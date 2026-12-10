@@ -34,8 +34,11 @@ export declare class Request {
   get nativeMiss(): number
   /** True once the client disconnected before the response was sent. */
   get clientGone(): boolean
-  /** Calls `cb` once if the client disconnects before the reply (at once if it already has). */
-  onAbort(cb: AbortFn): void
+  /**
+   * Registers `id` to be notified once if the client disconnects before the reply.
+   * Returns `true` if the client has already disconnected.
+   */
+  watchAbort(id: number): boolean
   /** Drops the unread body so hyper can discard it. */
   discardBody(): void
   params(): Record<string, string>
@@ -73,6 +76,8 @@ export declare class RustServer {
   addRoute(method: string, path: string, handler: (batch: Request[]) => void): void
   /** Handler for every request no route matched (the Express shim's single entry point). */
   setFallback(handler: (batch: Request[]) => void): void
+  /** Registers the shared weak abort handler notified with the watched request id on disconnect. */
+  setAbortHandler(handler: (id: number) => void): void
   /** Appends a native `express.static` stage (call in Express order, before listen). */
   addStatic(spec: StaticSpec): void
   /** Appends a native `cors()` preflight stage. */
@@ -102,6 +107,8 @@ export declare class UvServer {
   constructor()
   /** The JS dispatch every request goes to (the Express shim's single entry point). */
   setFallback(handler: (arg?: unknown) => unknown): void
+  /** Registers the shared weak abort handler notified with the watched request id on disconnect. */
+  setAbortHandler(handler: (id: number) => void): void
   /** A leading `cors()` layer: its preflight is answered without JS. */
   addCors(spec: CorsSpec): void
   /** Appends a native `express.static` stage (RX-23: its file reads run on the Tokio pool). */
