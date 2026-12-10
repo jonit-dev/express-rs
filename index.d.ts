@@ -102,6 +102,13 @@ export declare class UvServer {
   constructor()
   /** The JS dispatch every request goes to (the Express shim's single entry point). */
   setFallback(handler: (arg?: unknown) => unknown): void
+  /** A leading `cors()` layer: its preflight is answered without JS. */
+  addCors(spec: CorsSpec): void
+  /**
+   * Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).
+   * `paths`: the route paths when the app holds only simple routes, which enables the native 404.
+   */
+  setTier0(router: object, settings: object, paths?: Array<string> | undefined | null): void
   /** Binds synchronously (like the Tokio lane) and adopts the socket into libuv. */
   listen(port: number, host?: string | undefined | null): ListenInfo
   /** `server.ref()` / `server.unref()`: whether the listener keeps the event loop alive. */

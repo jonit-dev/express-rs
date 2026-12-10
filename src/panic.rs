@@ -53,15 +53,19 @@ mod hooks {
   use napi_derive::napi;
 
   static CONNECTION_ARMED: AtomicBool = AtomicBool::new(false);
+  static UV_READ_ARMED: AtomicBool = AtomicBool::new(false);
+  static UV_CLOSE_ARMED: AtomicBool = AtomicBool::new(false);
 
   /// Test-only (feature `test-hooks`). "export": panic in this export.
   /// "connection": the next request's connection task panics.
+  /// "uv-read": the next libuv read callback panics. "uv-close": the next connection close callback panics.
   #[napi(js_name = "__panic", catch_unwind)]
   pub fn panic_hook(place: String) {
-    if place == "connection" {
-      CONNECTION_ARMED.store(true, Ordering::SeqCst);
-    } else {
-      panic!("test-hooks panic at {place}");
+    match place.as_str() {
+      "connection" => CONNECTION_ARMED.store(true, Ordering::SeqCst),
+      "uv-read" => UV_READ_ARMED.store(true, Ordering::SeqCst),
+      "uv-close" => UV_CLOSE_ARMED.store(true, Ordering::SeqCst),
+      _ => panic!("test-hooks panic at {place}"),
     }
   }
 
@@ -71,10 +75,24 @@ mod hooks {
       panic!("test-hooks panic in a connection task");
     }
   }
+
+  /// Called in the libuv read callback; fires once after `__panic("uv-read")`.
+  pub fn fire_uv_read() {
+    if UV_READ_ARMED.swap(false, Ordering::SeqCst) {
+      panic!("test-hooks panic in a libuv read callback");
+    }
+  }
+
+  /// Called in the connection close callback; fires once after `__panic("uv-close")`.
+  pub fn fire_uv_close() {
+    if UV_CLOSE_ARMED.swap(false, Ordering::SeqCst) {
+      panic!("test-hooks panic in a libuv close callback");
+    }
+  }
 }
 
 #[cfg(feature = "test-hooks")]
-pub use hooks::fire_connection;
+pub use hooks::{fire_connection, fire_uv_close, fire_uv_read};
 
 #[cfg(test)]
 mod tests {

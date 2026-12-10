@@ -175,13 +175,21 @@ thread_local! {
 
 extern "C" fn on_alloc(_: *mut Handle, _: usize, buf: *mut Buf) {
   // The read callback copies the bytes out before anything else runs, so one buffer serves every connection.
-  let base = SCRATCH_BUF.with(|b| unsafe { (*b.get()).as_mut_ptr() });
+  // A panic hands libuv an empty buffer: it stops reading with UV_ENOBUFS, which ends only this connection.
+  let base = std::panic::catch_unwind(|| SCRATCH_BUF.with(|b| unsafe { (*b.get()).as_mut_ptr() }));
   // SAFETY: libuv passes a valid out-pointer.
-  unsafe { *buf = Buf::new(base, SCRATCH) };
+  unsafe {
+    *buf = match base {
+      Ok(base) => Buf::new(base, SCRATCH),
+      Err(_) => Buf::new(std::ptr::null_mut(), 0),
+    }
+  };
 }
 
 extern "C" fn on_read(h: *mut Handle, nread: isize, buf: *const Buf) {
   guarded(h, |conn| {
+    #[cfg(feature = "test-hooks")]
+    crate::panic::fire_uv_read();
     conn.io.borrow_mut().on_read(nread, buf);
     conn.drive();
   });

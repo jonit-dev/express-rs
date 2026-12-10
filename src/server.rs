@@ -78,7 +78,7 @@ pub(crate) fn bind(host: Option<&str>, port: u16) -> io::Result<std::net::TcpLis
 }
 
 /// Requests handed to JS (test probe for "0 JS calls" acceptance criteria).
-static JS_DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static JS_DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[napi(catch_unwind)]
 pub fn js_dispatch_count() -> i64 {
