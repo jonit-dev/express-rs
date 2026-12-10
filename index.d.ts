@@ -36,9 +36,9 @@ export declare class Request {
   get clientGone(): boolean
   /**
    * Registers `id` to be notified once if the client disconnects before the reply.
-   * Returns `true` if the client has already disconnected.
+   * Returns `0` when armed, `1` if the client already left, or `2` if the request already finished.
    */
-  watchAbort(id: number): boolean
+  watchAbort(id: number): number
   /** Drops the unread body so hyper can discard it. */
   discardBody(): void
   params(): Record<string, string>

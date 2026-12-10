@@ -118,3 +118,84 @@ test('late watchAbort on an already-disconnected request fires asynchronously an
     await new Promise((resolve) => server.close(resolve))
   }
 })
+
+test('second server.close() while draining does not drop in-flight abort notifications', async () => {
+  const app = express()
+  let resClosed = false
+  let entered
+  const atHandler = new Promise((r) => (entered = r))
+  app.get('/hold', (req, res) => {
+    res.on('close', () => {
+      resClosed = true
+    })
+    entered()
+  })
+  const server = await new Promise((resolve, reject) => {
+    const s = app.listen(0, '127.0.0.1', (err) => (err ? reject(err) : resolve(s)))
+  })
+  try {
+    const client = http.get(`http://127.0.0.1:${server.address().port}/hold`)
+    client.on('error', () => {})
+    await atHandler
+    let firstErr
+    let secondErr
+    const p1 = new Promise((r) =>
+      server.close((e) => {
+        firstErr = e
+        r()
+      }),
+    )
+    const p2 = new Promise((r) =>
+      server.close((e) => {
+        secondErr = e
+        r()
+      }),
+    )
+    await sleep(20)
+    server.closeAllConnections()
+    await Promise.all([p1, p2])
+    await sleep(20)
+    assert.equal(secondErr?.code, 'ERR_SERVER_NOT_RUNNING')
+    assert.equal(firstErr, undefined)
+    assert.equal(resClosed, true, 'in-flight res close must still fire after second server.close()')
+  } finally {
+    server.closeAllConnections()
+  }
+})
+
+test('watchAbort after request future already finished (204 flushHeaders) leaves _aborts empty', {
+  skip: isExpress,
+}, async () => {
+  const app = express()
+  let fired = false
+  let abortsWhileHandlerOpen = -1
+  let markDone
+  const handlerDone = new Promise((r) => {
+    markDone = r
+  })
+  app.get('/204', async (req, res) => {
+    res.statusCode = 204
+    res.flushHeaders()
+    await sleep(60)
+    res.on('close', () => {
+      fired = true
+    })
+    abortsWhileHandlerOpen = res.req._server._aborts.size
+    await sleep(20)
+    res.end()
+    markDone()
+  })
+  const server = await new Promise((resolve, reject) => {
+    const s = app.listen(0, '127.0.0.1', (err) => (err ? reject(err) : resolve(s)))
+  })
+  try {
+    const code = await getOne(`http://127.0.0.1:${server.address().port}`, '/204')
+    await handlerDone
+    assert.equal(code, 204)
+    assert.equal(fired, false)
+    assert.equal(abortsWhileHandlerOpen, 0, 'done request must not stay pinned in server._aborts before end()')
+    assert.equal(server._aborts.size, 0)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})

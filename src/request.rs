@@ -314,18 +314,19 @@ impl Request {
   }
 
   /// Registers `id` to be notified once if the client disconnects before the reply.
-  /// Returns `true` if the client has already disconnected.
+  /// Returns `0` when armed, `1` if the client already left, or `2` if the request already finished.
   #[napi(catch_unwind)]
-  pub fn watch_abort(&self, id: u32) -> bool {
+  pub fn watch_abort(&self, id: u32) -> u8 {
     ABORT_WATCHES.fetch_add(1, Ordering::Relaxed);
     let mut slot = panic::lock(&self.abort);
     if slot.gone {
-      return true;
+      return 1;
     }
-    if !slot.done {
-      slot.watch_id = Some(id);
+    if slot.done {
+      return 2;
     }
-    false
+    slot.watch_id = Some(id);
+    0
   }
 
   /// Drops the unread body so hyper can discard it.
