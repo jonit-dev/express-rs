@@ -94,6 +94,25 @@ export declare class RustServer {
   close(): void
 }
 
+/** Test-only lane (chosen by `lib/express.js`, not a user option): same JS surface as `RustServer`. */
+export declare class UvServer {
+  constructor()
+  /** The JS dispatch every request goes to (the Express shim's single entry point). */
+  setFallback(handler: (arg?: unknown) => unknown): void
+  /** Binds synchronously (like the Tokio lane) and adopts the socket into libuv. */
+  listen(port: number, host?: string | undefined | null): ListenInfo
+  /** `server.ref()` / `server.unref()`: whether the listener keeps the event loop alive. */
+  setRef(on: boolean): void
+  /** Stops accepting; idle connections close now, busy ones after their response. */
+  close(): void
+  /** Calls `cb` once every connection has finished after `close()` (at once if never listening). */
+  onDrained(cb: Notify): void
+  /** Drops every connection, in-flight requests included. */
+  closeAllConnections(): void
+  closeIdleConnections(): void
+  setTimeoutMs(name: string, ms: number): void
+}
+
 export declare function abortWatchCount(): number
 
 export interface BodySpec {
