@@ -1,0 +1,140 @@
+name: release
+
+# Build the 7 platform binaries, run the suites against each one, publish on a version tag.
+# Flow: build (matrix) -> test (matrix, own binary) -> publish (tag v* only).
+# Publish layout: `napi create-npm-dirs` -> `napi artifacts` -> `napi prepublish` (platform
+# packages + optionalDependencies) -> `npm publish` (main package). npm/ is generated, not committed.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.96.0"
+  NODE_VERSION: "24"
+
+jobs:
+  build:
+    name: build ${{ matrix.abi }}
+    runs-on: ${{ matrix.build_os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # --use-napi-cross: glibc 2.17 sysroot, so the gnu binaries load on old distros. -x: zig, for musl.
+          - { abi: linux-x64-gnu, target: x86_64-unknown-linux-gnu, build_os: ubuntu-24.04, flags: "--use-napi-cross" }
+          - { abi: linux-x64-musl, target: x86_64-unknown-linux-musl, build_os: ubuntu-24.04, flags: "-x" }
+          - {
+              abi: linux-arm64-gnu,
+              target: aarch64-unknown-linux-gnu,
+              build_os: ubuntu-24.04,
+              flags: "--use-napi-cross",
+            }
+          - { abi: linux-arm64-musl, target: aarch64-unknown-linux-musl, build_os: ubuntu-24.04, flags: "-x" }
+          - { abi: darwin-arm64, target: aarch64-apple-darwin, build_os: macos-15, flags: "" }
+          - { abi: darwin-x64, target: x86_64-apple-darwin, build_os: macos-15-intel, flags: "" }
+          - { abi: win32-x64-msvc, target: x86_64-pc-windows-msvc, build_os: windows-2025, flags: "" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install Rust ${{ env.RUST_VERSION }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "${{ matrix.target }}"
+          rustup default "$RUST_VERSION"
+      # `napi build -x` cross-compiles the musl targets with cargo-zigbuild, which needs zig.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        if: ${{ matrix.flags == '-x' }}
+      - run: npm ci
+      - run: npm run build -- --target ${{ matrix.target }} ${{ matrix.flags }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bindings-${{ matrix.abi }}
+          path: express-rs.${{ matrix.abi }}.node
+          if-no-files-found: error
+
+  # Every target runs the suites against its own binary. musl binaries run inside a node:24-alpine
+  # `docker run` step: the runner has no Alpine Node for JS actions on arm64, so no job container.
+  test:
+    name: test ${{ matrix.abi }}
+    needs: build
+    runs-on: ${{ matrix.test_os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { abi: linux-x64-gnu, test_os: ubuntu-24.04, compat: true }
+          - { abi: linux-x64-musl, test_os: ubuntu-24.04, alpine: true }
+          - { abi: linux-arm64-gnu, test_os: ubuntu-24.04-arm }
+          - { abi: linux-arm64-musl, test_os: ubuntu-24.04-arm, alpine: true }
+          - { abi: darwin-arm64, test_os: macos-15 }
+          - { abi: darwin-x64, test_os: macos-15-intel }
+          - { abi: win32-x64-msvc, test_os: windows-2025 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bindings-${{ matrix.abi }}
+          path: .
+      - name: Tests
+        if: ${{ !matrix.alpine }}
+        run: node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
+      # node_modules is pure JS, so the host's npm ci tree mounts into the musl container as is.
+      - name: Tests (musl, node:24-alpine)
+        if: ${{ matrix.alpine }}
+        run: >-
+          docker run --rm -v "$PWD:/w" -w /w node:24-alpine
+          node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
+      # The Express compat gate runs once, on the Linux x64 glibc binary: 1259 of 1261 pass today.
+      - name: Compat gate (at least 1259 passes)
+        if: ${{ matrix.compat }}
+        run: |
+          out=$(node scripts/compat-report.mjs)
+          echo "$out"
+          pass=$(echo "$out" | sed -n 's|^express-rs: \([0-9]*\)/.*|\1|p')
+          test "${pass:-0}" -ge 1259
+
+  publish:
+    name: publish
+    needs: test
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      # The tag must name the version in package.json, or the packages would publish under the wrong version.
+      - name: Check tag matches package.json version
+        run: test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - run: npx napi create-npm-dirs
+      - run: npx napi artifacts --output-dir artifacts
+      - name: Publish platform packages, then the main package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          # A pre-release version (for example 0.1.0-rc.1) must not take the `latest` dist-tag.
+          case "$GITHUB_REF_NAME" in *-*) export NPM_CONFIG_TAG=next ;; esac
+          npx napi prepublish -t npm --no-gh-release
+          npm publish
