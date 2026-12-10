@@ -1,6 +1,6 @@
 # PRD-RX-03 — Rust-Native Hot-Path Middleware
 
-**Status:** IN REVIEW (all ACs met 2026-12-09; agy gate pending)
+**Status:** DONE (2026-12-09; agy Neon High gate PROCEED after the STEER fixes)
 **Priority:** P2 — the speed headline depends on AC-1..AC-6; the drop-in product works without it.
 **Complexity:** 5 (MEDIUM) — 6–10 files (+2), new module (+2), complex state in the hyper service layer (+1 judged partial); risk override: none.
 **Owner:** Agent

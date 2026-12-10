@@ -15,7 +15,7 @@
 | RX-00 | [Repo scaffold and agent guardrails](done/PRD-RX-00-repo-scaffold-and-guardrails.md) | Agent | 15–30 min | None | ✅ DONE 2026-12-09 |
 | RX-01 | [Rust↔V8 bridge and go/no-go benchmark](done/PRD-RX-01-rust-v8-bridge-go-no-go.md) | Agent | 2–4 h | RX-00 | ✅ GO 2026-12-09 (6.13x) |
 | RX-02 | [Express 5 shim and middleware pipeline](done/PRD-RX-02-express5-shim-middleware.md) | Agent | 4–8 h | RX-01 | ✅ DONE 2026-12-09 |
-| RX-03 | [Rust-native hot-path middleware](PRD-RX-03-rust-native-hot-path-middleware.md) | Agent | 6–12 h | RX-02 | 3 workloads benchmarked vs Express |
+| RX-03 | [Rust-native hot-path middleware](done/PRD-RX-03-rust-native-hot-path-middleware.md) | Agent | 6–12 h | RX-02 | ✅ DONE 2026-12-09 (static 5.99x, JSON POST 1.97x, CORS+gzip 2.28x) |
 | RX-04 | [Express test suite grind](done/PRD-RX-04-express-test-suite-grind.md) | Agent (overnight loop) | 1–2 days | RX-02 (RX-03 for body/static files) | ✅ DONE 2026-12-09 (99.8%) |
 | RX-05 | [Packaging, CI and launch assets](PRD-RX-05-packaging-ci-launch.md) | Agent (João: npm OTP only) | 3–6 h | RX-04, RX-06 | Prebuilt install on all targets without cargo; `npm run bench` reproducible |
 | RX-06 | [Framework GC pressure](PRD-RX-06-framework-gc-pressure.md) | Agent | 4–8 h | RX-02, RX-03, RX-04 (runs before RX-05) | GC count and pause per 100k requests down ≥30%; compat rate not lower |
