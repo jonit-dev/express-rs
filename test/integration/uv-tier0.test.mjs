@@ -26,7 +26,9 @@ const close = (s) => new Promise((r) => s.close(() => r()))
 function raw(port, head, body = '') {
   return new Promise((resolve, reject) => {
     const c = net.connect(port, '127.0.0.1', () =>
-      c.write(`${head}\r\nHost: x\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`),
+      c.write(
+        `${head}\r\nHost: x\r\nConnection: close\r\n${body ? `Content-Length: ${body.length}\r\n` : ''}\r\n${body}`,
+      ),
     )
     const chunks = []
     c.on('data', (d) => chunks.push(d))
@@ -211,6 +213,7 @@ test('a CORS preflight is answered without JS, as the cors package does', opts, 
 // body gets the parser's answer (400 on bad JSON), never the native 204.
 test('a preflight with a body runs the body parser first, as in Express', opts, async () => {
   const setup = (app, cors, lib) => {
+    app.set('env', 'production') // error pages without stack traces, which differ by file path
     app.use(lib.json())
     app.use(cors())
     routes(app)
@@ -222,6 +225,8 @@ test('a preflight with a body runs the body parser first, as in Express', opts, 
     requests: [
       [head, '{bad'],
       [head, '{"ok":1}'],
+      // Content-Length: 0 still counts as a body for type-is: the parser checks the charset (415 here).
+      [`${head}; charset=latin1\r\nContent-Length: 0`],
     ],
   })
   assert.equal(await sameAnswers({ setup, requests: [[head]] }), 0) // no body: still native

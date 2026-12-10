@@ -49,7 +49,7 @@ hyper is runtime-agnostic. It needs a `hyper::rt::Read`/`Write` adapter over lib
 ## Decisions
 
 - 2026-12-10 (agent, agy Neon High gate on `d7189a5`: FIX, 5 findings, all fixed with red-green tests):
-  1. A preflight that carries a body is left to JS (`cors::preflight`, both lanes): a body parser before `cors()` reads it first in Express (400 on bad JSON). `Content-Length: 0` stays native (it parses to `{}`).
+  1. A preflight that carries a body is left to JS (`cors::preflight`, both lanes): a body parser before `cors()` reads it first in Express (400 bad JSON, 415 charset). Any `Content-Length` (0 included, as `type-is` counts it) or `Transfer-Encoding` goes to JS; browser preflights carry neither, so they stay native (re-gate finding).
   2. With several leading `cors()` layers the first answers (uv `add_cors` keeps the first spec).
   3. `listen()` no longer creates Express's lazy `app.router` (both lanes; the Tokio lane had this since RX-03): routing settings enabled after `listen()` apply to routes added later. `lib/express.js` marks the first router read.
   4. An empty `Access-Control-Request-Headers` is not reflected (both lanes), as in `cors@2.8.6`.

@@ -34,13 +34,10 @@ pub fn add_simple(spec: &CorsSpec, h: &mut HeaderMap) {
 
 /// Every OPTIONS request is a preflight to `cors` (it does not check the request headers).
 pub fn preflight(spec: &CorsSpec, parts: &Parts, powered_by: bool) -> Option<Response<Full<Bytes>>> {
-  // A body parser before cors() would read a request body first (400 on bad JSON): leave those to JS.
-  // An empty body (Content-Length: 0) parses to {} and changes nothing.
-  let has_body = parts.headers.contains_key(header::TRANSFER_ENCODING)
-    || parts
-      .headers
-      .get(header::CONTENT_LENGTH)
-      .is_some_and(|v| v.as_bytes() != b"0");
+  // A body parser before cors() reads any request with a body first (400 bad JSON, 415 charset), and
+  // type-is counts Content-Length: 0 as a body: leave all of those to JS. Browser preflights have none.
+  let has_body =
+    parts.headers.contains_key(header::TRANSFER_ENCODING) || parts.headers.contains_key(header::CONTENT_LENGTH);
   if parts.method != Method::OPTIONS || has_body {
     return None;
   }
