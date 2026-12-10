@@ -35,7 +35,7 @@ use crate::{
     body::{self as body_stage, BodySpec},
     compress::{Choice, CompressSpec, Compressor},
     cors::{self, CorsSpec},
-    static_files::{self, StaticSpec},
+    static_files::{self, StaticSpec, StaticStage},
     Stage,
   },
   panic,
@@ -157,19 +157,27 @@ pub(crate) struct Native {
   pub(crate) stages: Vec<Stage>,
   bodies: Vec<BodySpec>,
   /// Extension (no dot, lower case) to Content-Type, built from send's mime-types in JS.
-  pub(crate) mime: HashMap<String, String>,
+  pub(crate) mime: HashMap<String, HeaderValue>,
   pub(crate) powered_by: bool,
 }
 
 impl Native {
+  pub(crate) fn set_mime_types(&mut self, table: &str) {
+    self.mime = table
+      .lines()
+      .filter_map(|l| l.split_once('\t'))
+      .filter_map(|(e, t)| HeaderValue::from_str(t).ok().map(|v| (e.to_owned(), v)))
+      .collect();
+  }
+
   /// True when a static stage could serve this request (GET/HEAD under its mount), checked without I/O.
   /// Only then do the stages need the pool for their file reads (the libuv lane, RX-23).
   #[cfg(unix)]
   pub(crate) fn may_serve_static(&self, parts: &hyper::http::request::Parts) -> bool {
     (parts.method == Method::GET || parts.method == Method::HEAD)
       && self.stages.iter().any(|s| {
-        matches!(s, Stage::Static(spec)
-          if static_files::strip_mount(parts.uri.path(), &spec.mount, spec.case_sensitive).is_some())
+        matches!(s, Stage::Static(stage)
+          if static_files::strip_mount(parts.uri.path(), &stage.spec.mount, stage.spec.case_sensitive).is_some())
       })
   }
 
@@ -300,7 +308,7 @@ impl RustServer {
   /// Appends a native `express.static` stage (call in Express order, before listen).
   #[napi(catch_unwind)]
   pub fn add_static(&mut self, spec: StaticSpec) {
-    self.native.stages.push(Stage::Static(spec));
+    self.native.stages.push(Stage::Static(StaticStage::new(spec)));
   }
 
   /// Appends a native `cors()` preflight stage.
@@ -324,11 +332,7 @@ impl RustServer {
   /// `ext\ttype` lines; native stages use them for Content-Type.
   #[napi(catch_unwind)]
   pub fn set_mime_types(&mut self, table: String) {
-    self.native.mime = table
-      .lines()
-      .filter_map(|l| l.split_once('\t'))
-      .map(|(e, t)| (e.to_owned(), t.to_owned()))
-      .collect();
+    self.native.set_mime_types(&table);
   }
 
   /// Mirrors `app.enabled('x-powered-by')` on native responses.
@@ -579,10 +583,7 @@ async fn handle(
   };
   guard.armed = false;
   let mut res = match outcome {
-    Ok(Ok(Outcome::Reply(reply))) => {
-      let gzip = shared.native.compressor().filter(|_| reply.compress);
-      compress(gzip, choice.as_ref(), build(reply)).await
-    }
+    Ok(Ok(Outcome::Reply(reply))) => build_reply(&shared.native, choice.as_ref(), reply).await,
     // An Err from the service makes hyper drop the connection, as socket.destroy() does in Node.
     Ok(Ok(Outcome::Destroy)) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
     _ => plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
@@ -666,46 +667,33 @@ pub(crate) async fn run_stages(
 ) -> std::result::Result<Response<Full<Bytes>>, u32> {
   let (mut miss, mut bit, mut gzip, mut cors_seen) = (0u32, 0u32, None, None);
   for stage in &native.stages {
-    let res = match stage {
-      Stage::Compress(c) => {
-        gzip = Some(c);
-        continue;
-      }
+    match stage {
+      Stage::Compress(c) => gzip = Some(c),
       Stage::Cors(spec) => {
         cors_seen = Some(spec);
-        cors::preflight(spec, parts, native.powered_by)
-      }
-      Stage::Static(spec) => {
-        bit += 1;
-        match static_files::serve(spec, parts, &native.mime, native.powered_by).await {
-          static_files::Outcome::Served(res) => Some(res),
-          static_files::Outcome::Miss => {
-            miss |= 1 << (bit - 1);
-            None
-          }
-          static_files::Outcome::Pass => None,
+        if let Some(res) = cors::preflight(spec, parts, native.powered_by) {
+          return Ok(res);
         }
       }
-    };
-    if let Some(mut res) = res {
-      if let (Some(spec), Stage::Static(_)) = (cors_seen, stage) {
-        cors::add_simple(spec, res.headers_mut());
+      Stage::Static(stage) => {
+        bit += 1;
+        match static_files::serve(stage, parts, &native.mime, native.powered_by, cors_seen, gzip).await {
+          static_files::Outcome::Served(res) => return Ok(res),
+          static_files::Outcome::Miss => miss |= 1 << (bit - 1),
+          static_files::Outcome::Pass => {}
+        }
       }
-      return Ok(compress(gzip, gzip.map(|_| Compressor::choose(parts)).as_ref(), res).await);
     }
   }
   Err(miss)
 }
 
-async fn compress(
-  c: Option<&Compressor>,
-  choice: Option<&Choice>,
-  res: Response<Full<Bytes>>,
-) -> Response<Full<Bytes>> {
-  match (c, choice) {
-    (Some(c), Some(choice)) => c.apply(choice, res).await,
-    _ => res,
-  }
+async fn build_reply(native: &Native, choice: Option<&Choice>, reply: Reply) -> Response<Full<Bytes>> {
+  let Some((c, choice)) = native.compressor().filter(|_| reply.compress).zip(choice) else {
+    return build(reply);
+  };
+  let (head, body) = build_parts(reply);
+  c.apply_parts(choice, head, body).await
 }
 
 pub(crate) fn build(reply: Reply) -> Response<Full<Bytes>> {

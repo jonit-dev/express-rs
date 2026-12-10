@@ -55,7 +55,7 @@ use crate::{
   native::{
     compress::{self, Choice, CompressSpec, Compressor, Plan},
     cors::CorsSpec,
-    static_files::StaticSpec,
+    static_files::{StaticSpec, StaticStage},
     Stage,
   },
   panic,
@@ -588,7 +588,7 @@ impl UvServer {
   /// Appends a native `express.static` stage (RX-23: its file reads run on the Tokio pool).
   #[napi(catch_unwind)]
   pub fn add_static(&mut self, spec: StaticSpec) {
-    self.native.stages.push(Stage::Static(spec));
+    self.native.stages.push(Stage::Static(StaticStage::new(spec)));
   }
 
   /// Appends a native `compression()` stage (RX-23: the encoding runs on the Tokio pool).
@@ -600,11 +600,7 @@ impl UvServer {
   /// `ext\ttype` lines; native static responses use them for Content-Type.
   #[napi(catch_unwind)]
   pub fn set_mime_types(&mut self, table: String) {
-    self.native.mime = table
-      .lines()
-      .filter_map(|l| l.split_once('\t'))
-      .map(|(e, t)| (e.to_owned(), t.to_owned()))
-      .collect();
+    self.native.set_mime_types(&table);
   }
 
   /// Mirrors `app.enabled('x-powered-by')` on native static responses.
