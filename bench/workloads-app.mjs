@@ -78,6 +78,7 @@ const routes = {
     app.use(express.json())
     app.post('/echo', (req, res) => res.json(req.body))
   },
+  // CORS + compression + JSON (RX-23 AC-3).
   api() {
     app.use(cors())
     app.use(compression())

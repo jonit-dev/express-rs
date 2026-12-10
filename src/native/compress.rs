@@ -6,7 +6,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::{
   body::Bytes,
   header::{self, HeaderMap, HeaderValue},
-  http::request::Parts,
+  http::{request::Parts, response},
   Method, Response,
 };
 use napi_derive::napi;
@@ -29,6 +29,14 @@ pub enum Encoding {
   Gzip,
   Deflate,
   Identity,
+}
+
+/// What `plan` decided for a finished response.
+pub enum Plan {
+  /// Send as is (headers already carry `Vary` where the package adds it).
+  Plain(response::Parts, Bytes),
+  /// Send `encode(enc, body)`; the headers are marked.
+  Encode(response::Parts, Bytes, Encoding),
 }
 
 /// What the request allows, taken before the request moves to JS.
@@ -65,8 +73,29 @@ impl Compressor {
   }
 
   pub async fn apply(&self, choice: &Choice, res: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
-    let (mut head, body) = res.into_parts();
+    let (head, body) = res.into_parts();
     let bytes = body.collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+    match self.plan(head, bytes, choice) {
+      Plan::Plain(head, bytes) => Response::from_parts(head, Full::new(bytes)),
+      Plan::Encode(head, bytes, enc) => {
+        // Big bodies compress off the runtime threads so other connections keep moving.
+        let out = if bytes.len() > 256 * 1024 {
+          match tokio::task::spawn_blocking(move || encode(enc, &bytes)).await {
+            Ok(out) => out,
+            // The encoder panicked: the head already says br/gzip, so fail the request instead of a corrupt 200.
+            Err(_) => return crate::server::plain(hyper::StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+          }
+        } else {
+          encode(enc, &bytes)
+        };
+        Response::from_parts(head, Full::new(out))
+      }
+    }
+  }
+
+  /// The cheap half of `apply`: decides and marks the headers, leaves the encoding to the caller.
+  /// The libuv lane runs the encoding on the Tokio pool (RX-23).
+  pub fn plan(&self, mut head: response::Parts, bytes: Bytes, choice: &Choice) -> Plan {
     let has_body = !bytes.is_empty()
       && !head.status.is_informational()
       && head.status.as_u16() != 204
@@ -75,18 +104,10 @@ impl Compressor {
       .decide(&mut head.headers, choice, bytes.len() as f64)
       .filter(|_| has_body)
     else {
-      return Response::from_parts(head, Full::new(bytes));
+      return Plan::Plain(head, bytes);
     };
     mark(&mut head.headers, enc);
-    // Big bodies compress off the runtime threads so other connections keep moving.
-    let out = if bytes.len() > 256 * 1024 {
-      tokio::task::spawn_blocking(move || encode(enc, &bytes))
-        .await
-        .unwrap_or_default()
-    } else {
-      encode(enc, &bytes)
-    };
-    Response::from_parts(head, Full::new(out))
+    Plan::Encode(head, bytes, enc)
   }
 
   /// compression's onHeaders order: filter, no-transform, Vary, threshold, encoded, HEAD, negotiate.
@@ -169,7 +190,7 @@ impl StreamEncoder {
   }
 }
 
-fn encode(enc: Encoding, bytes: &[u8]) -> Bytes {
+pub fn encode(enc: Encoding, bytes: &[u8]) -> Bytes {
   let out = match enc {
     Encoding::Br => {
       let mut w = brotli::CompressorWriter::new(Vec::new(), 4096, 4, 22);

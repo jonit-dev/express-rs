@@ -11,6 +11,7 @@ use hyper::{
 use napi_derive::napi;
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct CorsSpec {
   pub status: u16,
   /// `name:value\n` lines, in the order `cors` set them.

@@ -1,3 +1,4 @@
+mod async_queue;
 mod conn;
 mod native;
 mod panic;

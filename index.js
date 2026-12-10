@@ -849,5 +849,6 @@ module.exports.abortWatchCount = nativeBinding.abortWatchCount
 module.exports.bodyStreamCount = nativeBinding.bodyStreamCount
 module.exports.headerFfiCalls = nativeBinding.headerFfiCalls
 module.exports.jsDispatchCount = nativeBinding.jsDispatchCount
+module.exports.jsEntryCount = nativeBinding.jsEntryCount
 module.exports.liveRequestCount = nativeBinding.liveRequestCount
 module.exports.takePanic = nativeBinding.takePanic

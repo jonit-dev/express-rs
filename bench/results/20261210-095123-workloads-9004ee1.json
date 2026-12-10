@@ -1,0 +1,47 @@
+{
+  "suite": "workloads",
+  "date": "2026-12-10",
+  "recordedAt": "2026-12-10T09:51:23.674Z",
+  "commit": "9004ee1",
+  "dirty": true,
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "load": 5,
+  "node": "v24.22.1",
+  "source": "bench/workloads.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 5,
+    "runs": 3,
+    "flags": "-c 100 -z 5s -w",
+    "aggregate": "median"
+  },
+  "lane": "tokio",
+  "workloads": [
+    {
+      "key": "api",
+      "name": "api",
+      "express": {
+        "rps": 9891.351746354063,
+        "p99Ms": 16.251095,
+        "rssMb": 235.71875,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 28511.673975245263,
+        "p99Ms": 5.650097,
+        "rssMb": 1086.40625,
+        "errors": 0
+      },
+      "fulmine": {
+        "rps": 21665.787110472615,
+        "p99Ms": 6.9074599999999995,
+        "rssMb": 150.203125,
+        "errors": 0
+      },
+      "vsExpress": 2.8824850946944256,
+      "vsFulmine": 1.3159768361918198,
+      "pass": false
+    }
+  ]
+}

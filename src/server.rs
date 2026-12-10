@@ -22,12 +22,14 @@ use hyper_util::{
 };
 use napi::{
   bindgen_prelude::*,
+  sys,
   threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use napi_derive::napi;
 use tokio::sync::oneshot;
 
 use crate::{
+  async_queue::AsyncQueue,
   conn::{self, Active, ConnState, Deadline, Lifecycle, Timeouts},
   native::{
     body::{self as body_stage, BodySpec},
@@ -48,8 +50,52 @@ fn left(res: Response<Full<Bytes>>) -> Response<ResBody> {
   res.map(ResBody::Left)
 }
 
-type Handler = ThreadsafeFunction<Request, (), Request, Status, false>;
+/// The JS dispatch function. It receives an array of requests: everything queued since its last entry.
+type BatchFn = ThreadsafeFunction<Batch, (), Batch, Status, false>;
 pub(crate) type Notify = ThreadsafeFunction<(), (), (), Status, false>;
+
+/// RX-23: finished hyper requests wait here; the first one into an empty queue wakes the V8 thread
+/// (one TSFN call), and that one JS entry takes the whole queue. Under light load a batch holds one request.
+struct Handler {
+  js: BatchFn,
+  queue: Arc<AsyncQueue<Request>>,
+}
+
+impl Handler {
+  fn new(js: BatchFn) -> Self {
+    Self {
+      js,
+      queue: Default::default(),
+    }
+  }
+
+  /// Queues the request for JS. A failed wake (closing) drops what is queued: those requests answer 500.
+  fn dispatch(&self, request: Request) -> Status {
+    if !self.queue.push(request) {
+      return Status::Ok;
+    }
+    let status = self
+      .js
+      .call(Batch(self.queue.clone()), ThreadsafeFunctionCallMode::NonBlocking);
+    if status != Status::Ok {
+      drop(self.queue.drain());
+    }
+    status
+  }
+}
+
+/// The queue as the JS entry sees it: taken when the TSFN callback converts the argument, on the V8 thread.
+pub struct Batch(Arc<AsyncQueue<Request>>);
+
+impl ToNapiValue for Batch {
+  unsafe fn to_napi_value(env: sys::napi_env, batch: Self) -> Result<sys::napi_value> {
+    let requests = batch.0.drain();
+    if !requests.is_empty() {
+      JS_ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    Vec::<Request>::to_napi_value(env, requests)
+  }
+}
 
 #[napi(object)]
 pub struct ListenInfo {
@@ -85,8 +131,16 @@ pub fn js_dispatch_count() -> i64 {
   JS_DISPATCHES.load(std::sync::atomic::Ordering::Relaxed) as i64
 }
 
+/// JS entries of the Tokio lane's dispatch (one per batch). Fewer than `js_dispatch_count` under load.
+static JS_ENTRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[napi(catch_unwind)]
+pub fn js_entry_count() -> i64 {
+  JS_ENTRIES.load(std::sync::atomic::Ordering::Relaxed) as i64
+}
+
 /// One Tokio runtime per process, shared by every server (test suites open thousands).
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
   static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
   RT.get_or_init(|| {
     tokio::runtime::Builder::new_multi_thread()
@@ -98,17 +152,28 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 
 /// RX-03 native stages: the leading run of native middleware, in Express order.
 #[derive(Default)]
-struct Native {
-  stages: Vec<Stage>,
+pub(crate) struct Native {
+  pub(crate) stages: Vec<Stage>,
   bodies: Vec<BodySpec>,
   /// Extension (no dot, lower case) to Content-Type, built from send's mime-types in JS.
-  mime: HashMap<String, String>,
-  powered_by: bool,
+  pub(crate) mime: HashMap<String, String>,
+  pub(crate) powered_by: bool,
 }
 
 impl Native {
+  /// True when a static stage could serve this request (GET/HEAD under its mount), checked without I/O.
+  /// Only then do the stages need the pool for their file reads (the libuv lane, RX-23).
+  #[cfg(unix)]
+  pub(crate) fn may_serve_static(&self, parts: &hyper::http::request::Parts) -> bool {
+    (parts.method == Method::GET || parts.method == Method::HEAD)
+      && self.stages.iter().any(|s| {
+        matches!(s, Stage::Static(spec)
+          if static_files::strip_mount(parts.uri.path(), &spec.mount, spec.case_sensitive).is_some())
+      })
+  }
+
   /// The compression stage, if any. Every JS reply comes after the whole native run.
-  fn compressor(&self) -> Option<&Compressor> {
+  pub(crate) fn compressor(&self) -> Option<&Compressor> {
     self.stages.iter().find_map(|s| match s {
       Stage::Compress(c) => Some(c),
       _ => None,
@@ -191,8 +256,11 @@ impl RustServer {
     }
   }
 
-  #[napi(catch_unwind)]
-  pub fn add_route(&mut self, method: String, path: String, handler: Handler) -> Result<()> {
+  #[napi(
+    catch_unwind,
+    ts_args_type = "method: string, path: string, handler: (batch: Request[]) => void"
+  )]
+  pub fn add_route(&mut self, method: String, path: String, handler: BatchFn) -> Result<()> {
     if self.shared.is_some() {
       return Err(Error::from_reason("addRoute after listen"));
     }
@@ -205,18 +273,18 @@ impl RustServer {
       .or_default()
       .insert(to_matchit(&path), idx)
       .map_err(|e| Error::from_reason(e.to_string()))?;
-    self.handlers.push(handler);
+    self.handlers.push(Handler::new(handler));
     Ok(())
   }
 
   /// Handler for every request no route matched (the Express shim's single entry point).
-  #[napi(catch_unwind)]
-  pub fn set_fallback(&mut self, handler: Handler) -> Result<()> {
+  #[napi(catch_unwind, ts_args_type = "handler: (batch: Request[]) => void")]
+  pub fn set_fallback(&mut self, handler: BatchFn) -> Result<()> {
     if self.shared.is_some() {
       return Err(Error::from_reason("setFallback after listen"));
     }
     self.fallback = Some(self.handlers.len());
-    self.handlers.push(handler);
+    self.handlers.push(Handler::new(handler));
     Ok(())
   }
 
@@ -303,7 +371,7 @@ impl RustServer {
   #[allow(deprecated)]
   #[napi(catch_unwind)]
   pub fn set_ref(&mut self, env: Env, on: bool) -> Result<()> {
-    let apply = |h: &mut Handler| if on { h.refer(&env) } else { h.unref(&env) };
+    let apply = |h: &mut Handler| if on { h.js.refer(&env) } else { h.js.unref(&env) };
     match &self.shared {
       Some(shared) => panic::write(&shared.handlers).iter_mut().try_for_each(apply),
       None => self.handlers.iter_mut().try_for_each(apply),
@@ -455,10 +523,15 @@ async fn handle(
   let status = {
     let handlers = panic::read(&shared.handlers);
     match handlers.get(idx) {
-      Some(h) => h.call(
-        Request::new(parts, body, peer, params, tx, guard.slot.clone(), native_miss),
-        ThreadsafeFunctionCallMode::NonBlocking,
-      ),
+      Some(h) => h.dispatch(Request::new(
+        parts,
+        body,
+        peer,
+        params,
+        tx,
+        guard.slot.clone(),
+        native_miss,
+      )),
       None => Status::Closing,
     }
   };
@@ -557,7 +630,7 @@ async fn take_small_body(
 
 /// Runs native stages in order. Ok = served without JS; Err = bitmask of static stages that
 /// confirmed a miss, so their JS layers can skip the same lookup.
-async fn run_stages(
+pub(crate) async fn run_stages(
   native: &Native,
   parts: &hyper::http::request::Parts,
 ) -> std::result::Result<Response<Full<Bytes>>, u32> {
@@ -606,7 +679,13 @@ async fn compress(
 }
 
 pub(crate) fn build(reply: Reply) -> Response<Full<Bytes>> {
-  let mut res = Response::new(Full::new(reply.body));
+  let (head, body) = build_parts(reply);
+  Response::from_parts(head, Full::new(body))
+}
+
+/// The reply's head and its body, apart.
+pub(crate) fn build_parts(reply: Reply) -> (hyper::http::response::Parts, Bytes) {
+  let mut res = Response::new(());
   *res.status_mut() = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
   let headers = res.headers_mut();
   for line in reply.headers.split('\n') {
@@ -615,7 +694,7 @@ pub(crate) fn build(reply: Reply) -> Response<Full<Bytes>> {
       headers.append(k, v);
     }
   }
-  res
+  (res.into_parts().0, reply.body)
 }
 
 pub(crate) fn plain(status: StatusCode, msg: &'static str) -> Response<Full<Bytes>> {

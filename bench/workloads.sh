@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # RX-13 positioning suite: express@5.3.0 vs express-rs vs fulmine.js, one markdown table + bench/results/*.json.
 # Usage: bench/workloads.sh [workload ...]   (default: all)
-#   workloads: hello routes-1000 realistic-stack static-br json-post sse-10k alpine-install
+#   workloads: hello routes-1000 realistic-stack static-br json-post api sse-10k alpine-install
 #   (static-br runs a br and a gzip row; json-post runs @1c, @4c and the equal-core row)
 # Env: CONNS (100), DUR (10), RUNS (3), PORT, CORES (4, the json-post@Nc and equal-core size),
 #      N and HOLD (sse-10k: 10000 streams, 60 s), SERVER_CPUS / OHA_CPUS (taskset lists for pinned rows),
@@ -26,7 +26,7 @@ trap 'stop; rm -rf "$OUT"' EXIT
 BASE="http://127.0.0.1:$PORT"
 BODY='{"user":{"id":42,"name":"Ada","roles":["admin","dev"]},"items":[1,2,3,4,5,6,7,8]}'
 TARGETS=(express express-rs fulmine)
-WANT=("$@"); [ ${#WANT[@]} -gt 0 ] || WANT=(hello routes-1000 realistic-stack static-br json-post sse-10k alpine-install)
+WANT=("$@"); [ ${#WANT[@]} -gt 0 ] || WANT=(hello routes-1000 realistic-stack static-br json-post api sse-10k alpine-install)
 want() { [[ " ${WANT[*]} " == *" $1 "* ]]; }
 
 # Snapshot: release binary + lib/ + loader, node_modules linked. A debug build (~49 MB) is refused.
@@ -80,6 +80,8 @@ if want json-post; then
   row json-post@${CORES}c json-post "$(cpus 0 "$CORES")" - "${TARGETS[@]}" -- "${POST[@]}"
   row equal-core json-post "$(cpus 0 "$CORES")" "$CORES" fulmine express-rs -- "${POST[@]}"
 fi
+# CORS + compression + JSON (RX-23 AC-3): a gzip client reads a 40-item JSON body.
+want api && row api api - - "${TARGETS[@]}" -- -H origin:https://app.example -H accept-encoding:gzip "$BASE/api/items/7"
 if want sse-10k; then
   RESULT_JSON=$OUT/sse.json node bench/sse-hold.mjs "${TARGETS[@]}" >"$OUT/sse.log"
 fi
@@ -117,6 +119,7 @@ const goals = {
   'realistic-stack': { f: 1 },
   'static-br': { e: 15, f: 1 },
   'static-gzip': { e: 15, f: 1 },
+  api: { f: 1.5 },
   'json-post@1c': { e: 5, f: 0.9, p99e: 0.5 },
   [`json-post@${cores}c`]: { e: 5, f: 1, p99e: 0.5 },
 }
