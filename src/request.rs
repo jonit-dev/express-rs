@@ -1,19 +1,31 @@
 use std::{
   collections::HashMap,
+  net::SocketAddr,
   sync::atomic::{AtomicU64, Ordering},
 };
 
-use hyper::{body::Bytes, http::request::Parts};
-use napi::bindgen_prelude::*;
+use http_body_util::BodyExt;
+use hyper::{
+  body::{Body, Bytes, Incoming},
+  http::request::Parts,
+};
+use napi::{
+  bindgen_prelude::*,
+  threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
+};
 use napi_derive::napi;
-use tokio::sync::oneshot;
+use tokio::{runtime::Handle, sync::oneshot};
+
+/// Receives `(err, chunk)`; `chunk` is `null` at the end of the body.
+type BodySink = ThreadsafeFunction<Option<Buffer>>;
 
 /// Counts header materializations across the FFI (RX-02 AC-5).
 pub static HEADER_FFI_CALLS: AtomicU64 = AtomicU64::new(0);
 
 pub struct Reply {
   pub status: u16,
-  pub headers: Vec<String>,
+  /// `name:value\n` lines. Header names cannot hold `:`, values cannot hold `\n`.
+  pub headers: String,
   pub body: Bytes,
 }
 
@@ -23,11 +35,20 @@ pub struct Request {
   parts: Parts,
   params: Vec<(String, String)>,
   reply: Option<oneshot::Sender<Reply>>,
+  body: Option<Incoming>,
+  peer: SocketAddr,
+  rt: Handle,
 }
 
 impl Request {
-  pub fn new(parts: Parts, params: Vec<(String, String)>, reply: oneshot::Sender<Reply>) -> Self {
-    Self { parts, params, reply: Some(reply) }
+  pub fn new(
+    parts: Parts,
+    body: Incoming,
+    peer: SocketAddr,
+    params: Vec<(String, String)>,
+    reply: oneshot::Sender<Reply>,
+  ) -> Self {
+    Self { parts, params, reply: Some(reply), body: Some(body), peer, rt: Handle::current() }
   }
 }
 
@@ -54,15 +75,79 @@ impl Request {
     self.parts.uri.query().unwrap_or("")
   }
 
+  #[napi(getter)]
+  pub fn http_version(&self) -> &str {
+    match self.parts.version {
+      hyper::Version::HTTP_10 => "1.0",
+      hyper::Version::HTTP_2 => "2.0",
+      _ => "1.1",
+    }
+  }
+
+  #[napi(getter)]
+  pub fn remote_address(&self) -> String {
+    self.peer.ip().to_string()
+  }
+
+  #[napi(getter)]
+  pub fn remote_port(&self) -> u32 {
+    self.peer.port() as u32
+  }
+
+  /// True when the request has no body left to read.
+  #[napi(getter)]
+  pub fn body_empty(&self) -> bool {
+    self.body.as_ref().is_none_or(|b| b.is_end_stream())
+  }
+
+  /// Streams the body into `sink` chunk by chunk, then `null`. Reads only when JS asks.
+  // ponytail: no backpressure; a slow JS consumer buffers chunks. Add pause/resume if uploads get large.
+  #[napi]
+  pub fn read_body(&mut self, sink: BodySink) {
+    let Some(mut body) = self.body.take() else {
+      sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
+      return;
+    };
+    self.rt.spawn(async move {
+      while let Some(frame) = body.frame().await {
+        match frame {
+          Ok(frame) => {
+            if let Ok(data) = frame.into_data() {
+              sink.call(Ok(Some(data.to_vec().into())), ThreadsafeFunctionCallMode::NonBlocking);
+            }
+          }
+          Err(e) => {
+            sink.call(Err(Error::from_reason(e.to_string())), ThreadsafeFunctionCallMode::NonBlocking);
+            return;
+          }
+        }
+      }
+      sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
+    });
+  }
+
+  /// Drops the unread body so hyper can discard it.
+  #[napi]
+  pub fn discard_body(&mut self) {
+    self.body = None;
+  }
+
   #[napi]
   pub fn params(&self) -> HashMap<String, String> {
     self.params.iter().cloned().collect()
   }
 
+  /// One header by name, repeated values joined Node style ("; " for cookie, else ", "). Not a materialization.
   #[napi]
   pub fn header(&self, name: String) -> Option<String> {
-    HEADER_FFI_CALLS.fetch_add(1, Ordering::Relaxed);
-    self.parts.headers.get(name.as_str()).and_then(|v| v.to_str().ok()).map(str::to_owned)
+    let mut values = self.parts.headers.get_all(name.as_str()).iter();
+    let first = String::from_utf8_lossy(values.next()?.as_bytes()).into_owned();
+    let sep = if name == "cookie" { "; " } else { ", " };
+    Some(values.fold(first, |mut acc, v| {
+      acc.push_str(sep);
+      acc.push_str(&String::from_utf8_lossy(v.as_bytes()));
+      acc
+    }))
   }
 
   /// Flat `[name, value, name, value, ...]` list, lower-case names.
@@ -77,9 +162,9 @@ impl Request {
     out
   }
 
-  /// Sends the response. `headers` is a flat `[name, value, ...]` list.
+  /// Sends the response. `headers` holds `name:value\n` lines (one FFI string, not one per header).
   #[napi]
-  pub fn reply(&mut self, status: u32, headers: Vec<String>, body: Either<String, Buffer>) -> Result<()> {
+  pub fn reply(&mut self, status: u32, headers: String, body: Either<String, Buffer>) -> Result<()> {
     let tx = self
       .reply
       .take()

@@ -2,11 +2,17 @@
   "name": "express-rs",
   "version": "0.0.0",
   "description": "Drop-in express@5 replacement with a Rust (hyper + tokio) core, bridged to V8 via napi v3",
-  "main": "index.js",
-  "types": "index.d.ts",
+  "main": "lib/express.js",
+  "files": [
+    "lib",
+    "index.js",
+    "index.d.ts"
+  ],
   "license": "MIT",
   "repository": "github:jonit-dev/express-rs",
-  "engines": { "node": ">= 20.3.0" },
+  "engines": {
+    "node": ">= 20.3.0"
+  },
   "napi": {
     "binaryName": "express-rs",
     "targets": [
@@ -21,10 +27,13 @@
   },
   "scripts": {
     "build": "napi build --platform --release",
-    "build:debug": "napi build --platform"
+    "build:debug": "napi build --platform",
+    "test": "node --test test/bridge.test.mjs 'test/integration/*.test.mjs' && TARGET=express node --test 'test/integration/*.test.mjs'"
   },
   "devDependencies": {
-    "@napi-rs/cli": "3.12.0",
+    "@napi-rs/cli": "3.12.0"
+  },
+  "dependencies": {
     "express": "5.3.0"
   }
 }

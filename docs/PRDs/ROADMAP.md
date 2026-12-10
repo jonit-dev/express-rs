@@ -14,19 +14,20 @@
 |---|---|---|---|---|---|
 | RX-00 | [Repo scaffold and agent guardrails](done/PRD-RX-00-repo-scaffold-and-guardrails.md) | Agent | 15–30 min | None | ✅ DONE 2026-12-09 |
 | RX-01 | [Rust↔V8 bridge and go/no-go benchmark](done/PRD-RX-01-rust-v8-bridge-go-no-go.md) | Agent | 2–4 h | RX-00 | ✅ GO 2026-12-09 (6.13x) |
-| RX-02 | [Express 5 shim and middleware pipeline](PRD-RX-02-express5-shim-middleware.md) | Agent | 4–8 h | RX-01 | Integration suite green |
+| RX-02 | [Express 5 shim and middleware pipeline](done/PRD-RX-02-express5-shim-middleware.md) | Agent | 4–8 h | RX-01 | ✅ DONE 2026-12-09 |
 | RX-03 | [Rust-native hot-path middleware](PRD-RX-03-rust-native-hot-path-middleware.md) | Agent | 6–12 h | RX-02 | 3 workloads benchmarked vs Express |
 | RX-04 | [Express test suite grind](PRD-RX-04-express-test-suite-grind.md) | Agent (overnight loop) | 1–2 days | RX-02 (RX-03 for body/static files) | ≥85% pass on in-scope files |
-| RX-05 | [Packaging, CI and launch assets](PRD-RX-05-packaging-ci-launch.md) | Agent (João: npm OTP only) | 3–6 h | RX-04 | Prebuilt install on all targets without cargo; `npm run bench` reproducible |
+| RX-05 | [Packaging, CI and launch assets](PRD-RX-05-packaging-ci-launch.md) | Agent (João: npm OTP only) | 3–6 h | RX-04, RX-06 | Prebuilt install on all targets without cargo; `npm run bench` reproducible |
+| RX-06 | [Framework GC pressure](PRD-RX-06-framework-gc-pressure.md) | Agent | 4–8 h | RX-02, RX-03, RX-04 (runs before RX-05) | GC count and pause per 100k requests down ≥30%; compat rate not lower |
 
 ## Order
 
 ```
 RX-00 → RX-01 ──(go/no-go)──→ RX-02 → RX-03 ─┐
-                                    └──────→ RX-04 → RX-05
+                                    └──────→ RX-04 → RX-06 → RX-05
 ```
 
-RX-04 can start after RX-02 on routing/req/res files. Body-parser and static test files wait for RX-03.
+RX-04 can start after RX-02 on routing/req/res files. Body-parser and static test files wait for RX-03. RX-06 runs after RX-04 so it has a compat baseline, and before RX-05 so the README numbers are final.
 
 ## Human touchpoints
 
@@ -42,6 +43,7 @@ The source roadmap assigned human reviews at RX-00, RX-01 and RX-02/03. Each one
 - ⚠️ **The Express test suite depends on `http.createServer(app)`.** `supertest` calls `request(app)`, which wraps `app` as a Node request listener. A Rust socket owner cannot be that listener. RX-04 must add a supertest adapter that boots `app.listen(0)` and passes the URL. Otherwise 0% of the suite runs.
 - ⚠️ **`ultimate-express` already exists** (uWebSockets.js core, Express-compatible, claims ~5–9x). The differentiators must be HTTP/2, Rust-native middleware and a pure-npm prebuilt install. RX-05 benchmarks against it on purpose.
 - ⚠️ **Per-request `ThreadsafeFunction` calls are the likely bottleneck.** RX-01 must profile the FFI boundary before it accepts a sub-3x result.
+- ⚠️ **RX-06 pooling and slab ids can leak data across requests.** Users keep `req`/`res` after the response ends. RX-06 rejects pooling of user-visible objects and adds generation ids plus a cross-request leak test (AC-3). Framework GC can approach zero, but user handler GC cannot while handlers run on V8. Expected RPS gain is small (GC is 2.1% of CPU today).
 - ⚠️ **"10x–20x" is a headline, not a gate.** Only routes that never enter JS (static, CORS preflight) can reach it. The README reports measured numbers per workload.
 
 ## Location note

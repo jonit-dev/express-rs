@@ -16,18 +16,31 @@ export declare class Request {
   get url(): string
   get path(): string
   get rawQuery(): string
+  get httpVersion(): string
+  get remoteAddress(): string
+  get remotePort(): number
+  /** True when the request has no body left to read. */
+  get bodyEmpty(): boolean
+  /** Streams the body into `sink` chunk by chunk, then `null`. Reads only when JS asks. */
+  readBody(sink: BodySink): void
+  /** Drops the unread body so hyper can discard it. */
+  discardBody(): void
   params(): Record<string, string>
+  /** One header by name, repeated values joined Node style ("; " for cookie, else ", "). Not a materialization. */
   header(name: string): string | null
   /** Flat `[name, value, name, value, ...]` list, lower-case names. */
   headers(): Array<string>
-  /** Sends the response. `headers` is a flat `[name, value, ...]` list. */
-  reply(status: number, headers: Array<string>, body: string | Buffer): void
+  /** Sends the response. `headers` holds `name:value
+  ` lines (one FFI string, not one per header). */
+  reply(status: number, headers: string, body: string | Buffer): void
 }
 
 export declare class RustServer {
   /** `timeout_ms`: a handler that has not replied by then gets a 500. */
   constructor(timeoutMs?: number | undefined | null)
   addRoute(method: string, path: string, handler: Handler): void
+  /** Handler for every request no route matched (the Express shim's single entry point). */
+  setFallback(handler: Handler): void
   /** Binds synchronously and returns the bound port. */
   listen(port: number, host?: string | undefined | null): number
   close(): void
