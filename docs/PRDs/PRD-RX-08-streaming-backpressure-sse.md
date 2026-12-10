@@ -1,6 +1,6 @@
 # PRD-RX-08 — Streaming Responses, Backpressure and SSE
 
-**Status:** DONE (2026-12-09; agy gate pending)
+**Status:** DONE (2026-12-09; agy gate FIX → fixed, re-gate pending)
 **Priority:** P1 — AI/LLM apps stream tokens with `res.write()` and Server-Sent Events. Today every chunk waits for `end()`, so SSE does not work at all.
 **Complexity:** 6 (MEDIUM) — 6–10 files (+2), new streaming body module (+2), bounded channels across threads with backpressure (+2); risk override: none.
 **Owner:** Agent
@@ -79,4 +79,11 @@ A third problem blocks long streams: `handle()` in `src/server.rs` turns a reque
 - 2026-12-09 (agent): `res.flush()` is not added without `compression()`: Express has no such method, and `res.flush?.()` is how apps call it.
 - 2026-12-09 (agent): AC-6 memory: express-rs holds an idle stream for ~29 KiB of RSS against ~18 KiB on Node, while its JS heap is half of Node's, so the extra is on the Rust side (hyper connection buffers, per-stream channel and abort TSFN, allocator arenas across 24 tokio workers are the suspects; not measured). Not an AC failure (record only). Follow-up: measure per-stream Rust memory under the RX-06 memory work before launch claims about SSE scale.
 - 2026-12-09 (agent): the first AC-6 run counted open sockets, not open streams, and an app that keeps no reference to `res` lets V8 collect it, which ends the stream cleanly (the keep-alive socket stays open). Node keeps such a response open until the client leaves. Real SSE apps keep `res` (a client set, a `close` listener, a timer), and a `close` listener alone keeps it alive (the abort TSFN holds it), so this stays a known difference, not a fix.
+- 2026-12-09 (agent): agy gate verdict FIX, 5 findings; red tests in `test/integration/streaming-edges.test.mjs`, each also run on `TARGET=express` (Node decides; two of my first expectations were wrong: a client that closes its socket after a complete body makes Node report `aborted` too, so the tests use a keep-alive client).
+  1. A streamed response with `Content-Length` (sendFile style `pipeline(file, res)`), a 204 or `Content-Length: 0` reported a false disconnect: hyper drops the body once the declared bytes are sent, without polling for its end. `ChanBody` now counts the declared length (0 for HEAD/1xx/204/304) and disarms the abort guard when it is sent. Red: `ERR_STREAM_PREMATURE_CLOSE`; green after.
+  2. Body reader leak (TSFN↔req cycle while a reader task is parked): `BodySink` is now a weak TSFN and `req._destroy()` calls `discardBody()`. The cycle only lives while the response is still in progress (Node also holds the socket then), and every way a response ends already drops the body, so the red state was not reproduced; the test stays as a regression guard.
+  3. `res.destroy()` did not exist, so `pipeline(src, res)` hung when `src` failed after the headers. Added: it goes through the disconnect path (client sees a reset, `res`/`req` close).
+  4. `res.end()` after an unwatched mid-stream disconnect emitted `finish`: `endStream()` now returns false when the client left, as `reply()` does.
+  5. A queued `drain` could fire after `end()`: `end()` and the disconnect path clear `needDrain`, and `_drained()` ignores an ended or gone response (Node: `writableNeedDrain` false after `end()`).
+- 2026-12-09 (agent): follow-up, not fixed: on Node, `req.destroy()` on a request whose body is unfinished (for example `for await (const c of req) break`) destroys the socket, so the response never reaches the client. express-rs keeps the connection and the response goes out. Rare in Express apps; match Node later if a user hits it (`_destroy` would reset the connection when the body is unfinished, and the vendored suite must stay 1259/1261).
 

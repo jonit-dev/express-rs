@@ -19,7 +19,8 @@ use crate::request::{AbortSlot, BODY_STREAMS};
 
 pub const PREFETCH: usize = 64 * 1024;
 
-pub type BodySink = ThreadsafeFunction<Option<Buffer>>;
+// Weak: a parked body reader must not keep the process alive.
+pub type BodySink = ThreadsafeFunction<Option<Buffer>, (), Option<Buffer>, napi::Status, true, true>;
 
 /// `Ok(None)` ends the body; `Err` means the client left.
 type Item = std::result::Result<Option<Bytes>, String>;

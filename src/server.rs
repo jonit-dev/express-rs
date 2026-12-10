@@ -395,6 +395,7 @@ async fn handle(shared: Arc<Shared>, peer: SocketAddr, req: hyper::Request<Incom
     return Ok(left(plain(StatusCode::REQUEST_TIMEOUT, "Request Timeout")));
   };
   let choice = shared.native.compressor().map(|_| Compressor::choose(&parts));
+  let head_req = parts.method == Method::HEAD;
 
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
@@ -420,7 +421,9 @@ async fn handle(shared: Arc<Shared>, peer: SocketAddr, req: hyper::Request<Incom
   // A dropped sender (handler threw) or a timeout (handler never replied) both become 500.
   // The timeout covers the head only: a stream lives until the client or the handler ends it.
   let outcome = match tokio::time::timeout(shared.timeout, rx).await {
-    Ok(Ok(Outcome::Stream(head, rx))) => return Ok(stream_response(&shared, choice.as_ref(), head, rx, guard)),
+    Ok(Ok(Outcome::Stream(head, rx))) => {
+      return Ok(stream_response(&shared, choice.as_ref(), head_req, head, rx, guard))
+    }
     other => other,
   };
   guard.armed = false;
@@ -440,6 +443,7 @@ async fn handle(shared: Arc<Shared>, peer: SocketAddr, req: hyper::Request<Incom
 fn stream_response(
   shared: &Shared,
   choice: Option<&Choice>,
+  head_req: bool,
   head: Reply,
   rx: stream::Receiver,
   guard: AbortGuard,
@@ -450,7 +454,13 @@ fn stream_response(
     (Some(c), Some(choice)) => c.stream_encoding(choice, status, res.headers_mut()),
     _ => None,
   };
-  res.map(|_| ResBody::Right(ChanBody::new(rx, enc, guard)))
+  let no_body = head_req || status < 200 || status == 204 || status == 304;
+  let declared = res
+    .headers()
+    .get(hyper::header::CONTENT_LENGTH)
+    .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+  let remaining = if no_body { Some(0) } else { declared };
+  res.map(|_| ResBody::Right(ChanBody::new(rx, enc, guard, remaining)))
 }
 
 /// Reads the whole body now when a body stage wants it; otherwise leaves it to stream.

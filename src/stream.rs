@@ -111,11 +111,23 @@ pub struct ChanBody {
   rx: Receiver,
   enc: Option<StreamEncoder>,
   guard: AbortGuard,
+  /// Bytes hyper still expects (a declared `Content-Length`, or 0 for a response with no body).
+  /// hyper drops the body once they are sent, without polling for the end: that drop is a
+  /// complete transfer, not a client that left.
+  remaining: Option<u64>,
 }
 
 impl ChanBody {
-  pub fn new(rx: Receiver, enc: Option<StreamEncoder>, guard: AbortGuard) -> Self {
-    Self { rx, enc, guard }
+  pub fn new(rx: Receiver, enc: Option<StreamEncoder>, mut guard: AbortGuard, remaining: Option<u64>) -> Self {
+    if remaining == Some(0) {
+      guard.armed = false;
+    }
+    Self {
+      rx,
+      enc,
+      guard,
+      remaining,
+    }
   }
 }
 
@@ -142,6 +154,10 @@ impl Body for ChanBody {
             None => chunk,
           };
           if !out.is_empty() {
+            if let Some(left) = this.remaining.as_mut() {
+              *left = left.saturating_sub(out.len() as u64);
+              this.guard.armed &= *left > 0;
+            }
             return Poll::Ready(Some(Ok(Frame::data(out))));
           }
         }

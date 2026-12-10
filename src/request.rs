@@ -373,11 +373,12 @@ impl Request {
     }
   }
 
-  /// Ends the streamed body after the queued chunks.
+  /// Ends the streamed body after the queued chunks. False when the client left first.
   #[napi(catch_unwind)]
-  pub fn end_stream(&mut self) {
+  pub fn end_stream(&mut self) -> bool {
     self.stream = None;
     self.drop_body();
+    !panic::lock(&self.abort).gone
   }
 
   /// `socket.destroy()`: abort the connection without a response.

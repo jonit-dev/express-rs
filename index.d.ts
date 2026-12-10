@@ -52,8 +52,8 @@ export declare class Request {
   writeChunk(chunk: string | Uint8Array): boolean
   /** Calls `cb` when the queue falls under the high-water mark again. */
   onDrain(cb: DrainFn): void
-  /** Ends the streamed body after the queued chunks. */
-  endStream(): void
+  /** Ends the streamed body after the queued chunks. False when the client left first. */
+  endStream(): boolean
   /** `socket.destroy()`: abort the connection without a response. */
   destroy(): void
 }
