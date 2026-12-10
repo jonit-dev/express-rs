@@ -184,14 +184,16 @@ impl Server {
 }
 
 extern "C" fn on_listener_closed(h: *mut Handle) {
-  // SAFETY: the Rc leaked by listen(); the handle memory came from ffi::alloc.
-  let server = unsafe {
-    let server = Rc::from_raw(ffi::uv_handle_get_data(h).cast::<Server>());
-    ffi::free(h, ffi::uv_handle_size(ffi::UV_TCP));
-    server
-  };
-  server.listener_closed.set(true);
-  server.check_drained();
+  let _ = std::panic::catch_unwind(|| {
+    // SAFETY: the Rc leaked by listen(); the handle memory came from ffi::alloc.
+    let server = unsafe {
+      let server = Rc::from_raw(ffi::uv_handle_get_data(h).cast::<Server>());
+      ffi::free(h, ffi::uv_handle_size(ffi::UV_TCP));
+      server
+    };
+    server.listener_closed.set(true);
+    server.check_drained();
+  });
 }
 
 extern "C" fn on_connection(h: *mut Handle, status: i32) {

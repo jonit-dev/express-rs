@@ -107,7 +107,12 @@ impl Conn {
 
   /// Polls the hyper connection until no wake is pending, then closes it if it has finished.
   pub fn drive(&self) {
-    if self.closed.get() || self.done.get() {
+    if self.closed.get() {
+      return;
+    }
+    if self.done.get() {
+      // Hyper finished with writes still queued: each write callback retries the close.
+      self.maybe_close();
       return;
     }
     let Ok(mut fut) = self.fut.try_borrow_mut() else { return };
@@ -165,15 +170,18 @@ pub fn guarded(h: *mut Handle, f: impl FnOnce(&Conn)) {
 }
 
 extern "C" fn on_close(h: *mut Handle) {
-  // SAFETY: the last libuv callback for this handle; every write callback ran before it.
-  let conn = unsafe { Box::from_raw(ffi::uv_handle_get_data(h).cast::<Conn>()) };
-  conn.wake.conn.store(std::ptr::null_mut(), Ordering::Release);
-  let server = conn.server.clone();
-  server.remove(&*conn);
-  // SAFETY: allocated by accept with this size.
-  unsafe { ffi::free(h, ffi::uv_handle_size(ffi::UV_TCP)) };
-  drop(conn);
-  server.check_drained();
+  // A panic here is logged by the panic hook and must not unwind into libuv; the handle is freed first.
+  let _ = catch_unwind(AssertUnwindSafe(|| {
+    // SAFETY: the last libuv callback for this handle; every write callback ran before it.
+    let conn = unsafe { Box::from_raw(ffi::uv_handle_get_data(h).cast::<Conn>()) };
+    conn.wake.conn.store(std::ptr::null_mut(), Ordering::Release);
+    let server = conn.server.clone();
+    // SAFETY: allocated by accept with this size.
+    unsafe { ffi::free(h, ffi::uv_handle_size(ffi::UV_TCP)) };
+    server.remove(&*conn);
+    drop(conn);
+    server.check_drained();
+  }));
 }
 
 /// The peer of an accepted socket; unspecified when libuv cannot say.

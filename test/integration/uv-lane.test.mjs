@@ -1,6 +1,7 @@
 // RX-21 Phase 1: the libuv lane serves hello and the basic Express cases end to end. Always runs on the
 // uv lane (the switch is per app), so it does not depend on LANE=uv. Skipped on real Express.
 import assert from 'node:assert/strict'
+import { readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import net from 'node:net'
 import { test } from 'node:test'
@@ -127,6 +128,40 @@ test('a destroyed socket and a malformed request do not take the server down', o
     raw.write('NOT HTTP AT ALL\r\n\r\n')
     await new Promise((r) => raw.once('close', r))
     assert.equal(await (await fetch(`${s.base}/ok`)).text(), 'ok')
+  } finally {
+    await s.close()
+  }
+})
+
+test('a big reply that ends the connection closes it, and an aborted big download leaks no fd', opts, async () => {
+  const app = uvApp()
+  const big = Buffer.alloc(8 * 1024 * 1024, 'x')
+  app.get('/big', (req, res) => res.send(big))
+  const s = await start(app)
+  const port = new URL(s.base).port
+  const fds = () => readdirSync('/proc/self/fd').length
+  try {
+    // Connection: close after more bytes than one try_write takes: hyper is done while writes are queued.
+    const sock = net.connect(port, '127.0.0.1')
+    let got = 0
+    sock.on('data', (d) => {
+      got += d.length
+    })
+    sock.write('GET /big HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
+    await Promise.race([
+      new Promise((r) => sock.once('close', r)),
+      new Promise((_, rej) => setTimeout(() => rej(new Error(`server never closed (${got} bytes)`)), 3000)),
+    ])
+    assert.ok(got > big.length)
+    const base = fds()
+    for (let i = 0; i < 10; i++) {
+      const c = net.connect(port, '127.0.0.1')
+      c.write('GET /big HTTP/1.1\r\nHost: x\r\n\r\n')
+      await new Promise((r) => c.once('data', r))
+      c.resetAndDestroy()
+    }
+    await new Promise((r) => setTimeout(r, 300))
+    assert.ok(fds() <= base + 1, `fd leak: ${base} -> ${fds()}`)
   } finally {
     await s.close()
   }
