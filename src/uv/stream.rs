@@ -10,6 +10,7 @@ use std::{
   io,
   pin::Pin,
   rc::Rc,
+  sync::Arc,
   task::{Context, Poll},
 };
 
@@ -19,6 +20,7 @@ use super::{
   conn::{guarded, Conn},
   ffi::{self, Buf, Handle, Req},
 };
+use crate::conn::ConnState;
 
 /// Bytes hyper may leave unread (or libuv may hold unwritten) before the lane pushes back.
 const HIGH_WATER: usize = 64 * 1024;
@@ -34,12 +36,14 @@ pub struct Io {
   reading: bool,
   inflight: usize,
   werr: Option<io::Error>,
+  /// Feeds the connection's timers (RX-09 rules, see `crate::conn`).
+  st: Arc<ConnState>,
 }
 
 pub type SharedIo = Rc<RefCell<Io>>;
 
 impl Io {
-  pub fn new(tcp: *mut Handle) -> Self {
+  pub fn new(tcp: *mut Handle, st: Arc<ConnState>) -> Self {
     Self {
       tcp,
       owner: std::ptr::null(),
@@ -50,6 +54,7 @@ impl Io {
       reading: false,
       inflight: 0,
       werr: None,
+      st,
     }
   }
 
@@ -84,6 +89,7 @@ impl Io {
     if nread > 0 {
       // SAFETY: libuv filled `nread` bytes at buf.base, our scratch buffer.
       let data = unsafe { std::slice::from_raw_parts((*buf).base.cast::<u8>(), nread as usize) };
+      self.st.note_read();
       // Drop what hyper already took, so the buffer holds unread bytes only (< HIGH_WATER + SCRATCH)
       // even when a pipelining client keeps it from ever draining to empty (agy RX-21 gate).
       if self.roff > 0 {
@@ -135,7 +141,11 @@ impl Io {
       // SAFETY: tcp is live; b points at `buf`, which outlives the call.
       let n = unsafe { ffi::uv_try_write(self.tcp, &b, 1) };
       match n {
-        n if n >= 0 => sent = n as usize,
+        n if n > 0 => {
+          sent = n as usize;
+          self.st.note_write();
+        }
+        0 => {}
         ffi::UV_EAGAIN => {}
         n => return Err(ffi::error(n)),
       }
@@ -203,6 +213,8 @@ impl Conn {
       io.inflight -= len;
       if status < 0 {
         io.werr = Some(ffi::error(status));
+      } else {
+        io.st.note_write();
       }
     }
     self.drive();

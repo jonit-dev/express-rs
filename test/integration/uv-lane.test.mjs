@@ -99,7 +99,7 @@ test('pipelined requests on one socket are answered in order', opts, async () =>
 })
 
 test(
-  'spike limits answer cleanly: a streamed reply is 501, an oversized body 413, the server carries on',
+  'RX-22: a streamed reply and a body over 1 MiB are served; a reply that ignores the body is not cut',
   opts,
   async () => {
     const app = uvApp()
@@ -107,14 +107,19 @@ test(
       res.write('a')
       setTimeout(() => res.end('b'), 10)
     })
-    app.post('/sink', (req, res) => res.send('ok'))
-    app.get('/ok', (req, res) => res.send('ok'))
+    app.post('/count', async (req, res) => {
+      let n = 0
+      for await (const c of req) n += c.length
+      res.send(String(n))
+    })
+    app.post('/ignore', (req, res) => res.send('ok'))
     const s = await start(app)
     try {
-      assert.equal((await fetch(`${s.base}/stream`)).status, 501)
-      const big = await fetch(`${s.base}/sink`, { method: 'POST', body: Buffer.alloc(2 * 1024 * 1024) })
-      assert.equal(big.status, 413)
-      assert.equal(await (await fetch(`${s.base}/ok`)).text(), 'ok')
+      assert.equal(await (await fetch(`${s.base}/stream`)).text(), 'ab')
+      const big = await fetch(`${s.base}/count`, { method: 'POST', body: Buffer.alloc(8 * 1024 * 1024) })
+      assert.equal(await big.text(), String(8 * 1024 * 1024))
+      const ignored = await fetch(`${s.base}/ignore`, { method: 'POST', body: Buffer.alloc(8 * 1024 * 1024) })
+      assert.equal(await ignored.text(), 'ok')
     } finally {
       await s.close()
     }

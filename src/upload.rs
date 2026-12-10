@@ -36,11 +36,13 @@ pub struct Upload {
 }
 
 impl Upload {
-  pub fn spawn(body: Incoming, abort: Arc<Mutex<AbortSlot>>, deadline: Option<Deadline>) -> Self {
+  /// `prefix`: frames the lane already took off `body` (the libuv lane reads what has arrived before dispatch).
+  pub fn spawn(body: Incoming, prefix: Vec<Bytes>, abort: Arc<Mutex<AbortSlot>>, deadline: Option<Deadline>) -> Self {
     let (sink_tx, sink_rx) = oneshot::channel();
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let pull = Arc::new(Semaphore::new(0));
-    tokio::spawn(run(body, abort, sink_rx, pull.clone(), cancel_rx, deadline));
+    // Not `tokio::spawn`: the libuv lane calls this from the V8 thread, which has no runtime context.
+    crate::server::runtime().spawn(run(body, prefix, abort, sink_rx, pull.clone(), cancel_rx, deadline));
     Self {
       sink: Some(sink_tx),
       pull,
@@ -65,6 +67,7 @@ impl Upload {
 
 async fn run(
   mut body: Incoming,
+  prefix: Vec<Bytes>,
   abort: Arc<Mutex<AbortSlot>>,
   mut sink_rx: oneshot::Receiver<BodySink>,
   pull: Arc<Semaphore>,
@@ -72,7 +75,9 @@ async fn run(
   deadline: Option<Deadline>,
 ) {
   let at = deadline.as_ref().map(|d| d.at);
-  let (mut queue, mut queued, mut done, mut sink) = (VecDeque::<Item>::new(), 0usize, false, None);
+  let mut queued = prefix.iter().map(Bytes::len).sum::<usize>();
+  let mut queue = prefix.into_iter().map(|b| Ok(Some(b))).collect::<VecDeque<Item>>();
+  let (mut done, mut sink) = (false, None);
   loop {
     tokio::select! {
       biased;
@@ -82,7 +87,7 @@ async fn run(
       // The reader gets the error (now, or at its first read), as Node's ECONNRESET.
       _ = tokio::time::sleep_until(at.unwrap_or_else(tokio::time::Instant::now)), if !done && at.is_some() => {
         if let Some(d) = &deadline {
-          d.conn.kill.notify_one();
+          d.conn.kill();
         }
         AbortSlot::fire(&abort);
         (done, queued) = (true, 0);

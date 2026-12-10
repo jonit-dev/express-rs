@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { express, isExpress, onUv, start } from '../integration/_target.mjs'
+import { express, isExpress, start } from '../integration/_target.mjs'
 
 const require = createRequire(import.meta.url)
 const cors = isExpress ? require('cors') : express.cors
@@ -77,10 +77,7 @@ test('a second json() after a parser that read the stream does not parse again',
   }
 })
 
-// uv lane (this test and the next): the JS static layer and the JS compression package stream, and streamed replies are RX-22.
-test('static before compression(): a large file served by the JS static layer stays plain', {
-  skip: onUv,
-}, async () => {
+test('static before compression(): a large file served by the JS static layer stays plain', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rx-big-'))
   fs.writeFileSync(path.join(dir, 'big.css'), '.a { color: red }\n'.repeat(70_000)) // ~1.2 MiB: over the native limit
   const app = express()
@@ -98,7 +95,7 @@ test('static before compression(): a large file served by the JS static layer st
   }
 })
 
-test('one compression() instance shared by two apps compresses in both', { skip: onUv }, async () => {
+test('one compression() instance shared by two apps compresses in both', async () => {
   const shared = compression()
   const big = { items: Array.from({ length: 200 }, (_, i) => ({ i, name: `item-${i}` })) }
   const app1 = express()

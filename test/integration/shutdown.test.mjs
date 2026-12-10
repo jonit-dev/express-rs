@@ -147,3 +147,42 @@ test('close() while a JSON body is still arriving: the request completes with 20
   assert.match(reply, /^HTTP\/1\.1 200/)
   assert.match(reply, /"got":42/)
 })
+
+test('closeIdleConnections() closes an idle keep-alive socket and leaves a busy one alone', async () => {
+  const app = express()
+  app.get('/ok', (req, res) => res.send('ok'))
+  app.get('/slow', async (req, res) => {
+    await sleep(300)
+    res.send('done')
+  })
+  const server = await listen(app)
+  const { port } = server.address()
+  const open = (path) =>
+    new Promise((resolve) => {
+      const s = net.connect(port, '127.0.0.1', () => s.write(`GET ${path} HTTP/1.1\r\nhost: x\r\n\r\n`))
+      const sock = { got: '', closedAt: 0 }
+      s.on('data', (c) => {
+        sock.got += c
+      })
+      s.on('close', () => {
+        sock.closedAt = performance.now()
+      })
+      s.on('error', () => {})
+      resolve(sock)
+    })
+  try {
+    const idle = await open('/ok')
+    const busy = await open('/slow')
+    await sleep(100)
+    const t0 = performance.now()
+    server.closeIdleConnections()
+    await sleep(100)
+    assert.ok(idle.closedAt > 0 && idle.closedAt - t0 < 100, 'the idle connection closed at once')
+    assert.equal(busy.closedAt, 0, 'the busy connection stays open')
+    await sleep(400)
+    assert.match(busy.got, /^HTTP\/1\.1 200[\s\S]*done$/)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})

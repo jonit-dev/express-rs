@@ -112,6 +112,8 @@ pub enum Outcome {
 /// The request body: a stream left for JS, or bytes Rust already read in full.
 pub struct RequestBody {
   pub stream: Option<Incoming>,
+  /// Frames already read off `stream` (libuv lane); empty on the Tokio lane.
+  pub prefix: Vec<Bytes>,
   pub buffered: Option<Bytes>,
   pub deadline: Option<crate::conn::Deadline>,
 }
@@ -171,7 +173,7 @@ impl Request {
       body: body
         .stream
         .filter(|b| !b.is_end_stream())
-        .map(|b| Upload::spawn(b, abort.clone(), body.deadline)),
+        .map(|b| Upload::spawn(b, body.prefix, abort.clone(), body.deadline)),
       prebuffered: body.buffered,
       peer,
       abort,

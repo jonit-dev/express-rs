@@ -23,6 +23,7 @@ use super::{
   stream::{Io, SharedIo, UvStream},
   Server, Svc, WakeQueue,
 };
+use crate::conn::{ConnState, Expired, Timeouts};
 
 /// Node's 16 KiB header cap (`maxHeaderSize`): a larger request head gets 431.
 const MAX_HEAD: usize = 16 * 1024;
@@ -32,6 +33,8 @@ type Hyper = http1::Connection<UvStream, Svc>;
 pub struct ConnWake {
   dirty: AtomicBool,
   in_poll: AtomicBool,
+  /// `requestTimeout` of a streamed body ended the connection (set on a Tokio thread).
+  killed: AtomicBool,
   conn: AtomicPtr<Conn>,
   queue: Arc<WakeQueue>,
 }
@@ -40,6 +43,42 @@ impl ConnWake {
   /// Called with the connection's pointer when it is freed: late wakes find nothing.
   pub fn conn(&self) -> *const Conn {
     self.conn.load(Ordering::Acquire)
+  }
+
+  /// From any thread: the next loop turn closes the connection.
+  fn kill(self: &Arc<Self>) {
+    self.killed.store(true, Ordering::SeqCst);
+    self.queue.push(self.clone());
+  }
+}
+
+/// Set while `handle` waits for a request body that has not arrived. `Conn::drive` fires it once the connection
+/// can make no progress without I/O: `handle` then stops waiting and streams the body to JS as it comes.
+#[derive(Default)]
+pub struct Idle {
+  waiting: Cell<bool>,
+  fired: Cell<bool>,
+}
+
+impl Idle {
+  /// The caller waits for I/O: true when `drive` has already given up on it.
+  pub fn wait(&self) -> bool {
+    let fired = self.fired.take();
+    self.waiting.set(!fired);
+    fired
+  }
+
+  pub fn done(&self) {
+    self.waiting.set(false);
+    self.fired.set(false);
+  }
+
+  fn give_up(&self) -> bool {
+    let waiting = self.waiting.replace(false);
+    if waiting {
+      self.fired.set(true);
+    }
+    waiting
   }
 }
 
@@ -59,40 +98,54 @@ impl Wake for ConnWake {
 pub struct Conn {
   tcp: *mut Handle,
   pub io: SharedIo,
-  fut: RefCell<Pin<Box<Hyper>>>,
+  /// Dropped as soon as hyper ends: that drops the request future, so a client that left reports its abort now.
+  fut: RefCell<Option<Pin<Box<Hyper>>>>,
   wake: Arc<ConnWake>,
   waker: Waker,
   server: Rc<Server>,
+  st: Arc<ConnState>,
+  idle: Rc<Idle>,
   done: Cell<bool>,
   closed: Cell<bool>,
   /// `shutdown` came while the future was being polled (from JS): apply it when the poll ends.
   shutdown: Cell<bool>,
+  /// Graceful close asked: only a stalled request head can still expire.
+  closing: Cell<bool>,
 }
 
 impl Conn {
   /// Boxes the connection, registers it with the server and polls it once (which starts reading).
   pub fn start(server: &Rc<Server>, tcp: *mut Handle, peer: SocketAddr) {
-    let io: SharedIo = Rc::new(RefCell::new(Io::new(tcp)));
-    let fut = http1::Builder::new()
-      .max_buf_size(MAX_HEAD)
-      .serve_connection(UvStream(io.clone()), Svc::new(server.clone(), peer));
+    let st = ConnState::new();
+    let idle = Rc::new(Idle::default());
+    let io: SharedIo = Rc::new(RefCell::new(Io::new(tcp, st.clone())));
+    let fut = http1::Builder::new().max_buf_size(MAX_HEAD).serve_connection(
+      UvStream(io.clone()),
+      Svc::new(server.clone(), peer, st.clone(), idle.clone()),
+    );
     let wake = Arc::new(ConnWake {
       dirty: AtomicBool::new(false),
       in_poll: AtomicBool::new(false),
+      killed: AtomicBool::new(false),
       conn: AtomicPtr::new(std::ptr::null_mut()),
       queue: server.queue().clone(),
     });
     let conn = Box::into_raw(Box::new(Conn {
       tcp,
       io: io.clone(),
-      fut: RefCell::new(Box::pin(fut)),
+      fut: RefCell::new(Some(Box::pin(fut))),
       waker: Waker::from(wake.clone()),
       wake: wake.clone(),
       server: server.clone(),
+      st: st.clone(),
+      idle,
       done: Cell::new(false),
       closed: Cell::new(false),
       shutdown: Cell::new(false),
+      closing: Cell::new(false),
     }));
+    let w = wake.clone();
+    let _ = st.on_kill.set(Box::new(move || w.kill()));
     // SAFETY: just boxed; freed only by on_close.
     unsafe {
       ffi::uv_handle_set_data(tcp, conn.cast());
@@ -109,14 +162,19 @@ impl Conn {
     if self.closed.get() {
       return;
     }
+    if self.wake.killed.load(Ordering::SeqCst) {
+      return self.close();
+    }
     if self.done.get() {
       // Hyper finished with writes still queued: each write callback retries the close.
       self.maybe_close();
       return;
     }
-    let Ok(mut fut) = self.fut.try_borrow_mut() else { return };
+    let Ok(mut slot) = self.fut.try_borrow_mut() else {
+      return;
+    };
     let mut cx = Context::from_waker(&self.waker);
-    loop {
+    while let Some(fut) = slot.as_mut() {
       if self.shutdown.take() {
         fut.as_mut().graceful_shutdown();
       }
@@ -127,22 +185,59 @@ impl Conn {
         fut.as_mut().poll(&mut cx)
       };
       if r.is_ready() {
-        // ponytail: a failed connection (client reset, destroy()) closes silently; RX-22 decides what to log.
+        // A failed connection (client reset, destroy()) closes silently. Dropping the future now makes a request
+        // still in flight report its abort (`AbortGuard`) at the moment the client left.
         self.done.set(true);
+        *slot = None;
         break;
       }
-      if !self.wake.dirty.load(Ordering::SeqCst) && !self.shutdown.get() {
+      let more = self.wake.dirty.load(Ordering::SeqCst) || self.shutdown.get();
+      // Nothing left to do without I/O, and `handle` waits for a body: let it stream what comes.
+      if !more && !self.idle.give_up() {
         break;
       }
     }
-    drop(fut);
+    drop(slot);
     self.maybe_close();
+    self.arm_timer();
+  }
+
+  /// A connection with no request in flight has a deadline the server's timer may not cover yet (it was just
+  /// accepted, or its request just ended): `arm` moves the timer up only when it is later than that.
+  fn arm_timer(&self) {
+    if self.st.is_idle() && !self.closed.get() {
+      if let Some(d) = self.deadline(&self.server.timeouts) {
+        self.server.arm(d);
+      }
+    }
   }
 
   /// Graceful: idle connections end now, one with a request in flight ends after its response.
   pub fn shutdown(&self) {
+    self.closing.set(true);
     self.shutdown.set(true);
     self.drive();
+  }
+
+  /// `closeIdleConnections()`: a connection with no request in flight ends gracefully.
+  pub fn shutdown_if_idle(&self) {
+    if self.st.is_idle() {
+      self.shutdown();
+    }
+  }
+
+  /// The next moment a timer of this connection could expire (RX-09 rules).
+  pub(super) fn deadline(&self, t: &Timeouts) -> Option<std::time::Duration> {
+    let at = self.st.deadline(t, self.closing.get())?;
+    Some(at.saturating_duration_since(tokio::time::Instant::now()))
+  }
+
+  pub fn expire(&self, t: &Timeouts) {
+    match self.st.expired(t, self.closing.get()) {
+      Some(Expired::Headers) => self.close(),
+      Some(Expired::KeepAlive) => self.shutdown(),
+      None => {}
+    }
   }
 
   fn maybe_close(&self) {

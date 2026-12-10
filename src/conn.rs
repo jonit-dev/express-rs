@@ -46,6 +46,19 @@ impl Timeouts {
       .map(|ms| Duration::from_millis(ms as u64))
   }
 
+  /// Sets one timeout by Node's name (ms, 0 = off). False: unknown name.
+  pub fn set(&self, name: &str, ms: u32) -> bool {
+    let slot = match name {
+      "keepAliveTimeout" => &self.keep_alive,
+      "keepAliveTimeoutBuffer" => &self.keep_alive_buffer,
+      "headersTimeout" => &self.headers,
+      "requestTimeout" => &self.request,
+      _ => return false,
+    };
+    slot.store(ms, Ordering::Relaxed);
+    true
+  }
+
   /// The request deadline from now, or None when `requestTimeout` is 0.
   pub fn request(&self) -> Option<Duration> {
     Self::ms(&self.request)
@@ -78,11 +91,13 @@ pub struct ConnState {
   active: AtomicUsize,
   idle: Notify,
   /// Ends the connection at once (`requestTimeout` from the body reader).
-  pub kill: Notify,
+  kill: Notify,
+  /// A lane with no task per connection (libuv, RX-22) learns of `kill` here: it runs on the caller's thread.
+  pub on_kill: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl ConnState {
-  fn new() -> Arc<Self> {
+  pub(crate) fn new() -> Arc<Self> {
     let now = now_ms();
     Arc::new(Self {
       last: AtomicU64::new(now),
@@ -91,7 +106,37 @@ impl ConnState {
       active: AtomicUsize::new(0),
       idle: Notify::new(),
       kill: Notify::new(),
+      on_kill: OnceLock::new(),
     })
+  }
+
+  /// Bytes arrived: the connection is live, and the first ones of a request begin its head.
+  pub(crate) fn note_read(&self) {
+    let now = now_ms();
+    self.last.store(now, Ordering::Release);
+    if self.active.load(Ordering::Acquire) == 0 {
+      let _ = self
+        .head_start
+        .compare_exchange(0, now, Ordering::AcqRel, Ordering::Relaxed);
+    }
+  }
+
+  pub(crate) fn note_write(&self) {
+    self.last.store(now_ms(), Ordering::Release);
+  }
+
+  /// No request in flight.
+  #[cfg(unix)]
+  pub(crate) fn is_idle(&self) -> bool {
+    self.active.load(Ordering::Acquire) == 0
+  }
+
+  /// Ends the connection now (`requestTimeout` for a streamed body).
+  pub fn kill(&self) {
+    self.kill.notify_one();
+    if let Some(f) = self.on_kill.get() {
+      f();
+    }
   }
 }
 
@@ -126,14 +171,7 @@ impl AsyncRead for Tracked {
     let before = buf.filled().len();
     let res = Pin::new(&mut self.io).poll_read(cx, buf);
     if matches!(res, Poll::Ready(Ok(()))) && buf.filled().len() > before {
-      let now = now_ms();
-      self.st.last.store(now, Ordering::Release);
-      if self.st.active.load(Ordering::Acquire) == 0 {
-        let _ = self
-          .st
-          .head_start
-          .compare_exchange(0, now, Ordering::AcqRel, Ordering::Relaxed);
-      }
+      self.st.note_read();
     }
     res
   }
@@ -143,7 +181,7 @@ impl AsyncWrite for Tracked {
   fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
     let res = Pin::new(&mut self.io).poll_write(cx, buf);
     if matches!(res, Poll::Ready(Ok(n)) if n > 0) {
-      self.st.last.store(now_ms(), Ordering::Release);
+      self.st.note_write();
     }
     res
   }
@@ -169,7 +207,7 @@ pub fn track(io: TcpStream) -> (Tracked, Arc<ConnState>) {
 }
 
 /// What the watchdog found when its timer fired.
-enum Expired {
+pub(crate) enum Expired {
   /// Idle keep-alive past `keepAliveTimeout`: close gracefully.
   KeepAlive,
   /// A head still incomplete past `headersTimeout`: drop the connection.
@@ -179,7 +217,7 @@ enum Expired {
 impl ConnState {
   /// The next moment a timer could expire, or None while a request is in flight.
   /// `closing`: graceful shutdown already asked; only a stalled head can still expire.
-  fn deadline(&self, t: &Timeouts, closing: bool) -> Option<Instant> {
+  pub(crate) fn deadline(&self, t: &Timeouts, closing: bool) -> Option<Instant> {
     if self.active.load(Ordering::Acquire) > 0 {
       return None;
     }
@@ -202,7 +240,7 @@ impl ConnState {
     Some(Instant::now() + Duration::from_millis(due.saturating_sub(now)))
   }
 
-  fn expired(&self, t: &Timeouts, closing: bool) -> Option<Expired> {
+  pub(crate) fn expired(&self, t: &Timeouts, closing: bool) -> Option<Expired> {
     if self.active.load(Ordering::Acquire) > 0 {
       return None;
     }
