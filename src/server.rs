@@ -161,9 +161,15 @@ pub(crate) struct Native {
 }
 
 impl Native {
-  /// True when a static stage exists: its file reads are the stages that need I/O.
-  pub(crate) fn has_static(&self) -> bool {
-    self.stages.iter().any(|s| matches!(s, Stage::Static(_)))
+  /// True when a static stage could serve this request (GET/HEAD under its mount), checked without I/O.
+  /// Only then do the stages need the pool for their file reads (the libuv lane, RX-23).
+  #[cfg(unix)]
+  pub(crate) fn may_serve_static(&self, parts: &hyper::http::request::Parts) -> bool {
+    (parts.method == Method::GET || parts.method == Method::HEAD)
+      && self.stages.iter().any(|s| {
+        matches!(s, Stage::Static(spec)
+          if static_files::strip_mount(parts.uri.path(), &spec.mount, spec.case_sensitive).is_some())
+      })
   }
 
   /// The compression stage, if any. Every JS reply comes after the whole native run.

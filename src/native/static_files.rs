@@ -129,7 +129,7 @@ fn respond(status: StatusCode, headers: HeaderMap, body: Bytes) -> Response<Full
 }
 
 /// Path after the mount, as the router would strip it ("" becomes "/").
-fn strip_mount<'a>(path: &'a str, mount: &str, case_sensitive: bool) -> Option<&'a str> {
+pub(crate) fn strip_mount<'a>(path: &'a str, mount: &str, case_sensitive: bool) -> Option<&'a str> {
   if mount.is_empty() {
     return Some(path);
   }

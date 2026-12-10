@@ -344,7 +344,7 @@ async fn offload_static(
   native: &Arc<Native>,
   parts: hyper::http::request::Parts,
 ) -> std::result::Result<Response<Full<Bytes>>, (hyper::http::request::Parts, u32)> {
-  if !native.has_static() {
+  if !native.may_serve_static(&parts) {
     return Err((parts, 0));
   }
   let native = native.clone();
