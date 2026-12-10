@@ -176,8 +176,12 @@ impl Receiver {
     self.shared.is_aborted()
   }
 
+  pub(crate) fn poll_abort(&self, cx: &Context<'_>) -> Poll<()> {
+    self.shared.poll_abort(cx)
+  }
+
   pub(crate) async fn wait_abort(&mut self) {
-    std::future::poll_fn(|cx| self.shared.poll_abort(cx)).await;
+    std::future::poll_fn(|cx| self.poll_abort(cx)).await;
   }
 
   pub(crate) fn release(&self, n: usize) {

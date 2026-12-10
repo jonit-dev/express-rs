@@ -1,6 +1,7 @@
 // RX-16: HTTP/1.1 zero-buffer stream handoff correctness (Tokio, uv, and TARGET=express).
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import net from 'node:net'
 import { test } from 'node:test'
@@ -424,13 +425,8 @@ test('9: backpressured disconnect without close listener leaks zero Request hand
       await sleep(30)
       sock.destroy()
     }
-    let live = -1
+    let live = liveRequestCount()
     for (let i = 0; i < 40 && live > baseLive; i++) {
-      gc()
-      await sleep(25)
-      live = liveRequestCount()
-    }
-    if (live === -1) {
       gc()
       await sleep(25)
       live = liveRequestCount()
@@ -484,9 +480,70 @@ async function assertPausedPreempted(mode) {
   }
 }
 
+async function openPausedBackpressure(s, count) {
+  const socks = []
+  for (let i = 0; i < count; i++) {
+    const sock = await connect(s.address().port)
+    sock.pause()
+    sock.on('error', () => {})
+    const closed = new Promise((r) => sock.once('close', () => r(true)))
+    sock.write('GET /big HTTP/1.1\r\nhost: x\r\n\r\n')
+    socks.push({ sock, closed })
+  }
+  return socks
+}
+
+async function assertSocketDestroyReleasesWhileOpen() {
+  const chunk = Buffer.alloc(64 * 1024, 'c')
+  const app = express()
+  const handlers = []
+  app.get('/big', (req, res) => {
+    let onBp
+    const backpressured = new Promise((r) => {
+      onBp = r
+    })
+    res.setHeader('content-type', 'text/event-stream')
+    res.flushHeaders()
+    const stop = sendPausedBurst(res, chunk, onBp)
+    handlers.push({ req, stop, backpressured })
+  })
+  const s = await listen(app)
+  let socks = []
+  let serverClosed = false
+  try {
+    socks = await openPausedBackpressure(s, 3)
+    while (handlers.length < 3) await sleep(10)
+    await Promise.all(handlers.map((h) => Promise.race([h.backpressured, sleep(500)])))
+    await sleep(50)
+    const fdCount = () => fs.readdirSync('/proc/self/fd').length
+    const fdsDuring = process.platform === 'linux' ? fdCount() : 0
+    for (const h of handlers) h.req.socket.destroy()
+    if (process.platform === 'linux') {
+      let fdsAfter = fdCount()
+      for (let i = 0; i < 40 && fdsAfter > fdsDuring - 3; i++) {
+        await sleep(25)
+        fdsAfter = fdCount()
+      }
+      assert.ok(fdsAfter <= fdsDuring - 3, `expected <= ${fdsDuring - 3} fds before close(), got ${fdsAfter}`)
+    }
+    serverClosed = await Promise.race([new Promise((r) => s.close(() => r(true))), sleep(1000).then(() => false)])
+    assert.equal(serverClosed, true, 'socketDestroy hung server.close() under backpressure')
+    for (const c of socks) c.sock.resume()
+    const closed = await Promise.all(socks.map((c) => Promise.race([c.closed, sleep(1000).then(() => false)])))
+    assert.deepEqual(closed, [true, true, true], 'socketDestroy clients did not close after resume')
+  } finally {
+    for (const h of handlers) h.stop()
+    for (const c of socks) c.sock.destroy()
+    if (!serverClosed) {
+      s.closeAllConnections?.()
+      await new Promise((r) => s.close(r))
+    }
+  }
+}
+
 test('10: closeAllConnections() and req.socket.destroy() preempt backpressured paused SSE streams', async () => {
   await assertPausedPreempted('closeAll')
-  await assertPausedPreempted('socketDestroy')
+  await assertSocketDestroyReleasesWhileOpen()
 })
 
 test('11: fragmented HTTP/2 preface across two writes receives h2 SETTINGS frame', {

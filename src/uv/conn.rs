@@ -316,10 +316,12 @@ impl Conn {
     self.drive_raw()
   }
 
-  fn abort_raw(&self, raw_slot: &mut Option<UvRawStream>) -> bool {
+  fn abort_raw(&self, mut raw_slot: std::cell::RefMut<'_, Option<UvRawStream>>) -> bool {
     *raw_slot = None;
+    drop(raw_slot);
     self.aborted.set(true);
     self.done.set(true);
+    self.close();
     false
   }
 
@@ -363,19 +365,19 @@ impl Conn {
         self.done.set(true);
         return false;
       }
-      if self.io.borrow().is_eof_or_failed() {
-        return self.abort_raw(&mut raw_slot);
-      }
-      if raw_slot.as_ref().is_some_and(|r| r.rx.is_aborted()) {
-        self.abort_raw(&mut raw_slot);
-        drop(raw_slot);
-        self.close();
-        return false;
-      }
-      if self.io.borrow().inflight() >= crate::stream::HIGH_WATER {
-        return false;
+      if self.io.borrow().is_eof_or_failed() || raw_slot.as_ref().is_some_and(|r| r.rx.is_aborted()) {
+        return self.abort_raw(raw_slot);
       }
       self.wake.dirty.store(false, Ordering::SeqCst);
+      if self.io.borrow().inflight() >= crate::stream::HIGH_WATER {
+        if raw_slot.as_ref().is_some_and(|r| r.rx.poll_abort(&cx).is_ready()) {
+          return self.abort_raw(raw_slot);
+        }
+        if !self.wake.dirty.load(Ordering::SeqCst) {
+          return false;
+        }
+        continue;
+      }
       let Some(raw) = raw_slot.as_mut() else {
         return false;
       };
@@ -384,11 +386,11 @@ impl Conn {
           let n = bytes.len();
           let ok = write_uv_chunk(&mut self.io.borrow_mut(), &bytes);
           if !ok {
-            return self.abort_raw(&mut raw_slot);
+            return self.abort_raw(raw_slot);
           }
           raw.rx.release(n);
         }
-        std::task::Poll::Ready(Some(Err(_))) => return self.abort_raw(&mut raw_slot),
+        std::task::Poll::Ready(Some(Err(_))) => return self.abort_raw(raw_slot),
         std::task::Poll::Ready(None) => {
           let raw = raw_slot.take().expect("raw present");
           return self.finish_raw_uv(raw);
