@@ -2,11 +2,15 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import http from 'node:http'
+import { createRequire } from 'node:module'
 import net from 'node:net'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { express, isExpress } from './_target.mjs'
+
+const require = createRequire(import.meta.url)
+const { WebSocket, WebSocketServer } = require('ws')
 
 function listen(app) {
   return new Promise((resolve) => {
@@ -188,4 +192,62 @@ test('closeIdleConnections() closes an idle keep-alive socket and leaves a busy 
     server.closeAllConnections()
     server.close()
   }
+})
+
+// RX-18 AC-5. Node's closeAllConnections() skips upgraded sockets (they leave the http parser's list), so on
+// TARGET=express the app ends its WebSockets itself; express-rs ends them through closeAllConnections().
+const endSockets = (wss) => {
+  if (isExpress) for (const c of wss.clients) c.terminate()
+}
+
+test('RX-18 AC-5: close() waits for an open WebSocket; closeAllConnections() ends it and close calls back', async () => {
+  const server = await listen(express())
+  const wss = new WebSocketServer({ server })
+  const { port } = server.address()
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`)
+  const closed = new Promise((resolve) => ws.once('close', resolve))
+  await new Promise((resolve) => ws.once('open', resolve))
+  let calledBack = false
+  server.close(() => {
+    calledBack = true
+  })
+  await sleep(150)
+  assert.equal(calledBack, false, 'close() waits for the open WebSocket, as Node does')
+  server.closeAllConnections()
+  endSockets(wss)
+  await closed
+  await sleep(100)
+  assert.equal(calledBack, true, 'close called back once the WebSocket was gone')
+  wss.close()
+})
+
+test('RX-18 AC-5: SIGTERM with an open WebSocket: the socket closes and the process exits 0 soon after', async () => {
+  const lib = isExpress ? 'express' : fileURLToPath(new URL('../../lib/express.js', import.meta.url))
+  const code = `
+    const express = require(${JSON.stringify(lib)})
+    const { WebSocketServer } = require('ws')
+    const server = express().listen(0, '127.0.0.1', () => console.log(String(server.address().port)))
+    const wss = new WebSocketServer({ server })
+    wss.on('connection', (ws) => ws.on('message', (m) => ws.send(m)))
+    process.on('SIGTERM', () => {
+      server.close()
+      server.closeAllConnections()
+      if (${isExpress}) for (const c of wss.clients) c.terminate()
+    })
+  `
+  const child = spawn(process.execPath, ['-e', code], { cwd: fileURLToPath(new URL('../..', import.meta.url)) })
+  const port = await new Promise((resolve) => child.stdout.once('data', (d) => resolve(Number(String(d).trim()))))
+  const exited = new Promise((resolve) => child.on('exit', (c) => resolve(c)))
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`)
+  const closed = new Promise((resolve) => ws.once('close', resolve))
+  ws.on('error', () => {})
+  await new Promise((resolve) => ws.once('open', resolve))
+  ws.send('ping')
+  await new Promise((resolve) => ws.once('message', resolve))
+  child.kill('SIGTERM')
+  const outcome = await Promise.race([closed.then(() => 'closed'), sleep(3000).then(() => 'open')])
+  assert.equal(outcome, 'closed', 'the client saw its WebSocket close')
+  const exit = await Promise.race([exited, sleep(3000).then(() => 'still running')])
+  if (exit === 'still running') child.kill('SIGKILL')
+  assert.equal(exit, 0)
 })

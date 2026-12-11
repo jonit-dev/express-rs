@@ -44,6 +44,7 @@ use crate::{
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
   stream::{self, ChanBody},
   tls::{self, TlsSpec},
+  upgrade::{self, UpgradeFn},
 };
 
 /// A one-shot body (`res.end(body)`, native stages) or a streamed one (RX-08).
@@ -227,6 +228,8 @@ struct Shared {
   timeout: Option<Duration>,
   timeouts: Arc<Timeouts>,
   encrypted: bool,
+  /// RX-18: set when the first `upgrade` listener appears; upgrade requests skip routing and go here.
+  upgrade: OnceLock<UpgradeFn>,
 }
 
 #[napi]
@@ -337,6 +340,14 @@ impl RustServer {
     self.abort_notify = notify;
   }
 
+  /// RX-18: the JS entry for `Connection: upgrade` requests. Call it once the server listens.
+  #[napi(catch_unwind, ts_args_type = "handler: (request: Request) => void")]
+  pub fn set_upgrade(&self, handler: UpgradeFn) {
+    if let Some(shared) = &self.shared {
+      let _ = shared.upgrade.set(handler);
+    }
+  }
+
   /// Appends a native `express.static` stage (call in Express order, before listen).
   #[napi(catch_unwind)]
   pub fn add_static(&mut self, spec: StaticSpec) {
@@ -424,6 +435,7 @@ impl RustServer {
       timeout: self.timeout,
       timeouts: self.timeouts.clone(),
       encrypted: acceptor.is_some(),
+      upgrade: OnceLock::new(),
     });
     let life = Arc::new(Lifecycle::default());
     let (closed_tx, closed_rx) = mpsc::channel();
@@ -869,6 +881,12 @@ async fn handle(
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
   let (parts, body) = req.into_parts();
+  if let (Some(up), Some(slot)) = (shared.upgrade.get(), &handoff) {
+    if upgrade::is_upgrade(&parts) {
+      return Box::pin(serve_upgrade(&shared, up, slot, active, parts, peer)).await;
+      // boxed: keeps `handle` small
+    }
+  }
   let h2 = parts.version == hyper::Version::HTTP_2;
   if h2 {
     st.set_h2();
@@ -918,6 +936,23 @@ async fn handle(
     return Ok(left(plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")));
   }
   await_outcome(&shared, &choice, flags, h2, handoff, rx, guard).await
+}
+
+/// RX-18: JS gets the request for its `upgrade` event; if it takes the socket, the connection leaves hyper.
+async fn serve_upgrade(
+  shared: &Shared,
+  up: &UpgradeFn,
+  slot: &Mutex<Option<StreamHandoff>>,
+  active: Active,
+  parts: hyper::http::request::Parts,
+  peer: SocketAddr,
+) -> io::Result<Response<ResBody>> {
+  let (request, rx, mut guard) = upgrade::request(parts, peer, active, panic::read(&shared.abort_notify).clone());
+  if up.call(request, ThreadsafeFunctionCallMode::NonBlocking) != Status::Ok {
+    guard.armed = false;
+    return Ok(left(plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")));
+  }
+  Err(upgrade::handoff(rx.await, guard, |h| *panic::lock(slot) = Some(h)))
 }
 
 async fn await_outcome(

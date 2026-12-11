@@ -844,6 +844,7 @@ module.exports.__napiBindingTarget = __napiStampBindingTarget(nativeBinding, __n
 module.exports = nativeBinding
 module.exports.BatchQueue = nativeBinding.BatchQueue
 module.exports.RateLimiter = nativeBinding.RateLimiter
+module.exports.RawSocket = nativeBinding.RawSocket
 module.exports.Request = nativeBinding.Request
 module.exports.ResponseCache = nativeBinding.ResponseCache
 module.exports.RustServer = nativeBinding.RustServer

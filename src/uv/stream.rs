@@ -99,6 +99,34 @@ impl Io {
     self.inflight
   }
 
+  /// RX-18: input hyper has not taken (the bytes behind an upgrade request head, or what arrived since).
+  pub(crate) fn has_unread(&self) -> bool {
+    self.roff < self.rbuf.len()
+  }
+
+  /// Takes up to `max` unread bytes; once the buffer is empty, reading restarts.
+  pub(crate) fn take_unread(&mut self, max: usize) -> Vec<u8> {
+    let end = self.rbuf.len().min(self.roff + max);
+    let out = self.rbuf[self.roff..end].to_vec();
+    self.roff = end;
+    if self.roff == self.rbuf.len() {
+      self.rbuf = Vec::new();
+      self.roff = 0;
+      self.start_reading();
+    }
+    out
+  }
+
+  /// The peer sent FIN.
+  pub(crate) fn at_eof(&self) -> bool {
+    self.eof
+  }
+
+  /// The error that ended the socket, if one did (read or write side).
+  pub(crate) fn take_error(&mut self) -> Option<io::Error> {
+    self.rerr.take().or_else(|| self.werr.take())
+  }
+
   /// Switches to discarding input and keeps reading until the peer ends. False: the peer or handle is gone.
   pub fn discard_input(&mut self) -> bool {
     if self.closed.get() || self.eof || self.failed {

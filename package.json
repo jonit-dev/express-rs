@@ -30,7 +30,7 @@
   "scripts": {
     "build": "napi build --platform --release",
     "build:debug": "napi build --platform",
-    "test:uv": "LANE=uv node --test test/integration/routing.test.mjs test/integration/middleware.test.mjs test/integration/errors.test.mjs test/integration/async-context.test.mjs test/native/rate-limit.test.mjs test/native/cache.test.mjs test/native/multipart.test.mjs",
+    "test:uv": "LANE=uv node --test test/integration/routing.test.mjs test/integration/middleware.test.mjs test/integration/errors.test.mjs test/integration/async-context.test.mjs test/native/rate-limit.test.mjs test/native/cache.test.mjs test/native/multipart.test.mjs test/integration/websocket.test.mjs",
     "test": "node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs' && npm run test:uv && TARGET=express node --test 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'",
     "bench": "RUNS=1 DUR=4 RECORD=0 bash bench/workloads.sh hello api",
     "bench:full": "bash bench/workloads.sh",
@@ -65,9 +65,12 @@
     "morgan": "^1.12.1",
     "passport": "0.7.0",
     "pbkdf2-password": "^1.2.1",
+    "socket.io": "4.8.4",
+    "socket.io-client": "4.8.4",
     "supertest": "^6.3.4",
     "typescript": "7.0.2",
-    "vhost": "^3.0.2"
+    "vhost": "^3.0.2",
+    "ws": "8.23.2"
   },
   "dependencies": {
     "@types/express": "5.0.6",

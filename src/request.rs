@@ -127,6 +127,8 @@ pub enum Outcome {
   Stream(Reply, stream::Receiver),
   /// `socket.destroy()`: reset the connection, send nothing.
   Destroy,
+  /// RX-18: JS took the connection over for an `upgrade` event.
+  Upgrade(crate::upgrade::Taken),
 }
 
 /// The request body: a stream left for JS, or bytes Rust already read in full.
@@ -537,6 +539,21 @@ impl Request {
     self.stream = None;
     self.drop_body();
     !panic::lock(&self.abort).gone
+  }
+
+  /// RX-18: takes the connection over for the `upgrade` event. `sink` receives the peer's bytes, one per pull.
+  /// Null when the client has gone already.
+  #[napi(catch_unwind)]
+  pub fn upgrade(&mut self, sink: crate::upgrade::ReadSink) -> Result<Option<crate::upgrade::RawSocket>> {
+    let tx = self
+      .reply
+      .take()
+      .ok_or_else(|| Error::from_reason("response already sent"))?;
+    let (socket, taken) = crate::upgrade::open(sink);
+    // The upgraded connection is never reported as aborted: a later close/aborted listener must not register a watch.
+    AbortSlot::finish(&self.abort);
+    // None: the client left before JS ran (the connection is gone).
+    Ok(tx.send(Outcome::Upgrade(taken)).is_ok().then_some(socket))
   }
 
   /// `socket.destroy()`: abort the connection without a response.

@@ -34,6 +34,8 @@ pub struct StreamHandoff {
   pub rx: stream::Receiver,
   pub guard: AbortGuard,
   pub close_after: bool,
+  /// RX-18: an upgraded connection. `rx` then carries raw bytes to the socket, and the reader feeds JS.
+  pub upgrade: Option<crate::upgrade::Reader>,
 }
 
 struct HeadFlags {
@@ -64,6 +66,7 @@ pub fn try_prepare_split(
     rx,
     guard,
     close_after: req_close || flags.resp_close,
+    upgrade: None,
   })
 }
 
@@ -310,11 +313,16 @@ pub async fn drive_tokio(
   closing: &mut bool,
   prefix: &mut Bytes,
 ) -> Option<Tracked> {
+  if handoff.upgrade.is_some() {
+    crate::upgrade::drive_tokio(io, std::mem::take(prefix), handoff, close_all).await;
+    return None;
+  }
   let StreamHandoff {
     head_bytes,
     mut rx,
     guard,
     close_after,
+    ..
   } = handoff;
   if !race_write(Box::pin(write_head(&mut io, head_bytes)), close_all, st, &mut rx).await {
     return None;

@@ -7,6 +7,7 @@ mod request;
 mod server;
 mod stream;
 mod tls;
+mod upgrade;
 mod upload;
 #[cfg(unix)]
 mod uv;
