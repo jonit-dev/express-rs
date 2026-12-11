@@ -37,6 +37,25 @@ const server = app.listen(0, async () => {
 A Rust server (`hyper` + `tokio`, bridged to V8 with `napi` v3) owns the sockets and HTTP parsing.
 Your routes, middleware and error handlers run unchanged on Express 5's own router and helpers.
 
+## Multi-core: opt-in worker isolates
+
+`app.listen(port, { workers: 4 })` (or `workers: 'auto'`, one per available core) serves one port from several V8 isolates in
+one process. The main thread is one isolate; the others are `worker_threads` that run your entry file again. Each isolate binds
+the port with `SO_REUSEPORT`, so the kernel spreads new connections over them. All isolates share one Rust Tokio pool, so memory
+stays below one process per core (`node:cluster`).
+
+```javascript
+// server.js: runs in every isolate, so keep it stateless.
+const server = app.listen(3000, { workers: 4 }, () => console.log('listening')) // the callback runs in each isolate
+process.on('SIGTERM', () => server.close()) // main thread: every worker stops accepting, drains, then exits
+```
+
+- The app must hold no state that needs to be shared: sessions in memory, counters and database pools exist once per isolate.
+- Default `app.listen(port)` is unchanged: one isolate.
+- `server.close()` on the main thread closes all isolates; the process exits by itself after the drain.
+- A worker that crashes makes the main server emit `'error'`.
+- Not supported yet: TLS with `workers` (throws). Windows has no `SO_REUSEPORT`: it warns and serves from one isolate.
+
 ## What runs in Rust and what runs as real Express
 
 | Part                                                       | Where it runs                                                                                                     |

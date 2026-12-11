@@ -155,7 +155,7 @@ export declare class RustServer {
   /** Mirrors `app.enabled('x-powered-by')` on native responses. */
   setPoweredBy(on: boolean): void
   /** Binds synchronously and returns the bound address. */
-  listen(port: number, host?: string | undefined | null): ListenInfo
+  listen(port: number, host?: string | undefined | null, reusePort?: boolean | undefined | null): ListenInfo
   /** Validates TLS credentials, binds synchronously, and serves HTTPS / HTTP/2 via ALPN. */
   listenTls(port: number, host: string | undefined | null, tls: TlsSpec): ListenInfo
   /** `server.ref()` / `server.unref()`: whether the handlers keep the Node event loop alive. */
@@ -199,7 +199,7 @@ export declare class UvServer {
    */
   setTier0(router: object, settings: object, paths?: Array<string> | undefined | null): void
   /** Binds synchronously (like the Tokio lane) and adopts the socket into libuv. */
-  listen(port: number, host?: string | undefined | null): ListenInfo
+  listen(port: number, host?: string | undefined | null, reusePort?: boolean | undefined | null): ListenInfo
   /** `server.ref()` / `server.unref()`: whether the listener keeps the event loop alive. */
   setRef(on: boolean): void
   /** Stops accepting; idle connections close now, busy ones after their response. */
@@ -315,6 +315,9 @@ export interface Parsed {
   fields: Array<Field>
   files: Array<StoredFile>
 }
+
+/** How many Tokio runtimes this process built: 0 before a lane needs one, then 1 however many isolates run (RX-28). */
+export declare function runtimeInitCount(): number
 
 export interface StaticSpec {
   /** Mount path without a trailing slash; "" for the root. */

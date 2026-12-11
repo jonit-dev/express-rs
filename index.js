@@ -856,5 +856,6 @@ module.exports.headerFfiCalls = nativeBinding.headerFfiCalls
 module.exports.jsDispatchCount = nativeBinding.jsDispatchCount
 module.exports.jsEntryCount = nativeBinding.jsEntryCount
 module.exports.liveRequestCount = nativeBinding.liveRequestCount
+module.exports.runtimeInitCount = nativeBinding.runtimeInitCount
 module.exports.takePanic = nativeBinding.takePanic
 module.exports.wsInit = nativeBinding.wsInit
