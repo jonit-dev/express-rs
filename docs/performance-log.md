@@ -433,3 +433,9 @@ Latest i7-1360P smoke comparison of d5c500e with 60a6189, oha -c 100 -z 4s, five
 
 Release checks passed on d5c500e. Loop fairness maxGap 9 ms. Compatibility 1261/1261. The first completed bridge test on Ryzen 9 5900X, load 17.0, oha -c 500 -z 30s -w, three runs, had zero errors and reached 6.15× Express. RSS fell 94 → 81 MiB (-13.7%), outside the symmetric 10% gate. Repeat without changing the threshold.
 The bridge repeat passed AC-4/5/6. Ryzen 9 5900X, load 15.9, oha -c 500 -z 30s -w, three runs, 119,518 req/s, 6.26× Express, zero errors and -0.5% RSS drift. The prior run at load 17.0 missed AC-5 with a 13.7% drop.
+
+## 2026-12-11 — RX-37 worker lane selection
+
+- 2026-12-11 (agent) Use the measured one-core crossover per isolate. Only a pool with at least one isolate per available CPU changes lanes. The supervisor passes the pool size to workers because each child reports only one local isolate. Keep static, compression, TLS, unsupported platforms and forced lanes under the existing rules.
+- 2026-12-11 (agent) Paired probe on i7-1360P, workers 4, CPUs 0–3, client 8–11, oha -c 100 -z 5s, five pairs. Libuv vs Tokio gained 1.642× on JSON (load 11.86) and 1.203× on hello (load 12.09). JSON p99 rose from 1.93 to 8.15 ms. Repeating with client CPUs 4–7 as in workloads.sh, three pairs at load 8.73 gave 2.308× with p99 2.01 → 1.82 ms. Adding -q 100000 at load 8.46 gave 1.02 → 0.47 ms.
+- 2026-12-11 (agent) Before the change the four-isolate fixture with four simulated CPUs started Tokio. After, real HTTP requests across four threads showed no Tokio runtime at four CPUs, one runtime at eight CPUs, and the expected forced lanes. Lane and worker suites passed 19/19 under taskset -c 0-3. Compatibility passed 1261/1261, loop fairness maxGap 21 ms.
