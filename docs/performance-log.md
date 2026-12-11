@@ -156,3 +156,21 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 
 - Integration suites after rebase onto `e5925d0`: `npm run check` (`12/12` `cargo test --lib`, `201` Tokio / `15` `uv` / `137` Express pass, `0` fail) + `npm run build` release build clean.
 
+### 2026-12-10: PRD-RX-27 — flat dispatch arguments and header-name bloom: KEEP
+- Host: laptop `13th Gen Intel(R) Core(TM) i7-1360P` (4 P + 8 E cores), Node v24.22.1, `oha 1.17.0 -c 100 -z 5s`, release `.node`, `MODE=pin bench/ab.sh` (server on cpu 0, `oha` on cpus 8-11), 5 interleaved rounds, median of the paired same-round ratios, baseline = main before this change. Laptop numbers screen the change; they are not official sweep numbers.
+- Napi crossings per request (wrapper on `Request.prototype`, 100 requests): `hello` 5 (`method`, `url`, 2x `header`, `reply`) -> 1 (`reply`); `json-post` 6 -> 4; `realistic-stack` 21 -> 8.
+- CPU profile (`node --cpu-prof`, `uv` lane, `hello`): self time in the `lib/panic.js` guard wrapper (all napi calls and their native time) 23.3% -> 11.8%. The remaining crossing is `reply`.
+
+| Row | Lane | base req/s | RX-27 req/s | paired ratio |
+|---|---|---|---|---|
+| `hello` | `uv` | 75,378 | 80,689 | **1.070x** |
+| `hello` | `tokio` | 72,527 | 78,620 | **1.096x** |
+| `realistic-stack` | `uv` | 24,286 | 26,147 | **1.083x** |
+| `realistic-stack` | `tokio` | 20,768 | 22,833 | **1.099x** |
+| `json-post` | `uv` | 53,339 | 54,885 | 1.028x |
+| `json-post` | `tokio` | 50,467 | 51,242 | 1.015x |
+| `api` | `uv` | 15,370 | 15,620 | 1.019x |
+| `api` | `tokio` | 22,090 | 22,286 | 1.008x |
+
+- Rejected (laptop A/B, same method): fixed-arity `guard()` 0.978x `hello` `uv`; `Request.replyText` 1.006x / 0.973x / 0.988x; `latin1` url (wrong for non-ASCII bytes). Dropped by triage: `Request.bodyText` (+4.6% / +7.8% `json-post`), the JSON path belongs to the jsonapi lane.
+- Desktop (Ryzen 9 5900X) `ab.sh` runs during this work saw machine load 37 to 48 from other lanes (`hello` `uv` pinned: 3,363 vs 3,502 req/s): unusable, not recorded as evidence.

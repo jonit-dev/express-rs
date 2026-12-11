@@ -123,7 +123,7 @@ test('a body that never arrives does not hold the request forever', { skip: isEx
   server.addBody({ types: ['application/json'], limit: 1000 })
   const { drive } = require('../../lib/batch.js')
   const run = (batch) => {
-    for (const h of batch) h.reply(200, 'content-type:text/plain', 'ok')
+    for (let i = 0; i < batch.length; i += 5) batch[i].reply(200, 'content-type:text/plain', 'ok') // flat batch, stride 5
   }
   const queue = server.setFallback((batch) => drive(queue, run, batch))
   const { port } = server.listen(0, '127.0.0.1')
