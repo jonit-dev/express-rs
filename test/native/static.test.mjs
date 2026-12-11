@@ -95,3 +95,19 @@ test('AC-2: traversal paths return 403 or 404 and never read outside the root', 
     await s.close()
   }
 })
+
+test('only listeners serving native files receive a MIME table, once across mounts', { skip: isExpress }, async (t) => {
+  const { RustServer, UvServer } = createRequire(import.meta.url)('../../index.js')
+  const server = process.env.LANE === 'uv' ? UvServer : RustServer
+  if (!server) return t.skip('lane unavailable')
+  const types = t.mock.method(server.prototype, 'setMimeTypes')
+  const app = express()
+  app.use(express.json())
+  app.get('/ping', (_req, res) => res.json({ ok: true }))
+  const api = await start(app)
+  await api.close()
+  assert.equal(types.mock.callCount(), 0)
+  const files = await start(makeApp().app)
+  await files.close()
+  assert.equal(types.mock.callCount(), 1)
+})
