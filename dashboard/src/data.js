@@ -63,7 +63,8 @@ export function concurrencyLabel(key) {
     const n = Number(match[1])
     return n === 1 ? '1 core pinned' : `${n} cores pinned`
   }
-  return 'unpinned default'
+  const note = /-pure$/.test(key ?? '') ? ' · closure-free handler (route lowering applies on express-rs)' : ''
+  return `unpinned default${note}`
 }
 
 // A run is "loaded" when the 1-minute load average was at least half the thread count.
