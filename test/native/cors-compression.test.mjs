@@ -101,3 +101,52 @@ test('fixed origin with credentials sets Vary: Origin', async () => {
     await s.close()
   }
 })
+
+test('a fixed-origin cors() sets its headers on a simple request and merges an earlier Vary', async () => {
+  for (const [options, allow, vary] of [
+    [undefined, '*', 'Accept'],
+    [{ origin: 'https://fixed.example' }, 'https://fixed.example', 'Accept, Origin'],
+  ]) {
+    const app = express()
+    app.use((req, res, next) => {
+      res.setHeader('Vary', 'Accept')
+      next()
+    })
+    app.use(cors(options))
+    app.post('/p', (req, res) => res.json({ ok: true }))
+    const s = await start(app)
+    try {
+      const r = await get(s.base, '/p', { method: 'POST', headers: { origin: 'https://other.example' } })
+      assert.equal(r.status, 200)
+      assert.equal(r.headers['access-control-allow-origin'], allow)
+      assert.equal(r.headers.vary, vary)
+    } finally {
+      await s.close()
+    }
+  }
+})
+
+// Only the Rust-backed request reads its headers lazily; real express's cors always reads `origin`.
+test('a fixed-origin cors() does not read the request origin header', { skip: isExpress }, async () => {
+  const reads = []
+  const app = express()
+  app.use((req, res, next) => {
+    req.headers = new Proxy(req.headers, {
+      get(t, k) {
+        reads.push(k)
+        return Reflect.get(t, k)
+      },
+    })
+    next()
+  })
+  app.use(cors())
+  app.get('/p', (req, res) => res.end('ok'))
+  const s = await start(app)
+  try {
+    const r = await get(s.base, '/p', { headers: { origin: 'https://other.example' } })
+    assert.equal(r.headers['access-control-allow-origin'], '*')
+    assert.ok(!reads.includes('origin'), `read headers: ${reads}`)
+  } finally {
+    await s.close()
+  }
+})

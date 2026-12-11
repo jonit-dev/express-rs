@@ -265,6 +265,22 @@ impl RequestParts {
     })
   }
 
+  /// A plain `application/json` request, as body-parser's default `type` reads it: type lower-cased with spaces
+  /// removed is `application/json` or `application/json;charset=utf-8`, and the body is not content-encoded.
+  fn is_utf8_json(&self) -> bool {
+    let encoded = self
+      .header("content-encoding")
+      .is_some_and(|v| !v.eq_ignore_ascii_case("identity"));
+    let essence = self
+      .header("content-type")
+      .map(|v| v.to_ascii_lowercase().replace(' ', ""));
+    !encoded
+      && matches!(
+        essence.as_deref(),
+        Some("application/json" | "application/json;charset=utf-8")
+      )
+  }
+
   fn headers(&self) -> Vec<String> {
     let extra_host = (self.version == hyper::Version::HTTP_2 && !self.has_host())
       .then(|| self.uri.authority())
@@ -471,6 +487,20 @@ impl Request {
       .take()
       .map(|b| BufferSlice::copy_from(env, b))
       .transpose()
+  }
+
+  /// The buffered body as text, once, for `express.json()`'s default type: one FFI call in place of
+  /// `header('content-type')` + `takeBody()` + `toString()`. None, with nothing consumed, when there is no buffered
+  /// body, it is over `limit` bytes, it is not a plain utf-8 `application/json` body, or it is not valid utf-8.
+  #[napi(catch_unwind)]
+  pub fn take_json(&mut self, limit: f64) -> Option<String> {
+    let body = self.prebuffered.as_ref()?;
+    if body.len() as f64 > limit || !self.parts.is_utf8_json() {
+      return None;
+    }
+    let text = std::str::from_utf8(body).ok()?.to_owned();
+    self.prebuffered = None;
+    Some(text)
   }
 
   /// True when the request has no body left to read.
