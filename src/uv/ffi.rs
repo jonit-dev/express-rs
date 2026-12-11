@@ -13,6 +13,7 @@ use std::{
 pub type Handle = c_void;
 pub type Req = c_void;
 
+pub const UV_RUN_NOWAIT: c_int = 2;
 pub const UV_ASYNC: c_int = 1;
 pub const UV_TCP: c_int = 12;
 pub const UV_TIMER: c_int = 13;
@@ -77,6 +78,7 @@ extern "C" {
   pub fn uv_try_write(h: *mut Handle, bufs: *const Buf, n: u32) -> c_int;
   pub fn uv_shutdown(r: *mut Req, h: *mut Handle, cb: ShutdownCb) -> c_int;
   pub fn uv_close(h: *mut Handle, cb: CloseCb);
+  pub fn uv_run(lp: *mut c_void, mode: c_int) -> c_int;
   pub fn uv_ref(h: *mut Handle);
   pub fn uv_unref(h: *mut Handle);
   pub fn uv_async_init(lp: *mut c_void, h: *mut Handle, cb: AsyncCb) -> c_int;

@@ -45,7 +45,7 @@ function get(port, path) {
         res.on('data', (c) => {
           body += c
         })
-        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(body) }))
+        res.on('end', () => resolve({ status: res.statusCode, body: res.statusCode === 200 ? JSON.parse(body) : body }))
       })
       .on('error', reject)
   })
@@ -129,6 +129,27 @@ test('a worker that dies makes the main server emit one error, not two', opts, a
   await app.exited
   assert.equal(app.out().match(/^error /gm)?.length, 3, 'one error per crashed worker (3), none twice')
 })
+
+// audit napi-unsafe-1: a worker that died left its SO_REUSEPORT listener on the shared Tokio pool, which kept taking a
+// share of the connections and answered 503. A dead worker must stop accepting, so the survivors answer everything.
+for (const lane of ['tokio', 'uv']) {
+  test(`a dead worker stops accepting: no 503 from a zombie listener (${lane} lane)`, opts, async (t) => {
+    if (win) return t.skip('workers run on one isolate on Windows')
+    const app = boot({ LANE: lane })
+    t.after(() => app.child.kill())
+    const port = await app.ready
+    const dead = () => app.out().match(/^error /gm)?.length ?? 0
+    for (let i = 0; i < 400 && dead() < 3; i++) {
+      await get(port, '/die').catch(() => {}) // a connection queued on a dying worker is reset: expected
+      await new Promise((r) => setTimeout(r, 30))
+    }
+    assert.equal(dead(), 3, `every worker died: ${app.out()}`)
+    await new Promise((r) => setTimeout(r, 300)) // let the last thread finish dying
+    const statuses = new Set()
+    for (let i = 0; i < 100; i++) statuses.add((await get(port, '/tid')).status)
+    assert.deepEqual([...statuses], [200], 'only the live main isolate is left, and it answers every connection')
+  })
+}
 
 test('close() right after listen() never emits listening afterwards, and leaves no worker behind', opts, async (t) => {
   if (win) return t.skip('the single-isolate fallback emits listening on the next tick, as before RX-28')

@@ -476,22 +476,23 @@ impl RustServer {
 
   /// Binds synchronously and returns the bound address.
   #[napi(catch_unwind)]
-  pub fn listen(&mut self, port: u32, host: Option<String>, reuse_port: Option<bool>) -> Result<ListenInfo> {
-    self.bind_and_serve(port, host, reuse_port.unwrap_or(false), None)
+  pub fn listen(&mut self, env: Env, port: u32, host: Option<String>, reuse_port: Option<bool>) -> Result<ListenInfo> {
+    self.bind_and_serve(env, port, host, reuse_port.unwrap_or(false), None)
   }
 
   /// Validates TLS credentials, binds synchronously, and serves HTTPS / HTTP/2 via ALPN.
   #[napi(catch_unwind)]
-  pub fn listen_tls(&mut self, port: u32, host: Option<String>, tls: TlsSpec) -> Result<ListenInfo> {
+  pub fn listen_tls(&mut self, env: Env, port: u32, host: Option<String>, tls: TlsSpec) -> Result<ListenInfo> {
     if self.shared.is_some() {
       return Err(Error::from_reason("already listening"));
     }
     let acceptor = tls::build_acceptor(&tls).map_err(Error::from_reason)?;
-    self.bind_and_serve(port, host, false, Some(acceptor))
+    self.bind_and_serve(env, port, host, false, Some(acceptor))
   }
 
   fn bind_and_serve(
     &mut self,
+    env: Env,
     port: u32,
     host: Option<String>,
     reuse_port: bool,
@@ -522,6 +523,14 @@ impl RustServer {
       upgrade: OnceLock::new(),
     });
     let life = Arc::new(Lifecycle::default());
+    // The accept loop lives on the shared Tokio pool, not on this isolate: when a worker thread dies (RX-28) it must stop
+    // accepting, or its SO_REUSEPORT socket keeps taking connections it can only answer with 503 (audit napi-unsafe-1).
+    let weak = Arc::downgrade(&life);
+    env.add_env_cleanup_hook(weak, |weak| {
+      if let Some(life) = weak.upgrade() {
+        life.stop.send_replace(true);
+      }
+    })?;
     let (closed_tx, closed_rx) = mpsc::channel();
     let listener = {
       let _guard = runtime().enter();
@@ -604,6 +613,8 @@ fn to_matchit(path: &str) -> String {
 }
 
 const MAX_HEAD: usize = 16 * 1024;
+/// Pause after a failed `accept()` (out of descriptors): no spin, and new connections flow again once some free up.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(10);
 
 async fn accept_loop(
   listener: tokio::net::TcpListener,
@@ -614,19 +625,31 @@ async fn accept_loop(
 ) {
   let mut stop = life.stop.subscribe();
   loop {
-    tokio::select! {
+    let accepted = tokio::select! {
       biased; // once stop is set, no further connection is accepted
       _ = stop.wait_for(|s| *s) => break,
-      accepted = listener.accept() => {
-        let Ok((stream, peer)) = accepted else { continue };
-        let _ = stream.set_nodelay(true);
-        life.live.send_modify(|n| *n += 1);
-        if let Some(acc) = acceptor.clone() {
-          tokio::spawn(serve_tls(stream, peer, shared.clone(), life.clone(), acc));
-        } else {
-          tokio::spawn(serve_plain(stream, peer, shared.clone(), life.clone()));
+      accepted = listener.accept() => accepted,
+    };
+    let (stream, peer) = match accepted {
+      Ok(conn) => conn,
+      Err(e) => {
+        // EMFILE / ENFILE keep failing at once while the backlog holds a connection: back off, as hyper-util does
+        // (the stop signal waits at most this long). A connection that died before accept is not a resource error.
+        if !matches!(
+          e.kind(),
+          io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset
+        ) {
+          tokio::time::sleep(ACCEPT_BACKOFF).await;
         }
+        continue;
       }
+    };
+    let _ = stream.set_nodelay(true);
+    life.live.send_modify(|n| *n += 1);
+    if let Some(acc) = acceptor.clone() {
+      tokio::spawn(serve_tls(stream, peer, shared.clone(), life.clone(), acc));
+    } else {
+      tokio::spawn(serve_plain(stream, peer, shared.clone(), life.clone()));
     }
   }
   drop(listener);
@@ -965,6 +988,9 @@ async fn handle(
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
   let (parts, body) = req.into_parts();
+  if let Some(res) = refuse_method(&parts) {
+    return Ok(left(res));
+  }
   if let (Some(up), Some(slot)) = (shared.upgrade.get(), &handoff) {
     if upgrade::is_upgrade(&parts) {
       return Box::pin(serve_upgrade(&shared, up, slot, active, parts, peer)).await;
@@ -1275,6 +1301,30 @@ pub(crate) fn plain(status: StatusCode, msg: &'static str) -> Response<Full<Byte
     HeaderValue::from_static("text/plain; charset=utf-8"),
   );
   res
+}
+
+/// Node's `http.METHODS` (llhttp). Anything else, lower case included, gets 400 there before any JS runs.
+#[rustfmt::skip]
+const NODE_METHODS: &[&str] = &[
+  "ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "HEAD", "LINK", "LOCK", "M-SEARCH", "MERGE", "MKACTIVITY",
+  "MKCALENDAR", "MKCOL", "MOVE", "NOTIFY", "OPTIONS", "PATCH", "PROPFIND", "PROPPATCH", "PURGE", "PUT", "QUERY",
+  "REBIND", "REPORT", "SEARCH", "SOURCE", "SUBSCRIBE", "TRACE", "UNBIND", "UNLINK", "UNLOCK", "UNSUBSCRIBE",
+];
+
+/// The 400 for an HTTP/1 request method Node would refuse (express-drift-4). `None` for every method Node accepts.
+pub(crate) fn refuse_method(parts: &hyper::http::request::Parts) -> Option<Response<Full<Bytes>>> {
+  let m = &parts.method;
+  if parts.version == hyper::Version::HTTP_2 || *m == Method::GET || *m == Method::POST {
+    return None;
+  }
+  if NODE_METHODS.contains(&m.as_str()) {
+    return None;
+  }
+  let mut res = plain(StatusCode::BAD_REQUEST, "Bad Request");
+  res
+    .headers_mut()
+    .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
+  Some(res)
 }
 
 #[cfg(test)]
