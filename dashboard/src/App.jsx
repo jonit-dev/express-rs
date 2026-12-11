@@ -1,6 +1,21 @@
 import { useEffect, useState } from 'react'
-import { EqualCoreCard, Legend, WorkloadCard } from './bars.jsx'
-import { BASELINE_LABELS, BASELINES, isLoaded, latestOf, runs, runsOf, shortCpu, speedupVs, TARGETS } from './data.js'
+import { EqualCoreCard, Legend, Scoreboard, WorkloadCard } from './bars.jsx'
+import {
+  BASELINE_LABELS,
+  BASELINES,
+  equalCoreCriteria,
+  friendlyName,
+  isLoaded,
+  latestOf,
+  runs,
+  runsOf,
+  shortCpu,
+  speedup,
+  speedupVs,
+  sseCriteria,
+  TARGETS,
+  workloadCriteria,
+} from './data.js'
 import { HistoryChart } from './history.jsx'
 import {
   CompatTile,
@@ -108,6 +123,18 @@ function presentTargets(run, bridge) {
   )
 }
 
+// Every criterion shown on the page (all workloads, equal-core, bridge, TLS) and the express-rs vs express gate.
+function scoreInputs(run, bridge, tls) {
+  const rows = [...(run?.workloads ?? []), ...(bridge?.workloads ?? []), ...(tls?.workloads ?? [])]
+  const criteria = [
+    ...rows.flatMap(workloadCriteria),
+    ...(run?.equalCore ? equalCoreCriteria(run.equalCore) : []),
+    ...sseCriteria(run?.sse),
+  ]
+  const gate = rows.filter((w) => speedup(w) != null).map((w) => ({ name: friendlyName(w), x: speedup(w) }))
+  return { criteria: criteria.filter((c) => c.rows.some((r) => r.win)), gate }
+}
+
 export default function App() {
   const workloadRuns = runsOf('workloads')
   const [picked, setPicked] = useState(Math.max(0, workloadRuns.length - 1))
@@ -119,10 +146,17 @@ export default function App() {
   const history = runs.filter((r) => r.workloads?.some((w) => BASELINES.some((b) => speedupVs(w, b) != null)))
   const activeHistory = history.filter((r) => r.workloads?.some((w) => speedupVs(w, baseline) != null))
   const targets = presentTargets(run, bridge)
+  const score = scoreInputs(run, bridge, tls)
   return (
     <>
       <Header workloadRuns={workloadRuns} picked={picked} onPick={setPicked} />
       <main>
+        {run && (
+          <section aria-labelledby="h-score">
+            <h2 id="h-score">Who wins each criterion</h2>
+            <Scoreboard {...score} />
+          </section>
+        )}
         {run && (
           <section className="grid kpis" aria-label="Key performance indicators">
             <Hero run={run} />

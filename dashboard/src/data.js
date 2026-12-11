@@ -74,3 +74,93 @@ export const fmtMs = (n) => (n == null ? 'n/r' : `${n.toFixed(1)} ms`)
 export const fmtX = (n) => (n == null ? 'n/r' : `${n.toFixed(2)}x`)
 export const fmtMb = (n) => (n == null ? 'n/r' : `${Math.round(n).toLocaleString('en-US')} MiB`)
 export const shortCpu = (cpu) => (cpu ? cpu.replace(/^AMD |Intel\(R\) |\(TM\)| \d+-Core Processor/g, '') : 'cpu n/r')
+
+// ---- Winners: one "criterion" is one metric on one workload, compared across the targets that have a value.
+const METRICS = {
+  rps: { title: 'Requests per second', short: 'RPS', hint: 'higher is better', high: true, fmt: fmtInt },
+  p99: { title: 'p99 latency', short: 'p99', hint: 'lower is better', high: false, fmt: fmtMs },
+  rss: { title: 'Resident memory (RSS)', short: 'RSS', hint: 'lower is better', high: false, fmt: fmtMb },
+  gib: { title: 'RPS per GiB RSS', short: 'RPS/GiB', hint: 'higher is better', high: true, fmt: fmtInt },
+}
+export const METRIC_KEYS = Object.keys(METRICS)
+export const metricOf = (id) => METRICS[id]
+
+// Adds win (ties share it) and rank (1 + number of strictly better values) to rows that have a value.
+export function rankRows(rows, high) {
+  const vals = rows.map((r) => r.value).filter((v) => v != null)
+  if (vals.length < 2) return rows.map((r) => ({ ...r, win: false, rank: null }))
+  const best = high ? Math.max(...vals) : Math.min(...vals)
+  const better = (v, o) => (high ? v > o : v < o)
+  return rows.map((r) => ({
+    ...r,
+    win: r.value === best,
+    rank: r.value == null ? null : 1 + vals.filter((v) => better(v, r.value)).length,
+  }))
+}
+
+const make = (metric, rows) => ({ metric, ...METRICS[metric], rows: rankRows(rows, METRICS[metric].high) })
+
+export function workloadCriteria(w) {
+  const present = TARGETS.filter((t) => w[t.key] != null)
+  const pick = { rps: (s) => s.rps, p99: (s) => s.p99Ms, rss: rssOf }
+  return Object.entries(pick)
+    .filter(([, f]) => present.some((t) => f(w[t.key]) != null))
+    .map(([m, f]) =>
+      make(
+        m,
+        present.map((t) => ({ ...t, value: f(w[t.key]) ?? null })),
+      ),
+    )
+}
+
+export function equalCoreCriteria(eq) {
+  const rows = [
+    { key: 'expressRs', bar: 'rs', name: 'express-rs', s: eq.expressRs, gib: eq.expressRsRpsPerGib },
+    { key: 'fulmine', bar: 'fulmine', name: `fulmine (${eq.cores}w)`, s: eq.fulmineCluster, gib: eq.fulmineRpsPerGib },
+    ...(eq.go ? [{ key: 'go', bar: 'go', name: 'Go net/http', s: eq.go, gib: eq.goRpsPerGib }] : []),
+  ].filter((r) => r.s != null)
+  const col = (f) => rows.map((r) => ({ ...r, value: f(r) ?? null }))
+  return [
+    make(
+      'gib',
+      col((r) => r.gib),
+    ),
+    make(
+      'rps',
+      col((r) => r.s.rps),
+    ),
+    make(
+      'rss',
+      col((r) => r.s.rssMb),
+    ),
+  ]
+}
+
+// SSE idle streams: held RSS per target (lower is better).
+export function sseCriteria(sse) {
+  const rows = sse?.rows ?? {}
+  const keys = { express: 'express', expressRs: 'express-rs', fulmine: 'fulmine', go: 'go' }
+  const present = TARGETS.filter((t) => rows[keys[t.key]]?.heldRssMb != null)
+  return present.length
+    ? [
+        make(
+          'rss',
+          present.map((t) => ({ ...t, value: rows[keys[t.key]].heldRssMb })),
+        ),
+      ]
+    : []
+}
+
+export const ordinal = (n) => ['', '1st', '2nd', '3rd', '4th'][n]
+
+// wins[targetKey][metric] and wins[targetKey].total over a flat list of criteria.
+export function tally(criteria) {
+  const wins = Object.fromEntries(TARGETS.map((t) => [t.key, { total: 0 }]))
+  for (const c of criteria)
+    for (const r of c.rows)
+      if (r.win) {
+        wins[r.key][c.metric] = (wins[r.key][c.metric] ?? 0) + 1
+        wins[r.key].total += 1
+      }
+  return wins
+}

@@ -1,23 +1,43 @@
-import { concurrencyLabel, fmtInt, fmtMb, fmtMs, fmtX, friendlyName, rssOf, speedupVs, TARGETS } from './data.js'
-import { Prov } from './parts.jsx'
+import {
+  concurrencyLabel,
+  equalCoreCriteria,
+  fmtX,
+  friendlyName,
+  METRIC_KEYS,
+  metricOf,
+  ordinal,
+  speedupVs,
+  TARGETS,
+  tally,
+  workloadCriteria,
+} from './data.js'
+import { Prov, Status } from './parts.jsx'
 
-// Horizontal bars sharing one scale across up to 4 targets.
-export function BarGroup({ title, hint, rows, fmt }) {
-  const max = Math.max(...rows.map((r) => r.value ?? 0), 0)
+// Winner tag: trophy for the best value (ties share it); express-rs also shows its own rank when it loses.
+function RankTag({ row }) {
+  if (row.win) return <span className="rank rank--win">🏆 BEST</span>
+  if (row.key === 'expressRs' && row.rank) return <span className="rank">{ordinal(row.rank)}</span>
+  return <span />
+}
+
+// Horizontal bars sharing one scale across up to 4 targets. Rows come from rankRows (win, rank).
+export function BarGroup({ c }) {
+  const max = Math.max(...c.rows.map((r) => r.value ?? 0), 0)
   return (
     <figure className="barpair">
       <figcaption>
-        {title} <span className="hint">{hint}</span>
+        {c.title} <span className="hint">{c.hint}</span>
       </figcaption>
-      {rows.map((r) => (
-        <div className="bar-row" key={r.key} title={`${r.name}: ${fmt(r.value)}`}>
+      {c.rows.map((r) => (
+        <div className={`bar-row ${r.win ? 'bar-row--win' : ''}`} key={r.key} title={`${r.name}: ${c.fmt(r.value)}`}>
           <span className="bar-name">{r.name}</span>
           <span className="bar-track">
             {r.value != null && max > 0 && (
               <span className={`bar bar--${r.bar}`} style={{ width: `${(r.value / max) * 100}%` }} />
             )}
           </span>
-          <span className="bar-val">{fmt(r.value)}</span>
+          <span className="bar-val">{c.fmt(r.value)}</span>
+          <RankTag row={r} />
         </div>
       ))}
     </figure>
@@ -38,10 +58,6 @@ function CardBadges({ w }) {
 }
 
 export function WorkloadCard({ w, run }) {
-  const present = TARGETS.filter((t) => w[t.key] != null)
-  const metricRows = (pick) => present.map((t) => ({ ...t, value: pick(w[t.key]) }))
-  const hasP99 = present.some((t) => w[t.key]?.p99Ms != null)
-  const hasRss = present.some((t) => rssOf(w[t.key]) != null)
   const staticNote = w.key === 'static-br' || w.key === 'static-gzip'
   return (
     <article className="card compare">
@@ -52,9 +68,9 @@ export function WorkloadCard({ w, run }) {
         </div>
         <CardBadges w={w} />
       </header>
-      <BarGroup title="Requests per second" hint="higher is better" rows={metricRows((s) => s.rps)} fmt={fmtInt} />
-      {hasP99 && <BarGroup title="p99 latency" hint="lower is better" rows={metricRows((s) => s.p99Ms)} fmt={fmtMs} />}
-      {hasRss && <BarGroup title="Resident memory (RSS)" hint="lower is better" rows={metricRows(rssOf)} fmt={fmtMb} />}
+      {workloadCriteria(w).map((c) => (
+        <BarGroup key={c.metric} c={c} />
+      ))}
       {staticNote && (
         <p className="caption">
           express-rs uses its built-in mtime-validated encoded static cache; others use standard static + compression.
@@ -67,11 +83,6 @@ export function WorkloadCard({ w, run }) {
 
 export function EqualCoreCard({ eq, run }) {
   if (!eq) return null
-  const rows = [
-    { key: 'expressRs', bar: 'rs', name: 'express-rs', s: eq.expressRs, gib: eq.expressRsRpsPerGib },
-    { key: 'fulmine', bar: 'fulmine', name: `fulmine (${eq.cores}w)`, s: eq.fulmineCluster, gib: eq.fulmineRpsPerGib },
-    ...(eq.go ? [{ key: 'go', bar: 'go', name: 'Go net/http', s: eq.go, gib: eq.goRpsPerGib }] : []),
-  ].filter((r) => r.s != null)
   const vf = eq.fulmineRpsPerGib ? eq.expressRsRpsPerGib / eq.fulmineRpsPerGib : null
   const vg = eq.goRpsPerGib ? eq.expressRsRpsPerGib / eq.goRpsPerGib : null
   return (
@@ -88,26 +99,70 @@ export function EqualCoreCard({ eq, run }) {
           {vg != null && <span className="badge badge--go">{fmtX(vg)} RPS/GiB vs Go</span>}
         </div>
       </header>
-      <BarGroup
-        title="RPS per GiB RSS"
-        hint="higher is better"
-        rows={rows.map((r) => ({ ...r, value: r.gib }))}
-        fmt={fmtInt}
-      />
-      <BarGroup
-        title="Requests per second"
-        hint="higher is better"
-        rows={rows.map((r) => ({ ...r, value: r.s.rps }))}
-        fmt={fmtInt}
-      />
-      <BarGroup
-        title="Resident memory (RSS)"
-        hint="lower is better"
-        rows={rows.map((r) => ({ ...r, value: r.s.rssMb }))}
-        fmt={fmtMb}
-      />
+      {equalCoreCriteria(eq).map((c) => (
+        <BarGroup key={c.metric} c={c} />
+      ))}
       <Prov run={run} />
     </article>
+  )
+}
+
+// Who wins each criterion, how many each target wins, and the owner gate (express-rs vs express >= 1.00x).
+export function Scoreboard({ criteria, gate }) {
+  const wins = tally(criteria)
+  const cols = METRIC_KEYS.filter((m) => criteria.some((c) => c.metric === m))
+  const rows = TARGETS.filter((t) => criteria.some((c) => c.rows.some((r) => r.key === t.key))).sort(
+    (a, b) => wins[b.key].total - wins[a.key].total,
+  )
+  const top = (m) => Math.max(...rows.map((t) => wins[t.key][m] ?? 0))
+  const fails = gate.filter((g) => g.x < 1)
+  return (
+    <div className="card scoreboard">
+      <div className="score-chips">
+        {rows.map((t) => (
+          <span key={t.key} className={`score-chip ${wins[t.key].total === top('total') ? 'is-top' : ''}`}>
+            <i className={`sw sw--${t.bar}`} />
+            {t.short} <b>{wins[t.key].total}</b>
+            {wins[t.key].total === top('total') && ' 🏆'}
+          </span>
+        ))}
+        <span className="score-of">of {criteria.length} criteria (ties count for each winner)</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Wins by metric</th>
+            {cols.map((m) => (
+              <th key={m}>
+                {metricOf(m).short} <span className="hint">{metricOf(m).high ? 'high' : 'low'}</span>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((t) => (
+            <tr key={t.key}>
+              <td>
+                <i className={`sw sw--${t.bar}`} /> {t.name}
+              </td>
+              {cols.map((m) => {
+                const n = wins[t.key][m] ?? 0
+                const of = criteria.filter((c) => c.metric === m).length
+                return (
+                  <td key={m} className={n > 0 && n === top(m) ? 'score-top' : ''}>
+                    {n}/{of}
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <Status level={fails.length ? 'bad' : 'ok'}>
+        Owner gate, express-rs vs express at least 1.00x: {gate.length - fails.length}/{gate.length} pass
+        {fails.length ? ` · below 1.00x: ${fails.map((g) => `${g.name} ${fmtX(g.x)}`).join(', ')}` : ''}
+      </Status>
+    </div>
   )
 }
 
