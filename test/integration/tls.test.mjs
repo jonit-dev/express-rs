@@ -99,7 +99,9 @@ test('AC-1: supports cert chains, PKCS#8, RSA PKCS#1, EC SEC1, Buffer inputs, an
   for (const [label, tls] of cases) {
     const server = await listenTls(makeInfoApp(), tls)
     try {
-      const r = await httpsGet(server.address().port, '/info')
+      const r = await httpsGet(server.address().port, '/info').catch((e) => {
+        throw new Error(`${label}: ${e.message}`, { cause: e })
+      })
       assert.equal(r.status, 200, label)
       assert.equal(JSON.parse(r.body).protocol, 'https', label)
     } finally {
@@ -273,7 +275,7 @@ test('headersTimeout closes a stalled TLS handshake on time', { skip: isExpress 
     const t0 = performance.now()
     await new Promise((resolve) => sock.once('close', resolve))
     const ms = performance.now() - t0
-    assert.ok(ms >= 150 && ms <= 500, `stalled TLS closed after ${ms.toFixed(0)} ms`)
+    assert.ok(ms >= 150 && ms <= (process.env.CI ? 1000 : 500), `stalled TLS closed after ${ms.toFixed(0)} ms`)
   } finally {
     sock.destroy()
     await closeServer(server)

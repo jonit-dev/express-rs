@@ -9,5 +9,5 @@
     "types": ["node"],
     "paths": { "express-rs": ["../.."] }
   },
-  "files": ["fixture.ts"]
+  "files": ["fixture.ts", "inject.ts"]
 }

@@ -53,10 +53,12 @@ use self::{
 use crate::{
   conn::{Active, ConnState, Deadline, Timeouts},
   native::{
+    cache::{CacheStage, ResponseCache},
     compress::{self, Choice, CompressSpec, Compressor, Plan},
     cors::CorsSpec,
+    rate_limit::RateLimiter,
     static_files::{StaticSpec, StaticStage},
-    Stage,
+    Inline, Stage,
   },
   panic,
   raw_stream::StreamHandoff,
@@ -403,6 +405,16 @@ impl Service<hyper::Request<Incoming>> for Svc {
   }
 }
 
+/// Replies that need no JS: Tier 0 (not once a library owns `'request'`), then the inline native stages.
+fn answer_without_js(server: &Server, parts: &Parts, ip: std::net::IpAddr) -> Option<Response<Full<Bytes>>> {
+  let tier0 = if server.bypass_tier0.get() {
+    None
+  } else {
+    server.tier0.answer(parts)
+  };
+  tier0.or_else(|| server.native.answer_inline(parts, ip))
+}
+
 async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Response<ResBody>> {
   let Cx {
     server,
@@ -417,10 +429,8 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
   if !server.upgrade.get().is_null() && upgrade::is_upgrade(&parts) {
     return Box::pin(serve_upgrade(server, handoff, active, parts, *peer)).await;
   }
-  if !server.bypass_tier0.get() {
-    if let Some(res) = server.tier0.answer(&parts) {
-      return Ok(left(res));
-    }
+  if let Some(res) = answer_without_js(server, &parts, peer.ip()) {
+    return Ok(left(res));
   }
   let choice = server.native.compressor().map(|_| Compressor::choose(&parts));
   let (is_h11, req_close, head_req) = StreamFlags::from_parts(&parts);
@@ -694,6 +704,18 @@ impl UvServer {
   #[napi(catch_unwind)]
   pub fn add_compress(&mut self, spec: CompressSpec) {
     self.native.stages.push(Stage::Compress(Compressor::new(spec)));
+  }
+
+  /// Appends a native `express.rateLimit()` stage (RX-19): it answers on the V8 thread, before the stages above.
+  #[napi(catch_unwind)]
+  pub fn add_rate_limit(&mut self, limiter: &RateLimiter, message: String, etag: String) -> Result<()> {
+    self.native.add_rate_limit(limiter, &message, &etag)
+  }
+
+  /// Appends a native `express.cache()` stage (RX-19).
+  #[napi(catch_unwind)]
+  pub fn add_cache(&mut self, cache: &ResponseCache) {
+    self.native.inline.push(Inline::Cache(CacheStage::new(cache)));
   }
 
   /// `ext\ttype` lines; native static responses use them for Content-Type.

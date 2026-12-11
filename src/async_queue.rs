@@ -1,34 +1,51 @@
-//! RX-23 Layer 3 queue: many producer threads push, the V8 thread drains a whole batch per wake.
-//! A push wakes the consumer only when the queue was empty, so a burst of requests costs one wake
-//! (one JS entry) and a lone request costs one wake too: nothing waits for a batch to fill.
+//! RX-23 Layer 3 queue: many producer threads push, the V8 thread takes a whole batch per wake.
+//! Single flight: a push wakes the consumer only when the consumer is idle. The consumer stays busy
+//! (no more wakes) until a `take` finds the queue empty, so JS pulls the next batch itself on the next
+//! event-loop turn. One wake per idle period keeps Node's TSFN from re-running inside the poll phase.
 use std::sync::Mutex;
 
 use crate::panic;
 
+struct State<T> {
+  items: Vec<T>,
+  idle: bool,
+}
+
 pub struct AsyncQueue<T> {
-  items: Mutex<Vec<T>>,
+  state: Mutex<State<T>>,
 }
 
 impl<T> Default for AsyncQueue<T> {
   fn default() -> Self {
     Self {
-      items: Mutex::new(Vec::new()),
+      state: Mutex::new(State {
+        items: Vec::new(),
+        idle: true,
+      }),
     }
   }
 }
 
 impl<T> AsyncQueue<T> {
-  /// Queues `item`. True: the queue was empty, so the caller must wake the consumer.
+  /// Queues `item`. True: the consumer was idle, so the caller must wake it.
   pub fn push(&self, item: T) -> bool {
-    let mut items = panic::lock(&self.items);
-    let wake = items.is_empty();
-    items.push(item);
-    wake
+    let mut state = panic::lock(&self.state);
+    state.items.push(item);
+    std::mem::replace(&mut state.idle, false)
   }
 
-  /// Everything queued so far, in push order. The next push after this wakes the consumer again.
-  pub fn drain(&self) -> Vec<T> {
-    std::mem::take(&mut *panic::lock(&self.items))
+  /// Everything queued so far, in push order. An empty result makes the consumer idle: the next push wakes it.
+  pub fn take(&self) -> Vec<T> {
+    let mut state = panic::lock(&self.state);
+    state.idle = state.items.is_empty();
+    std::mem::take(&mut state.items)
+  }
+
+  /// Drops the queue after a failed wake and makes the consumer idle, so a later push wakes again.
+  pub fn reset(&self) -> Vec<T> {
+    let mut state = panic::lock(&self.state);
+    state.idle = true;
+    std::mem::take(&mut state.items)
   }
 }
 
@@ -37,14 +54,26 @@ mod tests {
   use super::*;
 
   #[test]
-  fn wakes_once_per_batch() {
+  fn wakes_once_per_idle_period() {
     let q = AsyncQueue::default();
     assert!(q.push(1));
     assert!(!q.push(2));
-    assert!(!q.push(3));
-    assert_eq!(q.drain(), vec![1, 2, 3]);
-    assert!(q.push(4), "a push after a drain wakes again");
-    assert_eq!(q.drain(), vec![4]);
-    assert!(q.drain().is_empty());
+    assert_eq!(q.take(), vec![1, 2]);
+    assert!(
+      !q.push(3),
+      "busy after a non-empty take: the consumer pulls again itself"
+    );
+    assert_eq!(q.take(), vec![3]);
+    assert!(q.take().is_empty());
+    assert!(q.push(4), "an empty take makes the consumer idle: the next push wakes");
+    assert_eq!(q.take(), vec![4]);
+  }
+
+  #[test]
+  fn reset_rearms_the_wake() {
+    let q = AsyncQueue::default();
+    assert!(q.push(1));
+    assert_eq!(q.reset(), vec![1]);
+    assert!(q.push(2), "a failed wake must not leave the consumer marked busy");
   }
 }

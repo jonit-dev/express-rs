@@ -1,4 +1,5 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "paths": { "express-rs": ["../../node_modules/@types/express"] } }
+  "compilerOptions": { "paths": { "express-rs": ["../../node_modules/@types/express"] } },
+  "files": ["fixture.ts"]
 }

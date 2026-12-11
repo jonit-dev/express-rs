@@ -215,10 +215,9 @@ test('#2: a body abandoned mid-read releases the request handle (regression guar
   try {
     await Promise.all(
       Array.from({ length: 20 }, () =>
-        fetch(`${s.base}/up`, { method: 'POST', body: Buffer.alloc(1024 * 1024) }).then(
-          (r) => r.text(),
-          () => {},
-        ),
+        fetch(`${s.base}/up`, { method: 'POST', body: Buffer.alloc(1024 * 1024) })
+          .then((r) => r.text())
+          .catch(() => {}),
       ),
     )
     let live = -1

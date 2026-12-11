@@ -1,6 +1,6 @@
 # PRD-RX-12 — Native TLS (rustls) and HTTP/2
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Priority:** P2 — raised 2026-12-09: TLS is a workload where `fulmine.js` cannot scale (µWS runs TLS on the JS thread), so it is a direct beat-fulmine row. Most deployments still end TLS at a proxy (ALB, Cloudflare, Nginx). This serves direct-to-origin and internal zero-trust services. It is also a differentiator against `ultimate-express`.
 **Complexity:** 6 (MEDIUM) — 1–5 files (+1), new TLS module (+2), new pinned crates across the build boundary for 7 targets (+2), certificate handling (+1 judged); risk override: HIGH review (security boundary: certificates and private keys).
 **Owner:** Agent
@@ -31,7 +31,7 @@
 - [x] AC-3 [local]: 100 concurrent streams on one h2 connection, including an SSE stream and a 100 MiB download, all complete. RX-07 disconnect fires on `RST_STREAM` for a single stream. proof: `node --test test/integration/h2.test.mjs` — Evidence: `test/integration/h2.test.mjs` passes (100 concurrent streams with 98 JSON POSTs + SSE + 100 MiB stream, `RST_STREAM` disconnect on single stream leaving siblings alive).
 - [x] AC-4 [local]: `server.close()` sends `GOAWAY` and lets open h2 streams finish (RX-09 AC-1 on h2). proof: `node --test test/integration/h2.test.mjs` — Evidence: `test/integration/h2.test.mjs` verifies `GOAWAY` sent immediately on `server.close()`, new streams rejected, and open h2 streams finish before close callback.
 - [x] AC-5 [local]: `oha --http2 -c 100 -z 10s -w` against express-rs TLS vs `express@5.3.0` on `http2.createSecureServer` with the compat API, same certificate. Table recorded with CPU model and flags. proof: `bench/tls.sh` — Evidence: `RECORD=0 bash bench/tls.sh` (Ryzen 9 5900X 12C/24T, load 8.8, Node v24.22.1, `oha --insecure [-http2] -c 100 -z 10s -w`, warm-up `-c 50 -z 2s`, median of 3 runs): `tls-h1` `53,586` vs `18,719` RPS (**2.86x** Express, p99 `4.7` vs `8.2 ms`, 0 errors); `tls-h2` `47,874` vs `11,740` RPS (**4.08x** Express, p99 `4.3` vs `16.0 ms`, RSS `211` vs `243 MiB`, 0 errors). Full table in `docs/performance-log.md`.
-- [ ] AC-6 [shared]: Every RX-05 release target builds with the TLS crates. proof: GitHub Actions `release.yml` on a pre-release tag — actor: agent pushes the tag — Evidence: pending (`release.yml` runs on push to `main`; Linux + Windows `#[cfg]` audit clean, `ring` cross-target Windows clippy note under `## Decisions`).
+- [x] AC-6 [shared]: Every RX-05 release target builds with the TLS crates. proof: GitHub Actions `release.yml` — Evidence: `workflow_dispatch` run 48682977136 on branch `rx12-ci` (head 1150aff, 2026-12-10): 7 of 7 `build` jobs and 7 of 7 `test` jobs green (linux-x64-gnu, linux-x64-musl, linux-arm64-gnu, linux-arm64-musl, darwin-arm64, darwin-x64, win32-x64-msvc); `publish` skipped (no tag). The earlier `main` runs failed for real reasons (see `## Decisions` 2026-12-10, CI repair); the pre-release tag was not pushed (no tag pushes in this lane).
 
 ## Integration Ledger
 
@@ -47,6 +47,14 @@
 - 2026-12-10: Encrypted PEM private keys (`passphrase`) are decrypted in JS via `node:crypto` `createPrivateKey({ key, passphrase }).export({ format: 'pem', type: 'pkcs8' })` rather than re-implementing PBKDF2/scrypt/PEM-cipher suites in Rust, preserving exact OpenSSL passphrase/error parity while keeping unencrypted PKCS#8, RSA PKCS#1, and EC SEC1 parsing in `src/tls.rs`.
 - 2026-12-10: TLS handshakes run inside `serve_tls` (`src/server.rs:555`, spawned per connection — keeping `serve_plain` zero-buffer HTTP/1.1 handoff untouched) and honor `headersTimeout`, `server.close()`, `closeIdleConnections()`, and `closeAllConnections()`. Connections negotiating ALPN `h2` route straight to `serve_h2_io` (`hyper::server::conn::http2::Builder`) so `GOAWAY` fires immediately on `server.close()`, skip HTTP/1.1 `head_start` resets on idle H2 control frames, expose `req.headers.host` from `:authority` when absent (preserved across `RequestParts::compact()`), and strip HTTP/1.1 connection-specific headers (`connection`, `keep-alive`, `proxy-connection`, `upgrade`, `transfer-encoding`, `te`) on both buffered and streamed HTTP/2 replies. Note: `ring` C objects prevent cross-compiling `cargo clippy --target x86_64-pc-windows-msvc` from Linux (`lib.exe`/Windows CRT absent); verified zero Unix-only imports in `src/tls.rs` / `src/server.rs` / `src/request.rs` and `release.yml` runs native `windows-2025` build on push to `main`.
 
+- 2026-12-10, CI repair for AC-6. Every `main` run of `release.yml` since RX-05 had failed: the jobs ran (no billing or quota problem), so each failure was real.
+  - `linux-arm64-gnu` build: the `--use-napi-cross` aarch64 gcc is 4.8.5 and does not define `__ARM_ARCH`, which `ring` assembly requires. Forcing `-D__ARM_ARCH=8` built, but the binary failed RSA TLS handshakes in the test job. Decision: build arm64 glibc with zig, like the musl targets (`-x`, target `aarch64-unknown-linux-gnu.2.17`); the binary needs GLIBC 2.17 at most (checked with `objdump -T` locally).
+  - `req.socket.encrypted` had no setter after RX-12, which broke the Express compat test that assigns it (compat 1258 of 1261, gate is 1259). Decision: add a setter.
+  - Windows: `listen(port, '::')` was IPv6-only (Node is dual-stack), and the `Only one usage of each socket address` message was not mapped to `EADDRINUSE`. Decision: treat an explicit `::` like the default dual-stack bind; match both messages.
+  - macOS and Windows: a reply to an unread upload was lost to a reset because the Tokio lane closed without draining. Decision: the normal-close path now half-closes and drains (`discard_linger`, at most 200 ms or 1 MiB), as the error path already did.
+  - Test portability, no product change: `/proc` thread count only on Linux; `fileURLToPath` for the offload client path (Windows); LF fixtures through `.gitattributes`; curl with HTTP/2 is checked inside the bridge test (Alpine and Windows curl); the musl container installs curl and receives `CI`; SIGTERM test skipped on Windows; the abandoned-body test catches the fetch error; RSS bound 128 MiB on musl and Windows (the 256 MiB file still catches a buffered body); the latency-ratio test is skipped on CI (shared runners), the `close()` and TLS handshake timing bounds widen on CI. `npm run check` keeps all of them at full strength locally.
+  - One `setup-zig` post-job cache step failed once with `fetch failed` (infra); `gh run rerun --failed` fixed it. The workflow also gained `workflow_dispatch` so a branch can run the matrix.
+
 ## Execution Phases
 
 #### Phase 1: TLS listener
@@ -56,8 +64,8 @@
 - [x] HTTPS on both protocols with clean errors. proof: `node --test test/integration/tls.test.mjs` — covers AC-1, AC-2.
 
 #### Phase 2: HTTP/2 behavior and numbers
-**Status:** DONE (local AC-3/4/5 verified; AC-6 verified in CI `release.yml` on push to `main`)
+**Status:** DONE (local AC-3/4/5 verified; AC-6 verified in CI run 48682977136)
 **Files:** `src/server.rs`, `src/request.rs`, `src/conn.rs`, `test/integration/h2.test.mjs`, `bench/tls.sh`, `bench/tls-app.mjs`, `docs/performance-log.md`
 **Implementation:** header filtering for h2, `GOAWAY` on close, stream resets, `bench/tls.sh`.
 - [x] h2 streams, shutdown and benchmark. proof: `node --test test/integration/h2.test.mjs && bash bench/tls.sh` — covers AC-3, AC-4, AC-5 (2026-12-10).
-- [ ] Release matrix builds. proof: Actions run URL — covers AC-6.
+- [x] Release matrix builds. proof: https://github.com/jonit-dev/express-rs/actions/runs/48682977136 — covers AC-6 (2026-12-10).

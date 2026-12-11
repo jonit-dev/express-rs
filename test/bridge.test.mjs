@@ -29,7 +29,13 @@ test('AC-1: param and query reach JS and JSON comes back', async () => {
   assert.deepEqual(await r.json(), { id: 42, x: '1' })
 })
 
-test('AC-2: HTTP/2 prior knowledge gets the same response', async () => {
+// Alpine's and Windows' curl may lack HTTP/2 (or ship no curl at all).
+test('AC-2: HTTP/2 prior knowledge gets the same response', async (t) => {
+  const curlVersion = await promisify(execFile)('curl', ['--version']).then(
+    (r) => r.stdout,
+    () => '',
+  )
+  if (!/HTTP2/.test(curlVersion)) return t.skip('curl with HTTP/2 not installed')
   // async: a sync exec would block the event loop that runs the handler
   const { stdout: out } = await promisify(execFile)('curl', [
     '-s',

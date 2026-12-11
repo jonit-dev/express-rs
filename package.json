@@ -30,7 +30,7 @@
   "scripts": {
     "build": "napi build --platform --release",
     "build:debug": "napi build --platform",
-    "test:uv": "LANE=uv node --test test/integration/routing.test.mjs test/integration/middleware.test.mjs test/integration/errors.test.mjs test/integration/async-context.test.mjs test/integration/websocket.test.mjs",
+    "test:uv": "LANE=uv node --test test/integration/routing.test.mjs test/integration/middleware.test.mjs test/integration/errors.test.mjs test/integration/async-context.test.mjs test/native/rate-limit.test.mjs test/native/cache.test.mjs test/native/multipart.test.mjs test/integration/websocket.test.mjs",
     "test": "node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs' && npm run test:uv && TARGET=express node --test 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'",
     "bench": "RUNS=1 DUR=4 RECORD=0 bash bench/workloads.sh hello api",
     "bench:full": "bash bench/workloads.sh",
@@ -76,6 +76,7 @@
     "@types/express": "5.0.6",
     "compression": "1.8.2",
     "cors": "2.8.6",
-    "express": "5.3.0"
+    "express": "5.3.0",
+    "light-my-request": "7.0.2"
   }
 }

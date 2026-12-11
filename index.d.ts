@@ -9,6 +9,21 @@
  */
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
+/**
+ * A route's queue, for JS to pull the next batch on the next event-loop turn (`lib/batch.js`).
+ * Rust wakes JS only while JS is idle: an empty `take()` makes it idle again.
+ * It is not a `RustServer` method: requests still in flight after `close()` must drain.
+ */
+export declare class BatchQueue {
+  take(): Array<Request>
+}
+
+/** The counter the JS layer owns. `addRateLimit` hands the same one to the server. */
+export declare class RateLimiter {
+  constructor(windowMs: number, limit: number)
+  hit(key: string): Hit
+}
+
 /** The JS handle of an upgraded connection (`lib/socket.js` wraps it in a `Duplex`). */
 export declare class RawSocket {
   /** Queues bytes for the peer. False once the queue reaches the high-water mark (wait for `onDrain`). */
@@ -28,6 +43,12 @@ export declare class RawSocket {
 
 /** Opaque request handle. Fields cross into JS only when JS asks for them. */
 export declare class Request {
+  /**
+   * Parses the multipart body into `spec.dest` (or into `events`, when given), then calls
+   * `done(err, { fields, files })`. An error starting with `multipart:` is the client's malformed body;
+   * the files already written are removed.
+   */
+  parseMultipart(spec: MultipartSpec, done: (err: Error | null, out: Parsed) => void, events?: (err: Error | null, event: FileEvent) => Promise<void>): void
   get method(): string
   /** Path plus query, as Node's `req.url`. */
   get url(): string
@@ -85,6 +106,13 @@ export declare class Request {
   destroy(): void
 }
 
+/** The store the JS layer owns. `addCache` hands the same one to the server. */
+export declare class ResponseCache {
+  constructor(ttlMs: number, vary: Array<string>)
+  get(key: string): CachedReply | null
+  put(key: string, headers: string, body: Buffer): void
+}
+
 export declare class RustServer {
   /** `timeout_ms`: a handler that has not replied by then gets a 500 (none by default, as Node). */
   constructor(timeoutMs?: number | undefined | null)
@@ -97,9 +125,9 @@ export declare class RustServer {
   closeIdleConnections(): void
   /** `server.closeAllConnections()`: drops every connection, in-flight requests included. */
   closeAllConnections(): void
-  addRoute(method: string, path: string, handler: (batch: Request[]) => void): void
+  addRoute(method: string, path: string, handler: (batch: Request[]) => void): BatchQueue
   /** Handler for every request no route matched (the Express shim's single entry point). */
-  setFallback(handler: (batch: Request[]) => void): void
+  setFallback(handler: (batch: Request[]) => void): BatchQueue
   /** Registers the shared weak abort handler notified with the watched request id on disconnect. */
   setAbortHandler(handler: (id: number) => void): void
   /** RX-18: the JS entry for `Connection: upgrade` requests. Call it once the server listens. */
@@ -112,6 +140,10 @@ export declare class RustServer {
   addCompress(spec: CompressSpec): void
   /** Registers a native body stage (`express.json()` / `express.urlencoded()`). */
   addBody(spec: BodySpec): void
+  /** Appends a native `express.rateLimit()` stage (RX-19). */
+  addRateLimit(limiter: RateLimiter, message: string, etag: string): void
+  /** Appends a native `express.cache()` stage (RX-19). */
+  addCache(cache: ResponseCache): void
   /** `ext\ttype` lines; native stages use them for Content-Type. */
   setMimeTypes(table: string): void
   /** Mirrors `app.enabled('x-powered-by')` on native responses. */
@@ -147,6 +179,10 @@ export declare class UvServer {
   addStatic(spec: StaticSpec): void
   /** Appends a native `compression()` stage (RX-23: the encoding runs on the Tokio pool). */
   addCompress(spec: CompressSpec): void
+  /** Appends a native `express.rateLimit()` stage (RX-19): it answers on the V8 thread, before the stages above. */
+  addRateLimit(limiter: RateLimiter, message: string, etag: string): void
+  /** Appends a native `express.cache()` stage (RX-19). */
+  addCache(cache: ResponseCache): void
   /** `ext\ttype` lines; native static responses use them for Content-Type. */
   setMimeTypes(table: string): void
   /** Mirrors `app.enabled('x-powered-by')` on native static responses. */
@@ -186,6 +222,12 @@ export interface BodySpec {
 
 export declare function bodyStreamCount(): number
 
+export interface CachedReply {
+  /** `name:value\n` lines. */
+  headers: string
+  body: Buffer
+}
+
 export interface CompressSpec {
   threshold: number
   /** `type\t1|0` lines: mime-db's `compressible` field, as the `compressible` package reads it. */
@@ -202,7 +244,31 @@ export interface CorsSpec {
   simpleHeaders: string
 }
 
+export interface Field {
+  name: string
+  value: string
+}
+
+/** One step of a file part sent to `onFile`: `start` (with `info`), `data` (with `chunk`), then `end`. */
+export interface FileEvent {
+  kind: string
+  info?: FileInfo
+  chunk?: Buffer
+}
+
+export interface FileInfo {
+  fieldname: string
+  originalname: string
+  encoding: string
+  mimetype: string
+}
+
 export declare function headerFfiCalls(): number
+
+export interface Hit {
+  count: number
+  resetMs: number
+}
 
 export declare function jsDispatchCount(): number
 
@@ -216,6 +282,19 @@ export interface ListenInfo {
 
 export declare function liveRequestCount(): number
 
+export interface MultipartSpec {
+  /** Directory for the files. JS has created it. */
+  dest: string
+  /** Random hex that starts every stored file name; Rust appends a counter. */
+  prefix: string
+  contentType: string
+}
+
+export interface Parsed {
+  fields: Array<Field>
+  files: Array<StoredFile>
+}
+
 export interface StaticSpec {
   /** Mount path without a trailing slash; "" for the root. */
   mount: string
@@ -228,6 +307,13 @@ export interface StaticSpec {
   caseSensitive: boolean
   /** Larger files pass to JS, which streams them. */
   maxBytes: number
+}
+
+export interface StoredFile {
+  info: FileInfo
+  /** The name on disk; set also with `onFile`, where JS drops it. */
+  filename: string
+  size: number
 }
 
 /** True once if this thread panicked since the last call. Tells a panic `Error` from any other. */

@@ -30,7 +30,9 @@ test('a server whose listen() result is dropped keeps serving after GC', async (
   assert.equal(stdout.trim(), 'alive')
 })
 
-test('200 listen/close cycles on one port: no EADDRINUSE, threads stay bounded', async () => {
+test('200 listen/close cycles on one port: no EADDRINUSE, threads stay bounded', {
+  skip: process.platform !== 'linux' && 'reads the thread count from /proc/self/status',
+}, async () => {
   const { express } = await import('./_target.mjs')
   const { readFileSync } = await import('node:fs')
   const threads = () => Number(/Threads:\s+(\d+)/.exec(readFileSync('/proc/self/status', 'utf8'))[1])

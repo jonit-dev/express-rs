@@ -32,10 +32,12 @@ use crate::{
   conn::{self, Active, ConnState, Deadline, Lifecycle, Timeouts},
   native::{
     body::{self as body_stage, BodySpec},
+    cache::{CacheStage, ResponseCache},
     compress::{Choice, CompressSpec, Compressor},
     cors::{self, CorsSpec},
+    rate_limit::RateLimiter,
     static_files::{self, StaticSpec, StaticStage},
-    Stage,
+    Inline, Stage,
   },
   panic,
   raw_stream::{self, Prefixed, StreamHandoff},
@@ -81,7 +83,7 @@ impl Handler {
       .js
       .call(Batch(self.queue.clone()), ThreadsafeFunctionCallMode::NonBlocking);
     if status != Status::Ok {
-      drop(self.queue.drain());
+      drop(self.queue.reset());
     }
     status
   }
@@ -92,11 +94,31 @@ pub struct Batch(Arc<AsyncQueue<Request>>);
 
 impl ToNapiValue for Batch {
   unsafe fn to_napi_value(env: sys::napi_env, batch: Self) -> Result<sys::napi_value> {
-    let requests = batch.0.drain();
-    if !requests.is_empty() {
-      JS_ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-    Vec::<Request>::to_napi_value(env, requests)
+    Vec::<Request>::to_napi_value(env, take_batch(&batch.0))
+  }
+}
+
+fn take_batch(queue: &AsyncQueue<Request>) -> Vec<Request> {
+  let requests = queue.take();
+  if !requests.is_empty() {
+    JS_ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+  }
+  requests
+}
+
+/// A route's queue, for JS to pull the next batch on the next event-loop turn (`lib/batch.js`).
+/// Rust wakes JS only while JS is idle: an empty `take()` makes it idle again.
+/// It is not a `RustServer` method: requests still in flight after `close()` must drain.
+#[napi]
+pub struct BatchQueue {
+  queue: Arc<AsyncQueue<Request>>,
+}
+
+#[napi]
+impl BatchQueue {
+  #[napi(catch_unwind)]
+  pub fn take(&self) -> Vec<Request> {
+    take_batch(&self.queue)
   }
 }
 
@@ -110,7 +132,7 @@ pub struct ListenInfo {
 /// Node's default (no host): dual-stack `::`, or `0.0.0.0` where IPv6 is unavailable.
 /// Windows sockets default to IPv6-only, so the flag is set explicitly.
 pub(crate) fn bind(host: Option<&str>, port: u16) -> io::Result<std::net::TcpListener> {
-  if let Some(host) = host {
+  if let Some(host) = host.filter(|h| *h != "::") {
     return std::net::TcpListener::bind((host, port));
   }
   let dual = || -> io::Result<std::net::TcpListener> {
@@ -158,6 +180,8 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 #[derive(Default)]
 pub(crate) struct Native {
   pub(crate) stages: Vec<Stage>,
+  /// RX-19 stages that answer before `stages`.
+  pub(crate) inline: Vec<Inline>,
   bodies: Vec<BodySpec>,
   /// Extension (no dot, lower case) to Content-Type, built from send's mime-types in JS.
   pub(crate) mime: HashMap<String, HeaderValue>,
@@ -273,7 +297,7 @@ impl RustServer {
     catch_unwind,
     ts_args_type = "method: string, path: string, handler: (batch: Request[]) => void"
   )]
-  pub fn add_route(&mut self, method: String, path: String, handler: BatchFn) -> Result<()> {
+  pub fn add_route(&mut self, method: String, path: String, handler: BatchFn) -> Result<BatchQueue> {
     if self.shared.is_some() {
       return Err(Error::from_reason("addRoute after listen"));
     }
@@ -286,19 +310,24 @@ impl RustServer {
       .or_default()
       .insert(to_matchit(&path), idx)
       .map_err(|e| Error::from_reason(e.to_string()))?;
-    self.handlers.push(Handler::new(handler));
-    Ok(())
+    Ok(self.push_handler(handler))
   }
 
   /// Handler for every request no route matched (the Express shim's single entry point).
   #[napi(catch_unwind, ts_args_type = "handler: (batch: Request[]) => void")]
-  pub fn set_fallback(&mut self, handler: BatchFn) -> Result<()> {
+  pub fn set_fallback(&mut self, handler: BatchFn) -> Result<BatchQueue> {
     if self.shared.is_some() {
       return Err(Error::from_reason("setFallback after listen"));
     }
     self.fallback = Some(self.handlers.len());
-    self.handlers.push(Handler::new(handler));
-    Ok(())
+    Ok(self.push_handler(handler))
+  }
+
+  fn push_handler(&mut self, js: BatchFn) -> BatchQueue {
+    let handler = Handler::new(js);
+    let queue = handler.queue.clone();
+    self.handlers.push(handler);
+    BatchQueue { queue }
   }
 
   /// Registers the shared weak abort handler notified with the watched request id on disconnect.
@@ -341,6 +370,18 @@ impl RustServer {
   #[napi(catch_unwind)]
   pub fn add_body(&mut self, spec: BodySpec) {
     self.native.bodies.push(spec);
+  }
+
+  /// Appends a native `express.rateLimit()` stage (RX-19).
+  #[napi(catch_unwind)]
+  pub fn add_rate_limit(&mut self, limiter: &RateLimiter, message: String, etag: String) -> Result<()> {
+    self.native.add_rate_limit(limiter, &message, &etag)
+  }
+
+  /// Appends a native `express.cache()` stage (RX-19).
+  #[napi(catch_unwind)]
+  pub fn add_cache(&mut self, cache: &ResponseCache) {
+    self.native.inline.push(Inline::Cache(CacheStage::new(cache)));
   }
 
   /// `ext\ttype` lines; native stages use them for Content-Type.
@@ -732,7 +773,9 @@ async fn run_h1_phase(
       H1Phase::Handoff { io, prefix, handoff }
     }
     H1Stop::Done(Ok(())) => {
-      let _ = tokio::io::AsyncWriteExt::shutdown(&mut conn.into_parts().io.into_inner().into_inner()).await;
+      // Half-close, then discard what is left of an unread upload: a close with unread input sends RST, and
+      // macOS and Windows drop the reply the client has not read yet.
+      discard_linger(&mut conn.into_parts().io.into_inner().into_inner()).await;
       H1Phase::Done
     }
     H1Stop::Done(Err(e)) if !e.is_user() => {
@@ -851,6 +894,9 @@ async fn handle(
   let found = match_route(&shared, &parts);
   let mut native_miss = 0;
   if found.is_none() {
+    if let Some(res) = shared.native.answer_inline(&parts, peer.ip()) {
+      return Ok(left(res));
+    }
     match run_stages(&shared.native, &parts).await {
       Ok(mut res) => {
         if h2 {

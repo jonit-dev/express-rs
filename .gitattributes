@@ -1,0 +1,2 @@
+# The static fixtures are compared byte for byte; keep LF on Windows checkouts.
+test/native/fixtures/** text eol=lf

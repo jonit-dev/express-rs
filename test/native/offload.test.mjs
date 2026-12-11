@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { express, isExpress, start } from '../integration/_target.mjs'
 
@@ -31,12 +32,12 @@ function makeApp() {
   return app
 }
 
-const client = new URL('./fixtures/offload-client.mjs', import.meta.url).pathname
+const client = fileURLToPath(new URL('./fixtures/offload-client.mjs', import.meta.url))
 const helloP99 = async (base) => Number((await promisify(execFile)(process.execPath, [client, base, 'hello'])).stdout)
 const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)]
 
 test('AC-2: hello keeps p99 under 2x idle while 2 MiB responses are brotli-compressed', {
-  skip: isExpress,
+  skip: isExpress || (process.env.CI && 'a latency ratio is not stable on shared CI runners; the local gate runs it'),
 }, async (t) => {
   const s = await start(makeApp())
   let load
