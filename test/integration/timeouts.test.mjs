@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { hostLag } from './_lag.mjs'
 import { express, isExpress } from './_target.mjs'
 
@@ -40,6 +40,7 @@ function closedAfter(port, data) {
 
 // Never early. Late by 100 ms plus twice the scheduler pause the host probe saw while the client waited.
 const lag = await hostLag()
+after(() => lag.stop())
 const near = (ms, want) => {
   const end = performance.timeOrigin + performance.now()
   const pause = lag.gap(end - ms - 50, end)

@@ -75,6 +75,8 @@ for (const withCompression of [false, true]) {
         late[2] < 20 + 2 * pause,
         `median event latency ${late[2].toFixed(1)} ms (host pause ${pause.toFixed(1)} ms)`,
       )
+      // The writes are 100 ms apart: an event held until the next write is 100 ms late, so the slowest stays below it.
+      assert.ok(late[4] < 90, `slowest event latency ${late[4].toFixed(1)} ms (host pause ${pause.toFixed(1)} ms)`)
       for (const [i, e] of events.entries()) assert.ok(e.at < endAt - 50, `event ${i} arrived before end()`)
     } finally {
       lag.stop()

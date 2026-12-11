@@ -7,6 +7,7 @@ import net from 'node:net'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { runqueueWaitMs } from './_lag.mjs'
 import { express, isExpress } from './_target.mjs'
 
 const require = createRequire(import.meta.url)
@@ -43,8 +44,8 @@ function refused(port) {
   })
 }
 
-// The drain lasts DRAIN ms. close() must return in under half of that: a close() that waits for the drain takes
-// all of it, and a busy host adds scheduler noise of tens of ms, not hundreds.
+// The drain lasts DRAIN ms. close() must return at once: the time the thread spent waiting for a CPU is host load
+// and is taken out, but a real blocking wait (sleep, join, condvar) of 20 ms or more stays in the number and fails.
 const DRAIN = 800
 
 test('AC-1/AC-2: close() returns at once, refuses new connections, drains the in-flight request, then calls back', async () => {
@@ -58,12 +59,13 @@ test('AC-1/AC-2: close() returns at once, refuses new connections, drains the in
   const inflight = get(port, '/slow')
   await sleep(50)
   let closedAt = 0
+  const wait0 = runqueueWaitMs()
   const t0 = performance.now()
   server.close(() => {
     closedAt = performance.now()
   })
-  const took = performance.now() - t0
-  assert.ok(took < DRAIN / 2, `close() blocked ${took.toFixed(2)} ms`)
+  const took = performance.now() - t0 - (runqueueWaitMs() - wait0)
+  assert.ok(took < 20, `close() blocked ${took.toFixed(2)} ms`)
   assert.equal(await refused(port), true, 'a new connection is refused')
   const r = await inflight
   assert.deepEqual([r.status, r.body], [200, 'done'])

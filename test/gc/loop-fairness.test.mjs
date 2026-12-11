@@ -62,17 +62,26 @@ test('keep-alive load from another process: timers advance, live requests and RS
   })
   const s = await start(app)
   try {
-    // A busy host slows the clients: repeat the 2 s round (up to 5 times) until the load is big enough to judge.
+    // A busy host slows the clients: repeat the 2 s round (up to 5 times) until ONE round is big enough to judge.
+    // The best single round must reach the rate (a sum over rounds would accept a fifth of it).
     let done = 0
-    for (let round = 0; round < 5 && stats.hits < 3000; round++) {
+    let bestRound = 0
+    for (let round = 0; round < 5 && bestRound <= 1000; round++) {
+      const before = stats.hits
       const runs = await Promise.all(Array.from({ length: CLIENTS }, () => load(`${s.base}/hit`, 50, 2000)))
       done += runs.reduce((a, b) => a + b, 0)
+      bestRound = Math.max(bestRound, stats.hits - before)
     }
     const growthMiB = (stats.maxRss - stats.rss0) / 2 ** 20
     const info = `done=${done} hits=${stats.hits} maxGap=${stats.maxGap.toFixed(0)}ms maxLive=${stats.maxLive} rss+${growthMiB.toFixed(0)}MiB`
     t.diagnostic(info)
-    assert.ok(stats.hits > 1000, `load too small to judge: ${info}`)
-    assert.ok(stats.maxGap < 500, `event loop starved: ${info}`)
+    assert.ok(bestRound > 1000, `load too small to judge (best round ${bestRound} hits): ${info}`)
+    // The net gap is the on-CPU time plus the sleeps. A loaded host gives the thread a fraction of a CPU, so the
+    // idle 1.2 s of the starved loop shrinks to a few hundred ms of CPU: 250 ms catches a 300 ms stall that the idle
+    // bound of 500 ms accepts. A fair loop nets 20-100 ms (up to 190 ms seen with 48 busy-loop processes on top of a
+    // host load of 80). Without schedstat (not Linux) the gap is the raw wall time and keeps the loose bound.
+    const bound = stats.lastWait > 0 ? 250 : 500
+    assert.ok(stats.maxGap < bound, `event loop starved (bound ${bound} ms): ${info}`)
     // Finalizers trail GC by about one young generation of handles (~5k, also on the uv lane). A starved
     // loop never finalizes, so the count grows with the load (26k in 2 s before the fix).
     assert.ok(stats.maxLive < 12000, `live Request handles pile up: ${info}`)

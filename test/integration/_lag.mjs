@@ -1,30 +1,45 @@
-// Host-load probe. Every 2 ms the main thread pings a worker thread and times the echo. A round trip costs two
-// cross-thread wake-ups, like a response crossing the Rust and V8 threads, so under CPU contention it grows
-// with the same scheduler delay. Tests widen a timing bound by the slowest round trip seen in the same window:
-// a descheduled host gets more room, a real latency bug on an idle host (round trips stay near 0.2 ms) still fails.
+// Host-load probe. A worker thread sleeps 2 ms at a time (Atomics.wait) and writes how late each wake-up came into
+// shared memory, with its own timestamps. A descheduled host makes the wake-ups late, like it delays the Rust and
+// V8 threads. The worker never talks to the main thread, so a stall of the main thread cannot widen the reading.
+// Tests widen a timing bound by the lateness seen in the same window: a busy host gets more room, a real latency
+// bug on an idle host (lateness stays near 0.1 ms) still fails. A response needs about two wake-ups (the Rust side,
+// then the JS thread), so tests allow 2x the lateness.
 import { readFileSync } from 'node:fs'
 import { Worker } from 'node:worker_threads'
 
 export const now = () => performance.timeOrigin + performance.now()
 
+const SLOTS = 8192 // 2 ms each: the last 16 s
+const WORKER = `
+const { workerData: { ring, count } } = require('node:worker_threads')
+const [slots, n, gate] = [new Float64Array(ring), new Int32Array(count), new Int32Array(new SharedArrayBuffer(4))]
+for (let i = 0; ; i++) {
+  const t = performance.now()
+  Atomics.wait(gate, 0, 0, 2)
+  const end = performance.now()
+  slots[(i % ${SLOTS}) * 2] = performance.timeOrigin + end
+  slots[(i % ${SLOTS}) * 2 + 1] = Math.max(0, end - t - 2)
+  Atomics.store(n, 0, i + 1)
+}
+`
+
 export async function hostLag() {
-  const worker = new Worker(
-    "require('node:worker_threads').parentPort.on('message', (m) => require('node:worker_threads').parentPort.postMessage(m))",
-    {
-      eval: true,
-    },
-  )
-  const pings = []
-  worker.on('message', (sent) => pings.push([sent, now()]))
-  worker.unref() // after on('message'): a listener refs the worker again
-  const timer = setInterval(() => worker.postMessage(now()), 2)
-  timer.unref()
-  while (pings.length < 5) await new Promise((r) => setTimeout(r, 5))
+  const [ring, count] = [new SharedArrayBuffer(SLOTS * 16), new SharedArrayBuffer(4)]
+  const [slots, n] = [new Float64Array(ring), new Int32Array(count)]
+  const worker = new Worker(WORKER, { eval: true, workerData: { ring, count } })
+  worker.unref()
+  while (Atomics.load(n, 0) < 5) await new Promise((r) => setTimeout(r, 5))
   return {
-    // Slowest echo (ms) of a ping in flight during [from, to] (epoch ms).
-    gap: (from, to) => pings.reduce((w, [a, b]) => (b >= from && a <= to ? Math.max(w, b - a) : w), 0),
+    // Worst wake-up lateness (ms) of the worker during [from, to] (epoch ms).
+    gap(from, to) {
+      let worst = 0
+      for (let i = 0; i < SLOTS; i++) {
+        const [end, late] = [slots[i * 2], slots[i * 2 + 1]]
+        if (end >= from && end - late - 2 <= to) worst = Math.max(worst, late)
+      }
+      return worst
+    },
     stop() {
-      clearInterval(timer)
       return worker.terminate()
     },
   }
