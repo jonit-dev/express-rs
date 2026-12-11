@@ -15,7 +15,7 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
  * It is not a `RustServer` method: requests still in flight after `close()` must drain.
  */
 export declare class BatchQueue {
-  take(): Array<Request>
+  take(): any[]
 }
 
 /** The counter the JS layer owns. `addRateLimit` hands the same one to the server. */
@@ -127,7 +127,7 @@ export declare class RustServer {
   closeAllConnections(): void
   addRoute(method: string, path: string, handler: (batch: Request[]) => void): BatchQueue
   /** Handler for every request no route matched (the Express shim's single entry point). */
-  setFallback(handler: (batch: Request[]) => void): BatchQueue
+  setFallback(handler: (batch: any[]) => void): BatchQueue
   /** Registers the shared weak abort handler notified with the watched request id on disconnect. */
   setAbortHandler(handler: (id: number) => void): void
   /** RX-18: the JS entry for `Connection: upgrade` requests. Call it once the server listens. */

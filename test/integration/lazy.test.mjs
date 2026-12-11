@@ -22,6 +22,43 @@ test('AC-5: a route that never reads headers materializes no headers across the 
   }
 })
 
+// RX-27: Rust sends a bloom of the request's header names with the dispatch. A name that is not in it needs no FFI call.
+test('RX-27: an absent header costs no FFI call, and a present header is never missed', {
+  skip: isExpress && 'express-rs only',
+}, async () => {
+  const { Request } = createRequire(import.meta.url)('../../index.js')
+  const original = Request.prototype.header
+  let calls = 0
+  Request.prototype.header = function header(name) {
+    calls++
+    return original.call(this, name)
+  }
+  const names = Array.from({ length: 60 }, (_, i) => `x-probe-${i}`)
+  const app = express()
+  app.get('/absent', (req, res) => res.json([req.headers['if-none-match'], req.get('origin'), req.headers.cookie]))
+  app.get('/probe', (req, res) => res.json(names.map((n) => req.headers[n])))
+  const s = await start(app)
+  try {
+    const none = await fetch(`${s.base}/absent`)
+    assert.deepEqual(await none.json(), [null, null, null])
+    assert.equal(calls, 0, 'absent headers cross the FFI zero times')
+    // The bloom has false positives (a call that finds nothing) but no false negatives.
+    const sent = Object.fromEntries(names.map((n, i) => [n, `v${i}`]))
+    const some = await fetch(`${s.base}/probe`, { headers: sent })
+    assert.deepEqual(
+      await some.json(),
+      names.map((n) => sent[n]),
+    )
+    assert.ok(calls >= names.length, 'every present header is read (a full bloom adds false positives)')
+    calls = 0
+    await (await fetch(`${s.base}/absent`, { headers: { origin: 'https://a.example' } })).json()
+    assert.equal(calls, 1, 'only the one present header crosses the FFI')
+  } finally {
+    Request.prototype.header = original
+    await s.close()
+  }
+})
+
 test('RX-07 AC-4: 10k requests with no close listener create 0 abort subscriptions', { skip: isExpress }, async () => {
   const { abortWatchCount } = createRequire(import.meta.url)('../../index.js')
   const app = express()
