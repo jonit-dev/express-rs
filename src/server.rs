@@ -167,21 +167,37 @@ pub struct ListenInfo {
 
 /// Node's default (no host): dual-stack `::`, or `0.0.0.0` where IPv6 is unavailable.
 /// Windows sockets default to IPv6-only, so the flag is set explicitly.
-pub(crate) fn bind(host: Option<&str>, port: u16) -> io::Result<std::net::TcpListener> {
-  if let Some(host) = host.filter(|h| *h != "::") {
-    return std::net::TcpListener::bind((host, port));
-  }
-  let dual = || -> io::Result<std::net::TcpListener> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    let sock = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
-    sock.set_only_v6(false)?;
+/// `reuse_port` (RX-28 workers) sets `SO_REUSEPORT`, so every isolate binds the same port and the kernel spreads
+/// the accepts. Windows has no such option; the JS side never asks for it there.
+pub(crate) fn bind(host: Option<&str>, port: u16, reuse_port: bool) -> io::Result<std::net::TcpListener> {
+  use socket2::{Domain, Protocol, Socket, Type};
+  let open = |addr: SocketAddr, dual: bool| -> io::Result<std::net::TcpListener> {
+    let sock = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    if dual {
+      sock.set_only_v6(false)?;
+    }
     #[cfg(unix)]
-    sock.set_reuse_address(true)?;
-    sock.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+    {
+      sock.set_reuse_address(true)?;
+      if reuse_port {
+        sock.set_reuse_port(true)?;
+      }
+    }
+    sock.bind(&addr.into())?;
     sock.listen(511)?;
     Ok(sock.into())
   };
-  dual().or_else(|_| std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)))
+  if let Some(host) = host.filter(|h| *h != "::") {
+    if !reuse_port {
+      return std::net::TcpListener::bind((host, port));
+    }
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?
+      .next()
+      .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "host resolves to no address"))?;
+    return open(addr, false);
+  }
+  open(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)), true)
+    .or_else(|_| open(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)), false))
 }
 
 /// Requests handed to JS (test probe for "0 JS calls" acceptance criteria).
@@ -200,10 +216,19 @@ pub fn js_entry_count() -> i64 {
   JS_ENTRIES.load(std::sync::atomic::Ordering::Relaxed) as i64
 }
 
+static RUNTIME_INITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How many Tokio runtimes this process built: 0 before a lane needs one, then 1 however many isolates run (RX-28).
+#[napi(catch_unwind)]
+pub fn runtime_init_count() -> u32 {
+  RUNTIME_INITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// One Tokio runtime per process, shared by every server (test suites open thousands).
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
   static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
   RT.get_or_init(|| {
+    RUNTIME_INITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     tokio::runtime::Builder::new_multi_thread()
       .worker_threads(std::thread::available_parallelism().map_or(8, |p| p.get().min(8)))
       .enable_all()
@@ -434,8 +459,8 @@ impl RustServer {
 
   /// Binds synchronously and returns the bound address.
   #[napi(catch_unwind)]
-  pub fn listen(&mut self, port: u32, host: Option<String>) -> Result<ListenInfo> {
-    self.bind_and_serve(port, host, None)
+  pub fn listen(&mut self, port: u32, host: Option<String>, reuse_port: Option<bool>) -> Result<ListenInfo> {
+    self.bind_and_serve(port, host, reuse_port.unwrap_or(false), None)
   }
 
   /// Validates TLS credentials, binds synchronously, and serves HTTPS / HTTP/2 via ALPN.
@@ -445,15 +470,21 @@ impl RustServer {
       return Err(Error::from_reason("already listening"));
     }
     let acceptor = tls::build_acceptor(&tls).map_err(Error::from_reason)?;
-    self.bind_and_serve(port, host, Some(acceptor))
+    self.bind_and_serve(port, host, false, Some(acceptor))
   }
 
-  fn bind_and_serve(&mut self, port: u32, host: Option<String>, acceptor: Option<TlsAcceptor>) -> Result<ListenInfo> {
+  fn bind_and_serve(
+    &mut self,
+    port: u32,
+    host: Option<String>,
+    reuse_port: bool,
+    acceptor: Option<TlsAcceptor>,
+  ) -> Result<ListenInfo> {
     if self.shared.is_some() {
       return Err(Error::from_reason("already listening"));
     }
     let port = u16::try_from(port).map_err(|_| Error::from_reason(format!("port out of range: {port}")))?;
-    let std_listener = bind(host.as_deref(), port)?;
+    let std_listener = bind(host.as_deref(), port, reuse_port)?;
     std_listener.set_nonblocking(true)?;
     let local = std_listener.local_addr()?;
     let info = ListenInfo {

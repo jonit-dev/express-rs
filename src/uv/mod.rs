@@ -772,12 +772,12 @@ impl UvServer {
 
   /// Binds synchronously (like the Tokio lane) and adopts the socket into libuv.
   #[napi(catch_unwind)]
-  pub fn listen(&mut self, env: Env, port: u32, host: Option<String>) -> Result<ListenInfo> {
+  pub fn listen(&mut self, env: Env, port: u32, host: Option<String>, reuse_port: Option<bool>) -> Result<ListenInfo> {
     if self.server.is_some() || self.handler.is_null() {
       return Err(Error::from_reason("already listening or no handler"));
     }
     let port = u16::try_from(port).map_err(|_| Error::from_reason(format!("port out of range: {port}")))?;
-    let std_listener = bind(host.as_deref(), port)?;
+    let std_listener = bind(host.as_deref(), port, reuse_port.unwrap_or(false))?;
     let local = std_listener.local_addr()?;
     // The server gets its own reference to the dispatch and deletes it when it finishes.
     let mut value = ptr::null_mut();

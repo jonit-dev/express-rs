@@ -1,5 +1,6 @@
 // One workload app. argv: <workload>. Env: PORT, TARGET (express | express-rs | fulmine), EXPRESS_RS_DIR
-// (a snapshot of lib/ + the .node, set by bench/workloads.sh), CLUSTER (fulmine only), LANE (uv | tokio forces
+// (a snapshot of lib/ + the .node, set by bench/workloads.sh), CLUSTER (fulmine only), WORKERS (express-rs only:
+// app.listen(port, host, { workers }), RX-28; only the equal-core rows set it), LANE (uv | tokio forces
 // that lane; unset or auto lets lib/lane.js pickLane choose).
 // The import picks the package; every route parses its input and builds a fresh body per request.
 // express-rs uses its native cors/compression/json/static where they exist, express and fulmine the npm
@@ -15,6 +16,7 @@ const native = target !== 'express' // express-rs and fulmine ship these themsel
 const cors = target === 'express-rs' ? express.cors : require('cors')
 const compression = native ? express.compression : require('compression')
 const clusterSize = process.env.CLUSTER ? Number(process.env.CLUSTER) : undefined
+const workers = target === 'express-rs' && process.env.WORKERS ? Number(process.env.WORKERS) : undefined
 
 const app = target === 'fulmine' && clusterSize ? express({ cluster: clusterSize }) : express()
 if (target === 'express-rs' && (process.env.LANE === 'uv' || process.env.LANE === 'tokio')) {
@@ -122,4 +124,5 @@ const routes = {
 
 if (!routes[workload]) throw new Error(`unknown workload ${workload}`)
 routes[workload]()
-app.listen(Number(process.env.PORT), '127.0.0.1', () => console.log('ready'))
+// With workers, every worker thread re-runs this file (routes included) and listens too; each prints ready.
+app.listen(Number(process.env.PORT), '127.0.0.1', ...(workers ? [{ workers }] : []), () => console.log('ready'))
