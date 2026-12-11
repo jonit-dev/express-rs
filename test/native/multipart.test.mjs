@@ -172,6 +172,28 @@ test('onFile that throws is a 500 and the upload does not hang', opts, async () 
   )
 })
 
+test('a truncated upload ends the stream onFile is reading, with an error', opts, async () => {
+  let outcome = null
+  const onFile = async (file, stream) => {
+    try {
+      for await (const _ of stream);
+      outcome = 'ended'
+    } catch (err) {
+      outcome = `error: ${err.message}`
+    }
+  }
+  await withOnFile(onFile, async (s) => {
+    const r = await fetch(`${s.base}/up`, {
+      method: 'POST',
+      headers: { 'content-type': 'multipart/form-data; boundary=XX' },
+      body: '--XX\r\nContent-Disposition: form-data; name="f"; filename="a.bin"\r\n\r\npartial data, no closing boundary',
+    })
+    assert.equal(r.status, 400)
+    for (let i = 0; i < 50 && outcome === null; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.match(outcome, /^error: multipart:/)
+  })
+})
+
 test('a slow onFile consumer still gets every byte', opts, async () => {
   const hash = crypto.createHash('sha256')
   const onFile = async (file, stream) => {

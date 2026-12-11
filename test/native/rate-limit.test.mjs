@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { express, isExpress, start } from '../integration/_target.mjs'
 
 // express.rateLimit is an express-rs API: real Express has no such factory.
@@ -106,4 +107,38 @@ test('options are validated', opts, () => {
   assert.throws(() => express.rateLimit({ windowMs: 0, limit: 5 }), TypeError)
   assert.throws(() => express.rateLimit({ windowMs: 1000, limit: 0 }), TypeError)
   assert.throws(() => express.rateLimit({ windowMs: 1000, limit: 5, key: 'user' }), TypeError)
+})
+
+test('a cache behind the limiter does not hide hits from it', opts, async () => {
+  const app = express()
+  let handled = 0
+  app.use(express.rateLimit({ windowMs: 60_000, limit: 2 }))
+  app.use(express.cache({ ttlMs: 60_000 }))
+  app.get('/', (req, res) => res.send(`n${++handled}`))
+  const s = await start(app)
+  try {
+    const first = await fetch(s.base)
+    assert.equal(first.headers.get('ratelimit-remaining'), '1')
+    const second = await fetch(s.base)
+    assert.equal(await second.text(), 'n1', 'the second reply is the cached one')
+    assert.equal(second.headers.get('ratelimit-remaining'), '0', 'its limit headers are its own')
+    assert.equal((await fetch(s.base)).status, 429)
+    assert.equal(handled, 1)
+  } finally {
+    await s.close()
+  }
+})
+
+test('static files behind the limiter are limited', opts, async () => {
+  const root = fileURLToPath(new URL('./fixtures/public', import.meta.url))
+  const app = express()
+  app.use(express.rateLimit({ windowMs: 60_000, limit: 1 }))
+  app.use(express.static(root))
+  const s = await start(app)
+  try {
+    assert.equal((await fetch(`${s.base}/hello.txt`)).status, 200)
+    assert.equal((await fetch(`${s.base}/hello.txt`)).status, 429)
+  } finally {
+    await s.close()
+  }
 })

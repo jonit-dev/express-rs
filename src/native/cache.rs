@@ -25,8 +25,10 @@ use crate::panic;
 const MAX_ENTRIES: usize = 1024;
 const MAX_BODY: usize = 1024 * 1024;
 
-/// Request headers that make a reply conditional or partial: JS answers those (304, 206).
-const CONDITIONAL: [HeaderName; 6] = [
+/// Request headers that make a stored reply the wrong answer: JS answers those (304, 206, 412) or the handler does.
+/// `Cookie` is one only when the cache does not vary on it.
+const SKIPPED: [HeaderName; 7] = [
+  header::AUTHORIZATION,
   header::IF_NONE_MATCH,
   header::IF_MODIFIED_SINCE,
   header::IF_MATCH,
@@ -162,10 +164,8 @@ impl CacheStage {
 
   pub fn answer(&self, parts: &Parts) -> Option<Response<Full<Bytes>>> {
     let h = &parts.headers;
-    if parts.method != Method::GET
-      || h.contains_key(header::AUTHORIZATION)
-      || CONDITIONAL.iter().any(|n| h.contains_key(n))
-    {
+    let cookie = h.contains_key(header::COOKIE) && !self.0.vary.contains(&header::COOKIE);
+    if parts.method != Method::GET || cookie || SKIPPED.iter().any(|n| h.contains_key(n)) {
       return None;
     }
     let entry = self.0.live(&self.0.key(parts))?;

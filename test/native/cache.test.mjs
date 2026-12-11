@@ -167,6 +167,59 @@ test('as route middleware, and behind other JS middleware, the handler still run
   }
 })
 
+test('requests with a cookie or a range reach the handler; vary on cookie keeps users apart', opts, async () => {
+  const { app, hits } = makeApp({ ttlMs: 60_000 })
+  const s = await start(app)
+  try {
+    const get = (headers) => fetch(`${s.base}/data`, { headers }).then((r) => r.json())
+    assert.equal((await get({ cookie: 'auth=alice' })).n, 1)
+    assert.equal((await get({ cookie: 'auth=bob' })).n, 2)
+    assert.equal((await get({})).n, 3, 'a guest does not get a reply built for a cookie')
+    assert.equal((await get({})).n, 3, 'plain requests share an entry')
+    assert.equal((await get({ range: 'bytes=0-2' })).n, 4)
+    assert.equal(hits.n, 4)
+  } finally {
+    await s.close()
+  }
+  const per = makeApp({ ttlMs: 60_000, vary: ['cookie'] })
+  const s2 = await start(per.app)
+  try {
+    const get = (cookie) => fetch(`${s2.base}/data`, { headers: { cookie } }).then((r) => r.json())
+    assert.equal((await get('auth=alice')).n, 1)
+    assert.equal((await get('auth=bob')).n, 2)
+    assert.equal((await get('auth=alice')).n, 1)
+    assert.equal(per.hits.n, 2)
+  } finally {
+    await s2.close()
+  }
+})
+
+test(
+  'a header added when the head is written (writeHead hook) still keeps a reply out of the cache',
+  opts,
+  async () => {
+    const app = express()
+    let n = 0
+    app.use(express.cache({ ttlMs: 60_000 }))
+    app.use((req, res, next) => {
+      const writeHead = res.writeHead
+      res.writeHead = function (...args) {
+        this.setHeader('Cache-Control', 'private')
+        return writeHead.apply(this, args)
+      }
+      next()
+    })
+    app.get('/', (req, res) => res.send(`n${++n}`))
+    const s = await start(app)
+    try {
+      await (await fetch(s.base)).text()
+      assert.equal(await (await fetch(s.base)).text(), 'n2')
+    } finally {
+      await s.close()
+    }
+  },
+)
+
 test('options are validated', opts, () => {
   assert.throws(() => express.cache({ ttlMs: 0 }), TypeError)
   assert.throws(() => express.cache(), TypeError)
