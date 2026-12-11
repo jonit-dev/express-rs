@@ -851,6 +851,7 @@ module.exports.RustServer = nativeBinding.RustServer
 module.exports.UvServer = nativeBinding.UvServer
 module.exports.WsQueue = nativeBinding.WsQueue
 module.exports.abortWatchCount = nativeBinding.abortWatchCount
+module.exports.arenaCap = nativeBinding.arenaCap
 module.exports.bodyStreamCount = nativeBinding.bodyStreamCount
 module.exports.headerFfiCalls = nativeBinding.headerFfiCalls
 module.exports.jsDispatchCount = nativeBinding.jsDispatchCount

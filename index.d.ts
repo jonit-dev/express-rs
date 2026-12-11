@@ -234,6 +234,9 @@ export declare class WsQueue {
 
 export declare function abortWatchCount(): number
 
+/** Arena cap this addon applied at load (0: none, because glibc is absent or `MALLOC_ARENA_MAX` is set). Test probe. */
+export declare function arenaCap(): number
+
 export interface BodySpec {
   /** Content-Type essences, lower case (body-parser's default `type`). */
   types: Array<string>
