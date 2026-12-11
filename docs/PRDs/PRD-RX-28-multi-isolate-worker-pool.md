@@ -1,6 +1,6 @@
 # PRD-RX-28 — Opt-In Multi-Isolate V8 Worker Pool (SO_REUSEPORT)
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Priority:** P3 — Wave 7 post-launch epic ([EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)); promotes the Backlog multi-isolate lane so dynamic V8 routes scale across all CPU cores in one process while sharing one Rust Tokio offload pool.
 **Complexity:** 7 (HIGH) — 6–10 files (+2), new worker supervisor module (`lib/workers.js`) (+2), multi-isolate lifecycle and coordinated graceful shutdown across threads (+2), OS socket portability (`SO_REUSEPORT` on Linux/macOS vs Windows dispatch) (+1); risk override: graceful shutdown and signal/port coordination across N V8 isolates.
 **Owner:** Agent
@@ -50,6 +50,16 @@ Transparent zero-code-change isolate cloning is impossible in Node.js: arbitrary
 | Cross-worker drain | `server.close()` / `SIGTERM` (`lib/workers.js` → worker isolates) | Coordinates RX-09 drain across all worker threads | AC-2 |
 
 ## Decisions
+
+- 2026-12-10: The main thread is one of the N isolates, and the other N-1 are `worker_threads` that re-run `process.argv[1]`. A worker knows its role from a namespaced `workerData` key, so its own `app.listen(...)` binds the supervisor's port and host and never starts a second pool. The listen callback runs in every isolate, as with `node:cluster`.
+- 2026-12-10: `server.listening` (the `'listening'` event and the callback) fires on the main thread only after every worker listens. A worker that fails or exits early makes the main server emit `'error'` (fail fast, no respawn).
+- 2026-12-10: `server.close()` posts `close` to each worker. The main server emits `'close'` after its own drain and every worker's `closed` report. After `closed` the supervisor unrefs the worker, so it ends by itself and a handle that the app keeps open cannot hold the process.
+- 2026-12-10: Signals: Node delivers SIGTERM and SIGINT to the main thread only. The library installs no signal handler (same as single-isolate); the app calls `server.close()` in its handler and every isolate drains. Tested with a SIGTERM handler.
+- 2026-12-10: The Tokio runtime was already one process-wide `OnceLock` (`runtime()` in `src/server.rs`), shared by every isolate because a `.node` file loads once per process. RX-28 adds `runtimeInitCount()` so a test can assert that the count stays at 1 (Tokio lane) or 0 (libuv lane).
+- 2026-12-10: Lane choice per isolate: `pickLane(app, offloads, tls, isolates)` divides the available cores by the isolate count. `workers: 4` on 4 cores gives one core per isolate, so each isolate runs the libuv lane (the RX-22 rule); native static or compression still take the Tokio lane.
+- 2026-12-10: `SO_REUSEPORT` only when `workers > 1` (`bind(host, port, reuse_port)`): default `app.listen(port)` keeps its socket options. TLS with `workers` throws a `TypeError` (out of scope here).
+- 2026-12-10: Windows has no `SO_REUSEPORT`. Fallback (allowed by the Solution section): one isolate and a process warning. macOS has `SO_REUSEPORT` but the BSD kernel does not balance TCP accepts between the sockets, so the CI test only asserts that the shared port serves there; see AC-5.
+- 2026-12-10 (benchmark fairness, coordinator): only the `equal-core` and `equal-core-hello` rows of `bench/workloads.sh` run express-rs with `{ workers: N }` (env `WORKERS`, set from the row's cluster size), against fulmine `cluster: N` and Go with GOMAXPROCS=N on the same N cores. Every other row runs all targets as one process. The JSON keeps `equalCore` (json-post) and adds `workers` to it and a new top-level `equalCoreHello`.
 
 - 2026-12-09 (epic): Must remain opt-in (`{ workers }`), not transparent, because Node/V8 cannot clone arbitrary live JS closures/singletons across isolates; promoted from `ROADMAP.md` backlog.
 

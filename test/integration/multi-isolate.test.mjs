@@ -95,7 +95,10 @@ test('AC-2: SIGTERM drains in-flight requests on every worker and the process ex
     replies.every((r) => r.status === 200),
     'every in-flight request finished',
   )
-  assert.ok(new Set(replies.map((r) => r.body.tid)).size > 1, 'the drained requests ran on several isolates')
+  // macOS does not balance SO_REUSEPORT sockets (CI run 48691305208): the drain still has to work there.
+  if (process.platform === 'linux') {
+    assert.ok(new Set(replies.map((r) => r.body.tid)).size > 1, 'the drained requests ran on several isolates')
+  }
   const { code, signal } = await app.exited
   assert.deepEqual({ code, signal }, { code: 0, signal: null }, `exit by itself, no hanging handle: ${app.err()}`)
   assert.match(app.out(), /closed/)
