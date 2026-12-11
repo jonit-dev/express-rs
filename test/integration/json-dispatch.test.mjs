@@ -313,3 +313,34 @@ test('unrelated GET paths skip the speculative batch', { skip: isExpress || proc
     await s.close()
   }
 })
+
+test('JSON batches hand over fresh Unicode bodies without serialized header lines', async (t) => {
+  const flush = !isExpress && process.env.LANE !== 'uv' && t.mock.method(native.BatchQueue.prototype, 'flushJson')
+  const app = express()
+  app.use(express.json())
+  let n = 0
+  app.post('/events', (req, res) => res.status(202).json({ label: req.body.label, n: ++n }))
+  const s = await start(app)
+  try {
+    let lastTag
+    for (const label of ['雪', 'é'.repeat(5000)]) {
+      const r = await post(s, JSON.stringify({ label }))
+      assert.equal(r.status, 202)
+      const body = await r.text()
+      assert.deepEqual(JSON.parse(body), { label, n: lastTag ? 2 : 1 })
+      assert.equal(r.headers.get('content-length'), String(Buffer.byteLength(body)))
+      assert.equal(r.headers.get('access-control-allow-origin'), null)
+      const tag = r.headers.get('etag')
+      assert.match(tag, /^W\//)
+      assert.notEqual(tag, lastTag)
+      lastTag = tag
+    }
+    if (flush)
+      assert.deepEqual(
+        flush.mock.calls.map((c) => c.arguments.length),
+        [2, 2],
+      )
+  } finally {
+    await s.close()
+  }
+})

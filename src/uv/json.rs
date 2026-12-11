@@ -1,7 +1,6 @@
 //! A synchronous JSON handler can return its reply through the callback that ran it.
 //! The JS parser opts in at listen. A miss keeps the original body for Express.
 use super::*;
-use hyper::header;
 
 impl Server {
   pub(super) fn json_reply(&self, parts: &Parts, body: &RequestBody) -> Option<Response<Full<Bytes>>> {
@@ -14,7 +13,10 @@ impl Server {
     }
     let text = route.text(parts, body)?;
     match self.json_frame(text) {
-      Ok(Some(frame)) => self.json_response(frame),
+      Ok(Some(frame)) => self
+        .native
+        .json_parts(frame)
+        .map(|(head, body)| Response::from_parts(head, Full::new(body))),
       Ok(None) => return None,
       Err(_) => None,
     }
@@ -53,31 +55,6 @@ impl Server {
     }
     check(status)?;
     Option::<String>::from_napi_value(env, out)
-  }
-
-  fn json_response(&self, frame: String) -> Option<Response<Full<Bytes>>> {
-    // Three ASCII status digits followed by the freshly serialized JSON.
-    let bytes = Bytes::from(frame);
-    let status = StatusCode::from_bytes(bytes.get(..3)?).ok()?;
-    let body = bytes.slice(3..);
-    let mut res = Response::new(Full::new(Bytes::new()));
-    *res.status_mut() = status;
-    let h = res.headers_mut();
-    h.insert("x-powered-by", HeaderValue::from_static("Express"));
-    if let Some(spec) = &self.tier0.cors {
-      crate::native::cors::add_simple(spec, h);
-    }
-    h.insert(
-      header::CONTENT_TYPE,
-      HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    h.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
-    h.insert(
-      header::ETAG,
-      HeaderValue::from_str(&crate::etag::etag(&body, true)).ok()?,
-    );
-    *res.body_mut() = Full::new(body);
-    Some(res)
   }
 
   // Accept only one complete, small HTTP/1.1 message. Hyper handles larger heads,

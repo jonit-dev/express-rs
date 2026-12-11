@@ -171,27 +171,13 @@ impl BatchQueue {
   }
 
   #[napi(catch_unwind, skip_typescript)]
-  pub fn flush_json(
-    &self,
-    batch: &mut External<Vec<Option<Request>>>,
-    head: String,
-    frames: Vec<Option<String>>,
-    compress: bool,
-  ) -> Result<()> {
+  pub fn flush_json(&self, batch: &mut External<Vec<Option<Request>>>, frames: Vec<Option<String>>) -> Result<()> {
     if batch.len() != frames.len() {
       return Err(Error::from_reason("incomplete JSON batch"));
     }
     for (slot, frame) in batch.iter_mut().zip(frames) {
-      if let Some(mut request) = slot.take() {
-        let frame = frame.ok_or_else(|| Error::from_reason("missing JSON reply"))?;
-        let (code, body) = frame
-          .split_at_checked(3)
-          .ok_or_else(|| Error::from_reason("incomplete JSON reply"))?;
-        let status = code
-          .parse::<u32>()
-          .map_err(|_| Error::from_reason("invalid JSON status"))?;
-        let headers = format!("{head}{}\n", body.len());
-        request.send_reply(status, headers, Either::A(body.to_owned()), compress, 1);
+      if let Some(request) = slot.take() {
+        request.send_json(frame.ok_or_else(|| Error::from_reason("missing JSON reply"))?);
       }
     }
     Ok(())
@@ -332,6 +318,40 @@ impl JsonRoute {
 }
 
 impl Native {
+  // JSON dispatch covers only the leading native middleware. All other layers use ordinary replies.
+  pub(crate) fn json_parts(&self, frame: String) -> Option<(hyper::http::response::Parts, Bytes)> {
+    let bytes = Bytes::from(frame);
+    let status = StatusCode::from_bytes(bytes.get(..3)?).ok()?;
+    let body = bytes.slice(3..);
+    let mut res = Response::new(());
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    h.insert("x-powered-by", HeaderValue::from_static("Express"));
+    if let Some(Stage::Cors(spec)) = self.stages.first() {
+      cors::add_simple(spec, h);
+    }
+    h.insert(
+      hyper::header::CONTENT_TYPE,
+      HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(hyper::header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+    h.insert(
+      hyper::header::ETAG,
+      HeaderValue::from_str(&crate::etag::etag(&body, true)).ok()?,
+    );
+    Some((res.into_parts().0, body))
+  }
+
+  async fn json_response(&self, frame: String, choice: Option<&Choice>) -> Response<Full<Bytes>> {
+    let Some((head, body)) = self.json_parts(frame) else {
+      return plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+    };
+    match self.compressor().zip(choice) {
+      Some((c, choice)) => c.apply_parts(choice, head, body).await,
+      None => Response::from_parts(head, Full::new(body)),
+    }
+  }
+
   pub(crate) fn set_json_route(&mut self, method: String, path: String, limit: u32, source: String) -> bool {
     if !crate::lower::analyzer::json::accepts(&source, method == "GET") {
       return false;
@@ -1208,6 +1228,7 @@ async fn await_outcome(
   }
   guard.armed = false;
   let mut res = match outcome {
+    Ok(Ok(Outcome::Json(frame))) => shared.native.json_response(frame, choice.as_ref()).await,
     Ok(Ok(Outcome::Reply(reply))) => build_reply(&shared.native, choice.as_ref(), reply).await,
     // An Err from the service makes hyper drop the connection, as socket.destroy() does in Node.
     Ok(Ok(Outcome::Destroy)) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
@@ -1444,6 +1465,16 @@ mod tests {
   use std::{mem::size_of_val, sync::Arc};
 
   use super::{conn, peek_proto, ConnState, H1Phase, Lifecycle, Timeouts};
+
+  #[test]
+  fn json_response_owns_the_original_body_bytes() {
+    let frame = format!("202{{\"label\":\"{}\"}}", "雪".repeat(4096));
+    let original = frame[3..].as_ptr();
+    let (head, body) = super::Native::default().json_parts(frame).unwrap();
+    assert_eq!(head.status, 202);
+    assert_eq!(body.as_ptr(), original);
+    assert_eq!(head.headers["content-length"], body.len().to_string());
+  }
 
   #[test]
   fn peek_proto_and_h1_phase_stay_compact() {

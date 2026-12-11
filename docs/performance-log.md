@@ -641,3 +641,78 @@ The 2.72× cluster ratio is throughput per GiB. Keep it separate from throughput
 Final Intel one-core latency at about 60% of capacity, load 6.22, oha -q 128197
 -c 100 -z 8s, three rotating pairs on CPU 0, client CPUs 4–7. Base → final
 128,175 → 128,163 req/s, p99 0.87 → 0.88 ms.
+
+## RX-41 — JSON reply ownership (2026-12-11)
+
+Baseline 853872f, Node 24.22.1. On Intel i7-1360P (load 1.52), CPU 0 with
+oha on 4–7, -c 100 -z 8s -w, V8 CPU profiling at 100 µs put 11.4% of samples
+in parseJsonText and 3.2% in serialization. V8 reported 77.2% idle, which can
+include native work. On Ryzen 9 5900X (CPU 2, client 4–7, -c 100 -z 12s -w),
+perf at 4 kHz for 9 s left 27% of samples unresolved. Neither profile supports
+skipping the parser or replacing the application handler.
+
+Tokio now transfers the serialized status and body to the worker. It builds the
+headers there and shares the same response builder as the libuv fallback. A Rust
+test checks pointer identity for a 12 KiB Unicode payload. The direct libuv wire
+writer is unchanged. API and realistic-stack still execute the app callback.
+
+Intel i7-1360P, oha -c 100 -z 5s after 1 s warmup, five rotating pairs.
+JSON used server CPUs 0–3 (Tokio) or 0 (libuv), client 4–7. Other rows used
+unrestricted Tokio, client 8–11. Paired ratios are medians within rounds.
+
+| Workload | Load | Base req/s | RX-41 req/s | Paired | p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JSON 4c | 5.13 | 194,870 | 196,693 | 1.007× | 1.32 → 1.31 |
+| JSON 1c | 3.51 | 206,530 | 204,843 | 0.993× | 0.62 → 0.91 |
+| API | 5.74 | 72,928 | 75,232 | 1.032× | 2.65 → 2.66 |
+| realistic-stack | 4.66 | 42,612 | 43,116 | 1.012× | 4.55 → 4.56 |
+
+The API run started during a toolchain transfer. Treat these small changes as
+noise. The one-core p99 increase under saturation warrants a fixed-rate check.
+
+On Intel i7-1360P at -q 123000 -c 100 -z 5s, same pins, load 3.17, five
+pairs reached 122,940 → 122,948 req/s with p99 0.90 → 0.87 ms. The saturated
+latency difference did not repeat at matched traffic.
+
+[Stock JSON run](../bench/results/20261211-223222-workloads-853872f.json)
+on Ryzen 9 5900X, load 20.3, oha -c 100 -z 8s -w, three interleaved runs
+after -c 50 -z 2s, client CPUs 4–7. A low-priority unit test build on CPU 10
+overlapped part of the one-core run. These measurements compare servers on the
+same host and do not establish a speedup over the previous build.
+
+| Server allocation | req/s | vs Fulmine | vs Go | RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| One core | 102,398 | 2.34× | 2.23× | 80 |
+| Four cores, one JS thread | 113,552 | 2.50× | 0.90× | 86 |
+| Four workers | 315,306 | 1.72× | 2.22× | 159 |
+
+The equal-core row compares four workers to Fulmine cluster (182,786 req/s,
+400 MiB) and Go (142,261 req/s, 19 MiB). Its **throughput per GiB** ratios
+are 4.34× and 0.26×. These are process-group snapshots without a pod memory cap.
+
+Ryzen 9 5900X, load 17.52, libuv CPU 0 and client 4–7, three rotating pairs
+at -q 61439 -c 100 -z 8s. Throughput was 61,080 → 61,186 req/s, p99
+3.58 → 3.53 ms. The first candidate run delivered 60,180 req/s. Both medians
+fell slightly short of the requested rate.
+
+Matched RSS on Intel i7-1360P, Tokio CPUs 0–3, client 4–7. Three rotating pairs
+of fresh processes with stock Node, oha -c 100 -z 10s after 1 s at the same
+rate. Sample the server PID immediately after traffic. No forced collections.
+
+| Workload | oha rate | Load | req/s | RSS MiB | p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| realistic-stack | -q 30000 | 1.91 | 29,996 → 29,996 | 162.9 → 162.8 | 2.49 → 2.38 |
+| json-post | -q 115000 | 3.55 | 114,981 → 114,973 | 86.2 → 85.8 | 0.99 → 1.01 |
+
+Removing a copy did not materially change RSS. The mixed middleware route uses
+the ordinary response path. These short windows cannot establish long-term growth.
+
+[First bridge gate](../bench/results/20261211-223727-bridge-gate-853872f.json),
+Ryzen 9 5900X, load 15, oha -c 500 -z 30s -w, three runs per server. Zero
+errors, 119,369 vs 16,989 req/s (7.03× Express). AC-5 failed as RSS fell
+93 → 84 MiB (-10.1%). The gate checks absolute drift in both directions.
+
+[Unchanged repeat](../bench/results/20261211-224234-bridge-gate-853872f.json),
+Ryzen 9 5900X, load 17.6, oha -c 500 -z 30s -w, three runs per server. All
+checks passed with zero errors, 116,963 vs 17,863 req/s (6.55× Express) and
+83 → 81 MiB RSS (-2.5%). This checks the bridge over short windows only.
