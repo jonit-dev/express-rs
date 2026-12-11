@@ -38,6 +38,7 @@ use crate::{
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Request, RequestBody},
   stream,
   upload::BodySink,
+  ws::WsRead,
 };
 
 /// JS side of the read direction: `(err, chunk)`, `chunk` null at the end of the input. Weak, as the body sinks are.
@@ -125,22 +126,33 @@ impl Gate {
 /// The read half the lane drives. Dropping it tells JS the input is over, so no end of a connection goes unreported.
 pub struct Reader {
   pub gate: Arc<Gate>,
-  sink: ReadSink,
+  /// None for a WebSocket route (RX-33): `ws` takes the bytes instead.
+  sink: Option<ReadSink>,
   eof_sent: bool,
   failed: bool,
+  ws: Option<Box<WsRead>>,
 }
 
 impl Reader {
-  pub fn data(&self, bytes: Vec<u8>) {
-    self
-      .sink
-      .call(Ok(Some(Buffer::from(bytes))), ThreadsafeFunctionCallMode::NonBlocking);
+  pub fn data(&mut self, bytes: Vec<u8>) {
+    if let Some(ws) = &mut self.ws {
+      return ws.data(bytes);
+    }
+    if let Some(sink) = &self.sink {
+      sink.call(Ok(Some(Buffer::from(bytes))), ThreadsafeFunctionCallMode::NonBlocking);
+    }
   }
 
   pub fn eof(&mut self) {
     if !self.eof_sent && !self.failed {
       self.eof_sent = true;
-      self.sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
+      match (&mut self.ws, &self.sink) {
+        (Some(ws), _) => ws.lost(),
+        (None, Some(sink)) => {
+          sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
+        }
+        (None, None) => {}
+      }
     }
   }
 
@@ -148,9 +160,13 @@ impl Reader {
   /// `eof`: the socket is half-open then, and this tells JS the connection is gone for good.
   pub fn fail(&mut self, reason: &str) {
     if !std::mem::replace(&mut self.failed, true) {
-      self
-        .sink
-        .call(Err(Error::from_reason(reason)), ThreadsafeFunctionCallMode::NonBlocking);
+      match (&mut self.ws, &self.sink) {
+        (Some(ws), _) => ws.lost(),
+        (None, Some(sink)) => {
+          sink.call(Err(Error::from_reason(reason)), ThreadsafeFunctionCallMode::NonBlocking);
+        }
+        (None, None) => {}
+      }
     }
   }
 
@@ -175,6 +191,22 @@ pub struct Taken {
   pub reader: Reader,
 }
 
+impl Taken {
+  /// A WebSocket route's connection: the reader runs the codec and feeds the hub.
+  pub fn ws(rx: stream::Receiver, gate: Arc<Gate>, read: WsRead) -> Self {
+    Self {
+      rx,
+      reader: Reader {
+        gate,
+        sink: None,
+        eof_sent: false,
+        failed: false,
+        ws: Some(Box::new(read)),
+      },
+    }
+  }
+}
+
 /// The JS handle of an upgraded connection (`lib/socket.js` wraps it in a `Duplex`).
 #[napi]
 pub struct RawSocket {
@@ -187,9 +219,10 @@ pub fn open(sink: ReadSink) -> (RawSocket, Taken) {
   let gate = Arc::new(Gate::default());
   let reader = Reader {
     gate: gate.clone(),
-    sink,
+    sink: Some(sink),
     eof_sent: false,
     failed: false,
+    ws: None,
   };
   (RawSocket { tx: Some(tx), gate }, Taken { rx, reader })
 }
@@ -300,8 +333,10 @@ pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, clo
     _ = close_all.changed() => {}
     _ = both => {}
   }
+  // The reader drops first, once the connection is over in both directions: JS hears of it (`closed`) even after an
+  // `eof`, and before the guard lets `server.close()` finish.
+  drop(reader);
   drop(guard);
-  // `reader` drops here, once the connection is over in both directions: JS hears of it (`closed`) even after an `eof`.
 }
 
 /// Reads one chunk ahead of JS, so a reset or an end of input is seen while JS is not pulling (it may be paused or

@@ -637,6 +637,27 @@ impl Request {
     Ok(tx.send(Outcome::Upgrade(taken)).is_ok().then_some(socket))
   }
 
+  /// RX-33: answers the WebSocket handshake in Rust and takes the connection over for the native framing. Returns
+  /// the connection id (its events and frames use it), or null when the client has gone already. Throws
+  /// `EBADHANDSHAKE` for a request that is not a valid handshake: the reply slot stays free for a 400.
+  #[napi(catch_unwind)]
+  pub fn upgrade_ws(&mut self, queue: &crate::ws::WsQueue) -> Result<Option<u32>> {
+    let response = crate::ws::handshake(self.parts.method == hyper::Method::GET, |n| self.parts.header(n))
+      .ok_or_else(|| Error::from_reason("EBADHANDSHAKE"))?;
+    let hub = queue.hub();
+    let tx = self
+      .reply
+      .take()
+      .ok_or_else(|| Error::from_reason("response already sent"))?;
+    let (conn, taken) = hub.open(response);
+    AbortSlot::finish(&self.abort);
+    if tx.send(Outcome::Upgrade(taken)).is_err() {
+      hub.forget(conn.id); // the client left before JS ran
+      return Ok(None);
+    }
+    Ok(Some(conn.id))
+  }
+
   /// `socket.destroy()`: abort the connection without a response.
   #[napi(catch_unwind)]
   pub fn destroy(&mut self) {

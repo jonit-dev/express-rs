@@ -147,6 +147,7 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
+ "ring",
  "rustls",
  "rustls-pemfile",
  "socket2",
