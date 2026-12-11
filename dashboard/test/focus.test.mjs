@@ -25,7 +25,7 @@ const run = {
     { key: 'json-post@1c', express: side(10), expressRs: side(34), fulmine: side(100), go: side(80) },
     { key: 'api', express: side(10), expressRs: side(138), fulmine: side(100) },
     { key: 'brand-new-row', express: side(10), expressRs: side(20), fulmine: side(10) },
-    { key: 'hello', express: side(100), expressRs: side(90), fulmine: side(10) },
+    { key: 'hello', express: side(80), expressRs: side(90), fulmine: side(10) },
   ],
 }
 
@@ -87,4 +87,34 @@ test('realistic-stack shows RPS first and ranks by the worse of RPS and p99 gap'
     ['static-br'],
   )
   assert.ok(!f.winning.some((x) => x.key === 'static-br'))
+})
+
+test('p99 and RSS ratios are flipped; the worse p99 gap sets the priority', () => {
+  const f = focus.buildFocus({
+    run: {
+      ...run,
+      workloads: [{ key: 'realistic-stack', express: side(10, 50), expressRs: side(95, 20), fulmine: side(100, 8) }],
+      sse: { rows: { 'express-rs': { heldRssMb: 100 }, fulmine: { heldRssMb: 200 } } },
+    },
+  })
+  const rs = f.rows.find((r) => r.key === 'realistic-stack')
+  assert.equal(rs.vsAlso.fulmine, 0.4)
+  assert.equal(rs.vsAlso.express, 2.5)
+  assert.ok(Math.abs(rs.priority - 6) < 1e-9)
+  assert.equal(f.rows.find((r) => r.key === 'sse-10k').vs.fulmine, 2)
+})
+
+test('a tier 3 row below Express fails the gate and shows in Fix next; a gate failure never counts as winning', () => {
+  const f = focus.buildFocus({
+    run: {
+      ...run,
+      workloads: [
+        { key: 'hello', express: side(100), expressRs: side(50), fulmine: side(10) },
+        { key: 'api', express: side(100), expressRs: side(90), fulmine: side(50) },
+      ],
+    },
+  })
+  assert.ok(f.fix.some((r) => r.key === 'hello'))
+  assert.equal(f.counts.gates, 2)
+  assert.ok(!f.winning.some((r) => r.key === 'api'))
 })

@@ -71,7 +71,7 @@ function memoryRow(run) {
 
 function compatRow(run) {
   const c = run?.compat
-  if (!c) return []
+  if (!c?.expressRs || !c.express) return []
   const ok = c.expressRs.passed >= c.express.passed
   const pct = ((c.expressRs.passed / c.expressRs.total) * 100).toFixed(1)
   const text = `${c.expressRs.passed}/${c.expressRs.total} (${pct}%)`
@@ -93,7 +93,10 @@ function errorsRow(run, others) {
   const sum = (s) => all.flatMap((r) => r.workloads ?? []).reduce((n, w) => n + (w[s]?.errors ?? 0), 0)
   const rs = sum('expressRs')
   if (!all.some((r) => (r.workloads ?? []).some((w) => w.expressRs != null))) return []
-  const peers = ['express', 'fulmine', 'go'].map((s) => `${BASELINE_LABELS[s]} ${fmtInt(sum(s))}`).join(' · ')
+  const ran = (s) => all.some((r) => (r.workloads ?? []).some((w) => w[s] != null))
+  const peers = ['express', 'fulmine', 'go']
+    .map((s) => `${BASELINE_LABELS[s]} ${ran(s) ? fmtInt(sum(s)) : 'not run'}`)
+    .join(' · ')
   return [{ key: 'errors', run, gate: { level: rs === 0 ? 'ok' : 'bad', text: `${fmtInt(rs)} errors`, note: peers } }]
 }
 
@@ -110,7 +113,7 @@ function alpineRow(run) {
 
 function gcRow(run) {
   const g = run?.workloads?.[0]?.expressRs
-  if (!g) return []
+  if (g?.gcPauseMsPer100k == null) return []
   return [
     {
       key: 'gc',
@@ -200,10 +203,13 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
       .map(missing),
   ].sort(byTierThenWeight)
   const real = rows.filter((r) => r.rel.tier <= 2 && r.state !== 'missing')
-  const losers = real.filter((r) => r.loses && r.priority > 0).sort((a, b) => b.priority - a.priority)
+  // A tier 3 row only enters Fix next when it fails the Express gate: the owner gate holds for every row.
+  const losers = rows
+    .filter((r) => r.state !== 'missing' && (r.rel.tier <= 2 ? r.loses : r.badGate) && r.priority > 0)
+    .sort((a, b) => b.priority - a.priority)
   const fix = losers.slice(0, FIX_MAX)
   const winning = real
-    .filter((r) => r.vs?.fulmine >= 1 && !r.slowerThanFulmine)
+    .filter((r) => r.vs?.fulmine >= 1 && !r.slowerThanFulmine && !r.badGate)
     .sort((a, b) => b.rel.weight - a.rel.weight || b.vs.fulmine - a.vs.fulmine)
   // Tier 3 wins are real numbers but not production proof: list them apart, biggest first.
   const synthWins = rows
@@ -227,7 +233,7 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
     counts: {
       leads: winning.length,
       trails: real.filter((r) => r.slowerThanFulmine).length,
-      gates: real.filter((r) => r.badGate).length,
+      gates: rows.filter((r) => r.badGate).length,
     },
   }
 }

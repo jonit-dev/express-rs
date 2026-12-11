@@ -188,7 +188,8 @@ function Winning({ items, synth }) {
               <Check />
               <b>{r.label}</b>
               <span className="good">
-                {fmtX(r.vs.fulmine)} {r.mm.short} vs fulmine
+                {fmtX(r.vs.fulmine)} {r.mm.high ? '' : 'better '}
+                {r.mm.short} vs fulmine
               </span>
               <span className="tiertag">tier {r.rel.tier}</span>
             </li>
@@ -284,7 +285,7 @@ export function FocusSection(props) {
         <span className="fnote">Tier 1-2 rows</span>
         <Status level="ok">Lead fulmine: {f.counts.leads}</Status>
         <Status level={f.counts.trails ? 'bad' : 'ok'}>Trail fulmine: {f.counts.trails}</Status>
-        <Status level={f.counts.gates ? 'bad' : 'ok'}>Fail a gate: {f.counts.gates}</Status>
+        <Status level={f.counts.gates ? 'bad' : 'ok'}>Fail a gate, any tier: {f.counts.gates}</Status>
       </p>
       <div className="focus-grid">
         <div className="focus-main">
