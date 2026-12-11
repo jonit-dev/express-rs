@@ -619,6 +619,8 @@ pub struct UvServer {
   /// Filled by `addCors` / `setTier0` before `listen()`, which hands it to the `Server`.
   tier0: Tier0,
   native: Native,
+  /// RX-25: see `RustServer::lowering`.
+  lowering: Arc<std::sync::atomic::AtomicBool>,
   timeouts: Arc<Timeouts>,
 }
 
@@ -632,6 +634,7 @@ impl UvServer {
       server: None,
       tier0: Tier0::default(),
       native: Native::default(),
+      lowering: Arc::new(std::sync::atomic::AtomicBool::new(true)),
       timeouts: Arc::default(),
     }
   }
@@ -728,6 +731,18 @@ impl UvServer {
   #[napi(catch_unwind)]
   pub fn set_powered_by(&mut self, on: bool) {
     self.native.powered_by = on;
+  }
+
+  /// RX-25: see `RustServer::set_lowered`.
+  #[napi(catch_unwind)]
+  pub fn set_lowered(&mut self, spec: crate::lower::LowerSpec) -> u32 {
+    self.native.set_lowered(&spec, self.lowering.clone())
+  }
+
+  /// RX-25: see `RustServer::set_lowering`.
+  #[napi(catch_unwind)]
+  pub fn set_lowering(&self, on: bool) {
+    self.lowering.store(on, std::sync::atomic::Ordering::Relaxed);
   }
 
   /// Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).

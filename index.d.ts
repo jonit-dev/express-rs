@@ -163,6 +163,10 @@ export declare class RustServer {
   addCache(cache: ResponseCache): void
   /** `ext\ttype` lines; native stages use them for Content-Type. */
   setMimeTypes(table: string): void
+  /** RX-25: the router's layers; routes the analyzer proves answer in Rust. Returns how many lowered. */
+  setLowered(spec: LowerSpec): number
+  /** RX-25: stops (false) or resumes lowered routes; JS calls it when an app setting they copied changes. */
+  setLowering(on: boolean): void
   /** Mirrors `app.enabled('x-powered-by')` on native responses. */
   setPoweredBy(on: boolean): void
   /** Binds synchronously and returns the bound address. */
@@ -204,6 +208,10 @@ export declare class UvServer {
   setMimeTypes(table: string): void
   /** Mirrors `app.enabled('x-powered-by')` on native static responses. */
   setPoweredBy(on: boolean): void
+  /** RX-25: see `RustServer::set_lowered`. */
+  setLowered(spec: LowerSpec): number
+  /** RX-25: see `RustServer::set_lowering`. */
+  setLowering(on: boolean): void
   /**
    * Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).
    * `paths`: the route paths when the app holds only simple routes, which enables the native 404.
@@ -306,6 +314,16 @@ export declare function jsDispatchCount(): number
 
 export declare function jsEntryCount(): number
 
+/** One router layer as JS describes it at `listen()`. */
+export interface LayerSpec {
+  /** The route path when it is a plain string; None for a regexp, an array or a non-route layer. */
+  path?: string
+  /** Lower-case verbs the route handles; `*` for `all`. Empty for a non-route layer (middleware, mounted router). */
+  methods: Array<string>
+  /** `handler.toString()` when the route has exactly one plain function handler. */
+  source?: string
+}
+
 export interface ListenInfo {
   address: string
   family: string
@@ -313,6 +331,17 @@ export interface ListenInfo {
 }
 
 export declare function liveRequestCount(): number
+
+export declare function loweredCount(): number
+
+export declare function loweredDeoptCount(): number
+
+export interface LowerSpec {
+  /** `weak`, `strong` or `off`: the app's `etag` setting, when it is one of Express's own functions. */
+  etag: string
+  caseSensitive: boolean
+  layers: Array<LayerSpec>
+}
 
 export interface MultipartSpec {
   /** Directory for the files. JS has created it. */

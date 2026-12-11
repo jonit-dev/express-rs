@@ -247,6 +247,8 @@ pub(crate) struct Native {
   /// Extension (no dot, lower case) to Content-Type, built from send's mime-types in JS.
   pub(crate) mime: HashMap<String, HeaderValue>,
   pub(crate) powered_by: bool,
+  /// RX-25: handlers that run in Rust with no V8 call.
+  pub(crate) lowered: crate::lower::Lowered,
 }
 
 impl Native {
@@ -299,6 +301,8 @@ pub struct RustServer {
   handlers: Vec<Handler>,
   fallback: Option<usize>,
   native: Native,
+  /// RX-25: cleared by JS to stop lowered routes from answering (see `lib/lower.js`).
+  lowering: Arc<std::sync::atomic::AtomicBool>,
   abort_notify: Option<Arc<AbortNotify>>,
   timeout: Option<Duration>,
   timeouts: Arc<Timeouts>,
@@ -318,6 +322,7 @@ impl RustServer {
       handlers: Vec::new(),
       fallback: None,
       native: Native::default(),
+      lowering: Arc::new(std::sync::atomic::AtomicBool::new(true)),
       abort_notify: None,
       timeout: timeout_ms.map(|ms| Duration::from_millis(ms as u64)),
       timeouts: Default::default(),
@@ -449,6 +454,18 @@ impl RustServer {
   #[napi(catch_unwind)]
   pub fn set_mime_types(&mut self, table: String) {
     self.native.set_mime_types(&table);
+  }
+
+  /// RX-25: the router's layers; routes the analyzer proves answer in Rust. Returns how many lowered.
+  #[napi(catch_unwind)]
+  pub fn set_lowered(&mut self, spec: crate::lower::LowerSpec) -> u32 {
+    self.native.set_lowered(&spec, self.lowering.clone())
+  }
+
+  /// RX-25: stops (false) or resumes lowered routes; JS calls it when an app setting they copied changes.
+  #[napi(catch_unwind)]
+  pub fn set_lowering(&self, on: bool) {
+    self.lowering.store(on, std::sync::atomic::Ordering::Relaxed);
   }
 
   /// Mirrors `app.enabled('x-powered-by')` on native responses.

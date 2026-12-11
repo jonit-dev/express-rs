@@ -15,7 +15,9 @@ const rs = require('../../lib/express.js')
 const real = require('express')
 const realCors = require('cors')
 
-const uvApp = () => Object.assign(rs(), { [Symbol.for('express-rs.lane')]: 'uv' })
+// noLower: these tests count JS calls to prove tier 0; RX-25 lowering would answer the plain routes in Rust too.
+const uvApp = () =>
+  Object.assign(rs(), { [Symbol.for('express-rs.lane')]: 'uv', [Symbol.for('express-rs.noLower')]: true })
 const listen = (app) =>
   new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s))
