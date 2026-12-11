@@ -12,6 +12,7 @@ import {
   rssOf,
   speedup,
   speedupVs,
+  sseCriteria,
   workloadCriteria,
   worstVs,
 } from './data.js'
@@ -37,8 +38,8 @@ const StatRow = ({ label, val, detail, muted }) => (
 )
 
 // One line per metric: who wins, plus express-rs's own rank when it does not.
-function WinnerRows({ w }) {
-  return workloadCriteria(w).map((c) => {
+function WinnerRows({ criteria }) {
+  return criteria.map((c) => {
     const winners = c.rows.filter((r) => r.win)
     const rs = c.rows.find((r) => r.key === 'expressRs')
     return (
@@ -110,7 +111,7 @@ export function SpeedTile({ w, run }) {
         <Pair label="p99" a={fmtMs(e?.p99Ms)} b={fmtMs(r?.p99Ms)} />
         <Pair label="RSS" a={fmtMb(rssOf(e))} b={fmtMb(rssOf(r))} />
         <Pair label="errors" a={fmtInt(e?.errors)} b={fmtInt(r?.errors)} />
-        <WinnerRows w={w} />
+        <WinnerRows criteria={workloadCriteria(w)} />
         <BaselineSummary label="vs fulmine" ratio={speedupVs(w, 'fulmine')} target={w.fulmine} />
         <BaselineSummary label="vs Go" ratio={speedupVs(w, 'go')} target={w.go} />
       </dl>
@@ -142,6 +143,7 @@ export function SseTile({ run }) {
         <StatRow label="express-rs" val={ssePair(rs)} muted={!rs} />
         <StatRow label="fulmine.js" val={ssePair(rows.fulmine)} muted={!rows.fulmine} />
         <StatRow label="Go net/http" val={ssePair(rows.go)} muted={!rows.go} />
+        <WinnerRows criteria={sseCriteria(sse)} />
         <StatRow label="vs express" val={fmtX(ve)} muted={ve == null} />
         <StatRow label="vs fulmine" val={fmtX(vf)} muted={vf == null} />
         <StatRow label="vs Go" val={fmtX(vg)} muted={vg == null} />
@@ -169,7 +171,7 @@ export function TlsTile({ w, run }) {
         <Pair label="p99" a={fmtMs(e?.p99Ms)} b={fmtMs(r?.p99Ms)} />
         <Pair label="RSS" a={fmtMb(rssOf(e))} b={fmtMb(rssOf(r))} />
         <Pair label="errors" a={fmtInt(e?.errors)} b={fmtInt(r?.errors)} />
-        <WinnerRows w={w} />
+        <WinnerRows criteria={workloadCriteria(w)} />
         <BaselineSummary label="vs Go" ratio={speedupVs(w, 'go')} target={w.go} />
       </dl>
       <Prov run={run} />
@@ -282,6 +284,7 @@ export function MemoryTile({ run }) {
       <Status level="warn">{(((r - e) / e) * 100).toFixed(0)}% more than Express</Status>
       <dl>
         <Pair label="RSS, last 10 s" a={`${e} MB`} b={`${r} MB`} />
+        <WinnerRows criteria={workloadCriteria(w).filter((c) => c.metric === 'rss')} />
         <Pair label="drift 10-20 s to end" a={`${w.express.rssMb.early}→${e}`} b={`${w.expressRs.rssMb.early}→${r}`} />
       </dl>
       <Prov run={run} />

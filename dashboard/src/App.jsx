@@ -12,6 +12,7 @@ import {
   shortCpu,
   speedup,
   speedupVs,
+  sseCriteria,
   TARGETS,
   workloadCriteria,
 } from './data.js'
@@ -125,7 +126,11 @@ function presentTargets(run, bridge) {
 // Every criterion shown on the page (all workloads, equal-core, bridge, TLS) and the express-rs vs express gate.
 function scoreInputs(run, bridge, tls) {
   const rows = [...(run?.workloads ?? []), ...(bridge?.workloads ?? []), ...(tls?.workloads ?? [])]
-  const criteria = [...rows.flatMap(workloadCriteria), ...(run?.equalCore ? equalCoreCriteria(run.equalCore) : [])]
+  const criteria = [
+    ...rows.flatMap(workloadCriteria),
+    ...(run?.equalCore ? equalCoreCriteria(run.equalCore) : []),
+    ...sseCriteria(run?.sse),
+  ]
   const gate = rows.filter((w) => speedup(w) != null).map((w) => ({ name: friendlyName(w), x: speedup(w) }))
   return { criteria: criteria.filter((c) => c.rows.some((r) => r.win)), gate }
 }

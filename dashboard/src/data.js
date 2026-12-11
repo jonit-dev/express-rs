@@ -136,6 +136,21 @@ export function equalCoreCriteria(eq) {
   ]
 }
 
+// SSE idle streams: held RSS per target (lower is better).
+export function sseCriteria(sse) {
+  const rows = sse?.rows ?? {}
+  const keys = { express: 'express', expressRs: 'express-rs', fulmine: 'fulmine', go: 'go' }
+  const present = TARGETS.filter((t) => rows[keys[t.key]]?.heldRssMb != null)
+  return present.length
+    ? [
+        make(
+          'rss',
+          present.map((t) => ({ ...t, value: rows[keys[t.key]].heldRssMb })),
+        ),
+      ]
+    : []
+}
+
 export const ordinal = (n) => ['', '1st', '2nd', '3rd', '4th'][n]
 
 // wins[targetKey][metric] and wins[targetKey].total over a flat list of criteria.
