@@ -131,9 +131,9 @@ const server = app.listen(0, async () => {
 
 ## Compatibility
 
-- **Express test suite:** the vendored Express 5.3.0 suite passes **1259 of 1261** (99.8%) with `node scripts/compat-report.mjs`.
-  Real Express under the same harness also scores 1259: the 2 misses are `req.ip` tests that read a client socket address
-  that `supertest` exposes only for its own servers. Evidence: [PRD-RX-04](docs/PRDs/done/PRD-RX-04-express-test-suite-grind.md).
+- **Express test suite:** the vendored Express 5.3.0 suite passes **1261 of 1261** (100%) with `node scripts/compat-report.mjs`, on the default lane and with `LANE=uv`.
+  Real Express passes 1261 under the same harness (`TARGET=express`). Two `req.ip` tests read `test._server.address()`; the harness
+  now exposes it. Evidence: [PRD-RX-36](docs/PRDs/PRD-RX-36-express-compat-req-ip.md).
 - **Known differences from Node and Express** (each is recorded in a PRD decision):
   - hyper never sends `Content-Length: 0` on a `204` response (RFC 9110 section 8.6). Node and Express do.
   - On `headersTimeout`, and on `requestTimeout` for a body that JS streams, the connection drops. Node first writes `408`.
