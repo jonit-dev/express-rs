@@ -48,6 +48,7 @@
 | RX-29 | [ETag and freshness off the V8 thread](PRD-RX-29-etag-freshness-off-v8.md) (Wave 7) | Agent | 4–8 h | RX-20, RX-22, RX-23 | Profile go/no-go at 5% V8 CPU; byte-identical ETag/304 vs Express; ≥5% RPS or floor |
 | RX-30 | [Opt-in native JSON body validation](PRD-RX-30-native-json-body-validation.md) (Wave 7) | Agent | 1–2 days | RX-03, RX-19, RX-23 | Invalid body → 400 with 0 JS calls; Ajv parity corpus; ≥20% RPS vs Ajv or floor |
 | RX-33 | [Native WebSocket routes (`app.ws`)](PRD-RX-33-native-websocket-routes.md) | Agent | 1–2 days | RX-18, RX-22, RX-23 | `express-ws` API on Rust framing; echo ≥ `fulmine.js` msg/s and ≥3x Express, or floor recorded |
+| RX-34 | [Compiled route call: a short stack view for large route tables](PRD-RX-34-compiled-route-call.md) | Agent | 1 day | RX-15 | routes-1000: router walk -10 us per request, Express semantics unchanged (parity tests on both targets) |
 
 ## Order
 
