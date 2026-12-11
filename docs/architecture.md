@@ -45,6 +45,7 @@ Freeze the Express route and middleware graph at `listen()`. Compile eligible ro
 Each compiled route gets a tier:
 
 - **Tier 0, no JS:** `express.static()`, CORS preflight, 404 for an unmatched path with no catch-all, and the opt-in native rate limit and cache (RX-19).
+- **Tier 0b (Wave 7 horizon, RX-25/RX-26), native-lowered JS:** pure, closure-free JS handlers behind native-only middleware lowered via `oxc` → native Rust IR (and optionally Cranelift JIT) onto the multi-core Tokio pool, with pre-commit `DEOPT` fallback to V8.
 - **Tier 1, JS on the same stack:** an ordinary handler with no heavy native middleware.
 - **Tier 2, offload then JS:** a large body, compression, a file read or a multipart stream. The heavy part runs on Tokio, and the handler runs on the JS thread after it.
 
@@ -72,9 +73,9 @@ A Tokio pool of `cores - 1` threads does the CPU-heavy work that blocks µWS on 
 |---|---|---|
 | Custom `httparse` HTTP/1.1 state machine on the libuv thread | **hyper `http1` polled on libuv** | hyper is runtime-agnostic and already hardened against request smuggling (CL/TE conflicts, chunked edge cases, header limits). A new parser is a security boundary we would have to prove again. Fall back to `httparse` only if the RX-21 profile shows hyper's dispatcher as a top cost. |
 | Pooled JS `req`/`res` wrappers, reset on `res.end()` | **Stable shapes, no reuse** | Cross-request data leak (C2). fulmine's speed comes from objects it does not build, not from reuse. GC is about 2% of CPU today. |
-| `sonic-rs` SIMD JSON for bodies over 4 KB | **Rust buffers and limits, V8 parses** | Building a JS object graph through napi calls is slower than V8's `JSON.parse`. Rust parsing wins only when it rejects without waking V8, and that needs a schema API, which is not drop-in. Kept as a backlog item. |
+| `sonic-rs` SIMD JSON for bodies over 4 KB | **Rust buffers and limits, V8 parses** | Building a JS object graph through napi calls is slower than V8's `JSON.parse`. Rust parsing wins only when it rejects without waking V8, and that needs a schema API, which is not drop-in. Kept as a backlog item. Exception: Wave 7 route lowering (RX-25) keeps `req.body` entirely in Rust without constructing V8 objects, where Rust JSON parsing wins. |
 | Tier 0 static runs on the libuv thread | **Accepted, with the trade written down** | On the libuv lane, socket reads and writes for plain HTTP run on one thread, as in µWS. The static row drops from 1.41x toward about 1.0x fulmine. File reads and compression stay on Tokio. TLS and h2 keep multi-core I/O on the Tokio lane. |
-| Pre-baked constant handlers (`res.json({ ok: true })`) | **Backlog, P3** | Needs handler source analysis (fulmine uses `acorn`). It helps health checks only. AGENTS.md rule 3 bans it from benchmark routes, so it moves no published number. |
+| Pre-baked constant handlers (`res.json({ ok: true })`) | **Backlog, P3** | Needs handler source analysis (fulmine uses `acorn`). It helps health checks only. AGENTS.md rule 3 bans it from benchmark routes, so it moves no published number. General-purpose route lowering (RX-25/RX-26) is different: it parses inputs and serializes fresh responses per request, so it satisfies AGENTS.md rule 3. |
 | `io_uring` (`monoio`, `tokio-uring`) | **Backlog** | Neither runs hyper's Tokio I/O traits without an adapter. The libuv lane already removes the hop. Revisit if a profile shows syscalls as a top cost. |
 | Native `DB → JSON` handlers | **Rejected** | A new API with lock-in. Not drop-in. |
 
@@ -99,14 +100,41 @@ A Tokio pool of `cores - 1` threads does the CPU-heavy work that blocks µWS on 
 
 "2x fulmine on every row" is not a target. On JS-handled routes both servers run the same V8 code, so parity is the ceiling.
 
+## Horizon (Wave 7, post-launch): Beating Go on JS routes
+
+**Epic:** [PRDs/EPIC-beat-go-js-routes.md](PRDs/EPIC-beat-go-js-routes.md) (post-launch research and engineering track; does not block Waves 1–6 or RX-05).
+
+While a route executes inside V8, parity with `fulmine.js` is the ceiling and Go `net/http` wins on CPU-per-request: V8 emits runtime type guards and chases heap-allocated pointers, while Go lays out static structs on the stack. Beating Go without shims or user code rewrites requires leaving V8 for eligible routes and cutting boundary and single-core costs for everything else:
+
+```mermaid
+flowchart TD
+  L2["app.listen() Wave 7 analyzer"] -->|"closure-free + native chain"| T0B["Tier 0b: Tokio multi-core<br/>oxc AST -> Rust IR (RX-25)<br/>+ optional Cranelift JIT (RX-26)"]
+  L2 -->|"closures, npm, JS middleware"| V8P["V8 Fast Path"]
+  T0B -->|"pre-commit DEOPT"| V8P
+  V8P --> ABI["Flat Binary ABI (RX-27)<br/>ArrayBuffer / SharedArrayBuffer"]
+  ABI --> ISO["Single libuv lane (default)<br/>or opt-in worker_threads + SO_REUSEPORT (RX-28)"]
+  ISO --> POOL["Shared Tokio offload pool (RX-23)"]
+```
+
+| Lever | Zero code changes? | Target | Key risk / caveat |
+|---|---|---|---|
+| **RX-25** Oxc + native Rust IR | Yes | Simple-to-medium closure-free JS routes beat Go on CPU/req via zero-GC Tokio execution + Rust JSON | `fn.toString()` sees no closures; must bail out on free vars/JS middleware and `DEOPT` pre-commit on unexpected runtime shapes |
+| **RX-26** Cranelift JIT *(conditional)* | Yes | Native x86_64/ARM64 machine code if RX-25 IR dispatch ≥15% of CPU or misses Go | Must fall back silently to RX-25 IR when `PROT_EXEC`/`MAP_JIT` is denied; ~3 MiB cdylib size budget |
+| **RX-27** Flat Binary ABI | Yes | Cut napi per-field marshaling overhead on routes that must stay in V8 | Preserve lazy FFI (Rule 2) and retained-`req` lifetime isolation across slots |
+| **RX-28** Multi-isolate `worker_threads` | **Opt-in** (`workers: 'auto'`) | Multi-core V8 scaling sharing one Tokio pool (`SO_REUSEPORT` on Linux/macOS) | Transparent isolate cloning cannot transfer live JS closures/DB pools, so multi-isolate must be opt-in |
+
+Where the physics wall remains honest: simple-to-medium closure-free JS routes (validation, auth header checks, routing, JSON shaping) are beatable against Go `net/http` with zero user code changes. Arbitrary dynamic JS business logic (closures, npm trees, heavy object mutation) cannot beat compiled Go on single-request CPU while running in V8; RX-27 and RX-28 minimize FFI tax and match multi-core throughput scaling.
+
 ## PRD map
 
 | Layer | PRDs |
 |---|---|
 | Measurement | RX-13 (head-to-head suite with fulmine.js, equal-core row, binary isolation) |
 | 1 Route compiler | RX-15 |
+| 1b Route lowering (Wave 7) | [EPIC-beat-go-js-routes](PRDs/EPIC-beat-go-js-routes.md): RX-25 (`oxc` + native IR), RX-26 (Cranelift JIT, conditional) |
 | 2 libuv lane | RX-21 (spike + core lane), RX-22 (behavior parity + cutover) |
 | 2 Tokio lane | RX-12 (TLS, h2), existing RX-01..RX-11 code |
+| 2b/4b V8 fast path (Wave 7) | RX-27 (flat binary ABI), RX-28 (multi-isolate worker pool, opt-in) |
 | 3 Offload pool | RX-23, plus RX-03 native middleware and RX-14 static |
 | 4 Lean objects | RX-20, RX-06 (slab) |
 | Memory | RX-16 |

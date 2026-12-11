@@ -41,6 +41,12 @@
 | RX-22 | [libuv lane: parity and cutover](PRD-RX-22-libuv-lane-parity-and-cutover.md) (Layer 2) | Agent | 2–3 days | RX-21, RX-23, RX-09 | Integration + compat suites green on the lane; default for plain HTTP |
 | RX-23 | [Offload pool with batched return](PRD-RX-23-offload-pool-batched-return.md) (Layer 3) | Agent | 1–2 days | RX-21, RX-15 | Native middleware on the lane; CORS + gzip + JSON ≥1.5x fulmine |
 | RX-24 | [100k idle streams in less RAM than Go](PRD-RX-24-stream-ram-beat-go.md) | Agent | 1–2 days | RX-16, RX-22 (RX-18 for WebSockets) | 100k idle SSE and WebSocket streams: RSS below Go `net/http`; CPU recorded |
+| RX-25 | [Selective route lowering: oxc + native IR](PRD-RX-25-route-lowering-oxc-native-ir.md) (Wave 7 — [Beat Go Epic](EPIC-beat-go-js-routes.md)) | Agent | 3–5 days | RX-13, RX-15, RX-22 | Differential parity + 0 V8 calls on Tier 0b; Go CPU/req profile |
+| RX-26 | [Cranelift route JIT backend](PRD-RX-26-cranelift-route-jit.md) (Wave 7, conditional) | Agent | 4–7 days | RX-25 (go decision) | Beat Go `net/http` CPU/req; W^X graceful fallback; multi-arch CI |
+| RX-27 | [Flat binary ABI between Rust and V8](PRD-RX-27-flat-binary-abi.md) (Wave 7) | Agent | 2–3 days | RX-20, RX-22, RX-23 | ≥10% V8-route RPS gain (or floor); Rule 2 lazy FFI + isolation |
+| RX-28 | [Opt-in multi-isolate V8 worker pool](PRD-RX-28-multi-isolate-worker-pool.md) (Wave 7) | Agent | 2–3 days | RX-09, RX-22, RX-23 | Multi-core workers share 1 Tokio pool; cross-worker drain |
+| RX-29 | [ETag and freshness off the V8 thread](PRD-RX-29-etag-freshness-off-v8.md) (Wave 7) | Agent | 4–8 h | RX-20, RX-22, RX-23 | Profile go/no-go at 5% V8 CPU; byte-identical ETag/304 vs Express; ≥5% RPS or floor |
+| RX-30 | [Opt-in native JSON body validation](PRD-RX-30-native-json-body-validation.md) (Wave 7) | Agent | 1–2 days | RX-03, RX-19, RX-23 | Invalid body → 400 with 0 JS calls; Ajv parity corpus; ≥20% RPS vs Ajv or floor |
 
 ## Order
 
@@ -80,6 +86,14 @@ flowchart LR
     RX19["RX-19 rate limit, cache, multipart"]
     RX06["RX-06 Phases 2-3"]
   end
+  subgraph W7["Wave 7 · beat Go on JS routes (future epic)"]
+    RX25["RX-25 oxc + native IR"]
+    RX26["RX-26 Cranelift JIT"]
+    RX27["RX-27 flat binary ABI"]
+    RX28["RX-28 multi-isolate V8"]
+    RX29["RX-29 ETag off V8"]
+    RX30["RX-30 native body validation"]
+  end
   W0 --> RX13 --> RX20 --> RX15
   RX20 -- "go: hop ≥15%" --> RX21
   RX15 --> RX21 --> RX23 --> RX22 --> RX05
@@ -88,6 +102,11 @@ flowchart LR
   RX16 --> RX24
   RX18 -.-> RX24
   RX22 --> RX17 & RX19 & RX06
+  RX05 -. "post-launch epic" .-> RX25 & RX27 & RX28
+  RX15 --> RX25
+  RX22 --> RX25 & RX27 & RX28
+  RX23 --> RX28
+  RX25 -- "go: IR >=15% or misses Go" --> RX26
 ```
 
 **Next up, in order:**
@@ -99,6 +118,7 @@ flowchart LR
 5. **RX-21 → RX-23 → RX-22** — the libuv lane, one at a time (all edit `src/server.rs`).
 6. **RX-05** — launch with the head-to-head numbers. On an RX-21 no-go, launch after RX-23 Phase 1.
 7. **Wave 5** (RX-12, RX-14, RX-16, RX-18, then RX-24 after RX-16), then **wave 6** (RX-17, RX-19, RX-06 Phases 2–3).
+8. **Wave 7 (future epic: [EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md))** — post-launch track to beat Go `net/http` on simple-to-medium JS routes (RX-25 → conditional RX-26) and shrink V8 boundary/single-core costs for dynamic routes (RX-27, RX-28), and move fixed per-request work off the V8 thread (RX-29 ETag, RX-30 opt-in body validation).
 
 **Parallel lanes:** inside waves 2 and 3, run one PRD at a time, because they share `lib/request.js` and `src/server.rs`. RX-13 (bench files only) can run beside RX-11. In wave 5, RX-14 and RX-16 can run in parallel (different modules). RX-12 and RX-18 both edit the listener code, so they run in sequence.
 
@@ -115,10 +135,10 @@ Each item needs a demand signal or a measured gap first. Reasons recorded 2026-1
 | ~~Native rate limiting~~ → RX-19 (2026-12-09, FR-3.4) | YAGNI (also rejected in RX-06). Users already run `express-rate-limit` or limit at the proxy. | Users ask for it. |
 | ~~Native response cache~~ → RX-19 (2026-12-09, FR-3.4) | Cache invalidation is app semantics. AGENTS.md rule 3 bans response caches in benchmark routes, so it adds no honest speed claim. | Users ask for it. |
 | Custom `httparse` parser on the libuv lane | hyper on libuv keeps a hardened parser (request smuggling). | RX-21 AC-5 shows hyper's dispatcher as a top cost. |
-| `sonic-rs` JSON parsing into JS objects | Building objects through napi is slower than V8's `JSON.parse`. Rust parsing helps only when it rejects without waking V8, which needs a schema API (not drop-in). | Users ask for native schema validation. |
-| Constant-handler compile (`res.json({ ok: true })` answered with no JS) | Needs handler source analysis. Helps health checks only. Banned from benchmark routes (AGENTS.md rule 3). | Users ask for it. |
+| `sonic-rs` JSON parsing into JS objects (schema-validation part → RX-30, 2026-12-10) | Building objects through napi is slower than V8's `JSON.parse`. Rust parsing helps only when it rejects without waking V8, which needs a schema API (not drop-in). Exception: Wave 7 Tier 0b lowered routes keep `req.body` entirely in Rust; see RX-25. | Users ask for native schema validation, or at Wave 7 (RX-25). |
+| Constant-handler compile (`res.json({ ok: true })` answered with no JS) | Needs handler source analysis. Helps health checks only. Banned from benchmark routes (AGENTS.md rule 3). General-purpose route lowering that parses inputs and serializes fresh responses moved to RX-25/RX-26; constant-only pre-baking remains rejected for benchmark routes. | Users ask for it. |
 | `io_uring` runtime | Neither `monoio` nor `tokio-uring` runs hyper's I/O traits without an adapter. The libuv lane already removes the hop. | A profile shows syscalls as a top cost. |
-| Multi-isolate lane (`worker_threads`, each with a libuv lane, `SO_REUSEPORT`) | Multi-core JS in one process. fulmine's `cluster: 'auto'` already scales JS across cores, so this is a memory win, not a speed win. | After RX-22, if the RX-13 equal-core row shows RPS per GiB below fulmine's cluster. |
+| ~~Multi-isolate lane (`worker_threads`, each with a libuv lane, `SO_REUSEPORT`)~~ → RX-28 (2026-12-09, [EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)) | Promoted as opt-in `{ workers }` mode sharing one Tokio offload pool; transparent isolate cloning cannot serialize live closures or DB pools in Node/V8. | After RX-22/RX-23 and RX-05 launch. |
 | HAProxy PROXY protocol | Most proxies send `X-Forwarded-For`, which Express already handles (RX-11). | A user runs behind a TCP-only load balancer. |
 
 ## Human touchpoints
