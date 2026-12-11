@@ -157,6 +157,7 @@ enum Step {
 }
 
 pub struct Conn {
+  direct: Cell<bool>,
   tcp: *mut Handle,
   pub io: SharedIo,
   /// Dropped as soon as hyper ends: that drops the request future, so a client that left reports its abort now.
@@ -230,6 +231,7 @@ impl Conn {
       queue: server.queue().clone(),
     });
     let conn = Box::into_raw(Box::new(Conn {
+      direct: Cell::new(server.native.json.is_some()),
       tcp,
       io: io.clone(),
       fut: RefCell::new(Some(fut)),
@@ -259,6 +261,41 @@ impl Conn {
     server.add(conn);
     // SAFETY: as above.
     unsafe { (*conn).drive() };
+  }
+
+  // A miss hands the connection to hyper permanently, so partial heads never straddle parsers.
+  pub fn direct_json(&self) -> bool {
+    if !self.direct.replace(false) || self.closing.get() || self.io.borrow().inflight() != 0 {
+      return false;
+    }
+    let data = self.io.borrow_mut().take_unread(usize::MAX);
+    let Some(text) = self.server.json_body(&data) else {
+      self.io.borrow_mut().prepend_unread(&data);
+      return false;
+    };
+    // Like drive_fut, defer reentrant graceful shutdown until the reply is handed to libuv.
+    let reply = {
+      let _poll = self.fut.borrow_mut();
+      let _active = crate::conn::Active::new(&self.st);
+      self.server.json_wire(text)
+    };
+    if self.closed.get() {
+      return true;
+    }
+    let Some(reply) = reply else {
+      self.io.borrow_mut().prepend_unread(&data);
+      self.st.note_read();
+      return false;
+    };
+    if self.io.borrow_mut().write(&reply).is_err() {
+      self.abort();
+    } else if self.closing.get() {
+      self.drive();
+    } else {
+      self.direct.set(true);
+      self.arm_timer();
+    }
+    true
   }
 
   /// Polls the hyper connection until no wake is pending, then closes it if it has finished.

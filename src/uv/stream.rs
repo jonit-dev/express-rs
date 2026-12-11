@@ -310,6 +310,9 @@ extern "C" fn on_read(h: *mut Handle, nread: isize, buf: *const Buf) {
     #[cfg(feature = "test-hooks")]
     crate::panic::fire_uv_read();
     conn.io.borrow_mut().on_read(nread, buf);
+    if nread > 0 && conn.direct_json() {
+      return;
+    }
     conn.drive();
   });
 }

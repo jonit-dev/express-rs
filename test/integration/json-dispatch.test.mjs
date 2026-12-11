@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import net from 'node:net'
 import { test } from 'node:test'
 import { express, isExpress, start } from './_target.mjs'
 
@@ -96,5 +97,68 @@ test('JSON dispatch respects changes at listen and between requests', async () =
     assert.equal((await post(s, body)).headers.get('x-ended'), 'yes')
   } finally {
     await s.close()
+  }
+})
+
+function request(id) {
+  const body = JSON.stringify({ id })
+  return `POST /events HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`
+}
+
+test('a complete JSON POST can be followed by a split body and a pipeline', { timeout: 5000 }, async () => {
+  const app = express()
+  app.use(express.json())
+  let calls = 0
+  app.post('/events', (req, res) => res.json({ id: req.body.id, calls: ++calls }))
+  app.get('/', (_req, res) => res.end('done'))
+  const s = await start(app)
+  const socket = net.connect(new URL(s.base).port, '127.0.0.1')
+  try {
+    socket.write(request(1))
+    let text = ''
+    let sent = false
+    for await (const chunk of socket) {
+      text += chunk
+      if (!sent && text.includes('"calls":1}')) {
+        sent = true
+        socket.write(request(2).slice(0, -2))
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        socket.write(
+          `${request(2).slice(-2) + request(3)}GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`,
+        )
+      }
+    }
+    assert.deepEqual(
+      text.match(/\{"id":\d,"calls":\d\}/g),
+      [1, 2, 3].map((id) => JSON.stringify({ id, calls: id })),
+    )
+    assert.ok(text.endsWith('done'))
+  } finally {
+    socket.destroy()
+    await s.close()
+  }
+})
+
+test('a handler closing the listener can finish its current JSON reply', { timeout: 5000 }, async () => {
+  const app = express()
+  app.use(express.json())
+  function finish(id) {
+    s.server.close()
+    return id
+  }
+  app.post('/events', (req, res) => res.json({ id: finish(req.body.id) }))
+  const s = await start(app)
+  const socket = net.connect(new URL(s.base).port, '127.0.0.1')
+  try {
+    socket.write(request(7))
+    let text = ''
+    for await (const chunk of socket) {
+      text += chunk
+      if (text.endsWith('{"id":7}')) break
+    }
+    assert.ok(text.endsWith('{"id":7}'), text)
+  } finally {
+    socket.destroy()
+    if (s.server.listening) await s.close()
   }
 })

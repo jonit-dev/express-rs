@@ -297,9 +297,9 @@ pub(crate) struct Native {
 }
 
 pub(crate) struct JsonRoute {
-  method: String,
-  path: String,
-  limit: u32,
+  pub(crate) method: String,
+  pub(crate) path: String,
+  pub(crate) limit: u32,
 }
 
 impl JsonRoute {

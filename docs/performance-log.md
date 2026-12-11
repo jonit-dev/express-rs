@@ -360,3 +360,28 @@ The original handler still executes in V8, including its validation and closure 
 parser requests matching buffered UTF-8 JSON only. On libuv the callback returns a fresh serialized
 reply directly. Tokio carries one opaque owner for a matching batch and materializes individual
 requests on a miss. Mixed batches keep normal dispatch. Rust hashes every successful reply.
+
+### 2026-12-11 — RX-32 keep-alive follow-up
+
+The first recorded callback build (`644e332`, Ryzen 9 5900X, load 36.2, Node 24.22.1,
+oha -c 100 -z 8s -w, three interleaved runs) reached 51,645 req/s on one core (1.64× Fulmine,
+1.53× Go, 4.42× Express, p99 4.3 ms vs Express 14.6 ms). At -q 31000 (60%) the three p99s
+were 5.121, 5.678 and 4.353 ms at loads 32.24, 32.35 and 31.04. Every response was 201.
+Four cores reached 83,611 req/s (2.46× Fulmine, 0.99× Go). The one-core Express floor was still open.
+
+On the i7-1360P, `bench/ab.sh` pinned, three runs, oha -c 100 -z 4s, even hello-pure
+reached 233,956 req/s (load 8.94) vs 161,058 for JSON (load 7.77). The next trial used
+hyper's existing httparse version on a complete first read. A partial or unusual request
+transfers that connection to hyper for good. The same JS callback runs in both cases.
+
+| Host and trial vs callback through hyper | Load | oha -c 100 | Before req/s | After req/s | Paired | p99 ms |
+| --- | ---: | --- | ---: | ---: | ---: | --- |
+| i7-1360P prototype | 3.37 | 5 × -z 4s | 162,269 | 208,030 | 1.313 | 1.19 → 0.93 |
+| i7-1360P with shutdown guard and owned input | 2.54 | 3 × -z 5s | 160,557 | 209,948 | 1.262 | 1.21 → 0.93 |
+| Ryzen 9 5900X with the same guards | 25.87 | 3 × -z 5s | 43,785 | 70,712 | 1.423 | 8.94 → 3.84 |
+
+Regression probes on the i7-1360P for the callback build, Tokio free, oha -c 100 -z 4s,
+three pairs vs the original release, client CPUs 8–11. Paired medians were api 0.990×
+(load 6.68), hello-pure 0.986× (9.46), routes-pure 1.002× (12.10), static-br 1.003×
+(13.23), static-gzip 0.997× (14.85, same static A/B with the encoding changed for both).
+These small differences do not establish the absolute Fulmine floors.

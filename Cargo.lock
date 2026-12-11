@@ -187,6 +187,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "http-body-util",
+ "httparse",
  "httpdate",
  "hyper",
  "hyper-util",
