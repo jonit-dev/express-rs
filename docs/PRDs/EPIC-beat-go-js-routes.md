@@ -1,19 +1,21 @@
 # EPIC — Beat Go on JS Routes (Route-Level AOT Lowering & V8 Fast Path)
 
-**Status:** PROPOSED (Wave 7 — post-launch horizon)
+**Status:** IN PROGRESS. [RX-37](done/PRD-RX-37-equal-core-go-throughput.md) verified equal-core GET and JSON throughput on Linux.
 **Priority:** P3 — post-launch research and differentiation epic; does not block Waves 1–6 or RX-05 launch.
 **Owner:** Agent
 **Depends on:** [PRD-RX-13](PRD-RX-13-positioning-benchmark-suite.md), [PRD-RX-15](PRD-RX-15-json-post-throughput-native-prematch.md), [PRD-RX-22](PRD-RX-22-libuv-lane-parity-and-cutover.md) (plus [PRD-RX-23](PRD-RX-23-offload-pool-batched-return.md) for the shared offload pool in RX-28)
 **Architecture:** [`../architecture.md`](../architecture.md#horizon-wave-7-post-launch-beating-go-on-js-routes) · **Roadmap:** [`ROADMAP.md`](ROADMAP.md)
 
-## Why this epic exists (the physics wall)
+## What the benchmarks establish
 
-While a route handler runs inside V8, parity with `fulmine.js` is the theoretical ceiling: both servers execute the same JS code on the same V8 engine. Against Go `net/http`, V8 loses on CPU-per-request not merely because Go is ahead-of-time compiled (V8 TurboFan emits aggressive machine code), but because JavaScript's dynamic semantics force runtime type guards, heap pointer chases, and GC pauses, whereas Go lays out static structs on the stack with zero runtime type checks.
+The runtime can execute a proven subset of closure-free routes in Rust. Dynamic handlers
+still run in V8. Routing, parsing, scheduling and reply overhead affect total throughput,
+even when the JavaScript engines are the same.
 
-Beating Go without shims or user code rewrites requires separating workloads along the real physics wall:
-
-- **Beatable (simple-to-medium closure-free JS routes):** routing, header/auth checks, query/param validation, JSON shaping, and error-branch responses. Lowered selectively at `app.listen()` out of V8 onto the multi-core Tokio pool, these routes execute with zero V8 entry, zero V8 GC, zero FFI, and no Go runtime GC.
-- **Not beatable on single-request CPU without leaving V8 (arbitrary dynamic JS):** routes calling closures, deep npm dependency trees, or dynamic object mutation must stay in V8. For those routes, we eliminate per-field napi marshaling (`RX-27`) and match Go's multi-core throughput scaling via an opt-in shared-pool worker mode (`RX-28`).
+[RX-37 results](../performance-log.md#2026-12-11--rx-37-equal-core-results) show that four
+isolates can exceed Go net/http throughput for dynamic GET and JSON POST. Go used less
+memory. Latency varied by host and offered load. These measurements cover the two
+workloads and leave arbitrary application performance open.
 
 ## Feasibility & design decisions
 
@@ -47,6 +49,7 @@ flowchart LR
 | [RX-28](PRD-RX-28-multi-isolate-worker-pool.md) | Multi-isolate `worker_threads` + `SO_REUSEPORT` sharing one Tokio pool | **No (opt-in)** | 7 (HIGH) | RX-09, RX-22, RX-23 | Multi-core worker spread + single shared Tokio pool + cross-worker shutdown drain |
 | [RX-29](PRD-RX-29-etag-freshness-off-v8.md) | Weak ETag + `req.fresh` computed in Rust off the V8 thread | Yes | 5 (MEDIUM) | RX-20, RX-22, RX-23 | Profile go/no-go + byte-identical ETag/304 + ≥5% RPS or floor |
 | [RX-30](PRD-RX-30-native-json-body-validation.md) | Opt-in `express.validate({ body })` JSON Schema subset in Rust | **No (opt-in)** | 6 (MEDIUM) | RX-03, RX-19, RX-23 | 400 with 0 JS calls + Ajv parity + ≥20% RPS vs Ajv or floor |
+| [RX-37](done/PRD-RX-37-equal-core-go-throughput.md) | Choose the lane per isolate and dispatch synchronous JSON GET | **No (opt-in workers)** | 3 (LOW) | RX-28, RX-32 | Four-worker GET and POST exceed Go req/s with zero errors |
 
 ## Risks & invariants
 

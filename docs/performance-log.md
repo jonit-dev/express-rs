@@ -443,3 +443,36 @@ The bridge repeat passed AC-4/5/6. Ryzen 9 5900X, load 15.9, oha -c 500 -z 30s -
 - 2026-12-11 (agent) The first automatic lane run at 73eb242, Ryzen 9 5900X load 23.5, oha -c 100 -z 8s -w, three interleaved runs with workers 4, reached 306,616 JSON req/s vs Go 125,715 and Fulmine cluster 159,326. GET was 98,773 vs Go 132,233 and Fulmine 263,757. A test was edited after the snapshot, hence the dirty flag. An experimental build ran on CPU 10 during part of the test. The bridge passed at load 24.6, oha -c 500 -z 30s -w, three runs, zero errors, 0.1% RSS drift and 6.59× Express. A forced libuv probe on i7-1360P at load 12.2 with the same workload flags delivered 267,924 JSON and 226,945 GET vs Go 213,246 and 265,618.
 - 2026-12-11 (agent) Extend the synchronous libuv callback to first-layer GET handlers whose only request reads are params and query. Use Express's own matcher and simple query parser. Keep HTTP validators, custom parsing, late param callbacks and already lowered routers on their original path. The initial test caught a regular reply frame. Three existing tests caught an extra JS call when a lowered route fell back. After excluding those routers, 67 targeted tests passed including malformed paths, repeated queries, error order and conditional responses.
 - 2026-12-11 (agent) Five paired trials on i7-1360P, workers 4 on CPUs 0–3, client 4–7, oha -c 100 -z 5s. Compared to the previous libuv build, GET improved 1.959× (load 8.69, p99 4.60 → 6.32 ms). JSON POST measured 1.136× (load 12.54, 8.16 → 5.03 ms). Moving the query getter to a shared prototype measured a further 1.081× (load 12.91, p99 5.83 → 5.06 ms). Host throughput varied considerably, so use the recorded three-way run for the Go comparison.
+
+## 2026-12-11 — RX-37 equal-core results
+
+[Recorded 51a5b2d](../bench/results/20261211-212044-workloads-51a5b2d.json), Ryzen 9 5900X, load 23.3, Node 24.22.1, `RUNS=3 DUR=8 RECORD=1 bash bench/workloads.sh equal-core json-post`. Auto lane, oha -c 100 -z 8s -w, median of three interleaved runs per target. Warm-up -c 50 -z 2s. Clients ran on CPUs 4–7. One core used CPU 0. Four cores used 0–3. No express-rs errors.
+
+| Workload | express-rs req/s | Fulmine req/s | Go req/s | vs Fulmine | vs Go | p99 ms (rs / Fulmine / Go) | RSS MiB (rs / Fulmine / Go) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| JSON POST, 1 core | 102,841 | 45,960 | 35,144 | 2.24× | 2.93× | 2.4 / 4.3 / 7.5 | 80 / 81 / 17 |
+| JSON POST, 4 cores | 115,013 | 37,997 | 105,009 | 3.03× | 1.10× | 2.3 / 9.9 / 5.5 | 88 / 84 / 17 |
+| JSON POST, 4 workers | 285,383 | 153,689 | 120,243 | 1.86× | 2.37× | 2.2 / 1.9 / 4.2 | 161 / 397 / 19 |
+| Dynamic GET, 4 workers | 224,123 | 209,562 | 172,058 | 1.07× | 1.30× | 1.3 / 2.4 / 3.0 | 161 / 389 / 18 |
+
+The first two rows used one process without a worker pool. Express served 13,172 and 11,113 req/s respectively, p99 13.1 and 21.8 ms. The worker rows compare four isolates with four Fulmine processes and Go on four cores. The suite's worker pass/fail compares requests/s per GiB to Fulmine. The table and dashboard detail badges report raw throughput. Go retained a clear RSS advantage. These are host-specific results. The 2× gap to single-process Fulmine has varied across runs.
+
+i7-1360P cross-check, same flags, four workers, load 13.3. GET 279,274 vs Fulmine 278,453 and Go 193,716 req/s. JSON 264,340 vs 231,705 and 207,893. Go p99 at saturation was 3.7/2.9 ms vs express-rs 8.1/8.2 ms and its RSS was 17/18 MiB vs 159/159 MiB.
+
+For latency, a temporary copy of workloads.sh added the same oha rate limit to all three targets. At -q 115000 (i7-1360P, load 10.4, otherwise identical flags), Go sustained only 90,711 GET and 69,040 POST req/s. At -q 50000 (load 3.7), all servers sustained at least 49,982 req/s. GET p99 was 0.3/0.3/0.5 ms and JSON p99 0.4/0.4/0.6 ms (express-rs / Fulmine / Go).
+
+One-core SLO check on the same Ryzen 9 5900X with oha -c 100 -z 8s -w -q 61705, 60% of the measured median. Loads 25.72, 27.05 and 27.37. Rates 59,032, 61,661 and 60,247 req/s, all HTTP 201, zero transport errors. P99 4.920, 4.164 and 4.547 ms. The client sustained 97.6% of the offered rate at the median.
+
+[Bridge](../bench/results/20261211-212356-bridge-gate-51a5b2d.json), Ryzen 9 5900X, load 28.1, oha -c 500 -z 30s -w, three runs. Zero errors, +0.2% RSS drift, 5.07× Express. The dashboard edit during this run accounts for the dirty flag. The runtime matched 51a5b2d.
+
+Regression checks for 51a5b2d against 60a6189, Node 24.22.1, free-mode Tokio and rotating targets. Temporary copies of bench/ab.sh changed the accepted encoding for gzip and included Fulmine on desktop. Paired ratios use within-round comparisons. The Fulmine column divides median rates.
+
+| Row | Ryzen 9 5900X load | Paired vs original | vs Fulmine | i7-1360P load | Paired vs original |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| API | 30.84 | 1.415× | 2.16× | 6.42 | 0.973× |
+| hello-pure | 38.20 | 1.086× | 4.56× | 12.98 | 1.004× |
+| routes-pure | 35.55 | 0.934× | 4.98× | 14.91 | 1.001× |
+| static-br | 38.58 | 0.869× | 19.65× | 14.94 | 0.995× |
+| static-gzip | 35.19 | 1.017× | 12.77× | 13.73 | 0.998× |
+
+Ryzen used three rounds of oha -c 100 -z 4s, client 16–23. Intel used five pairs of oha -c 100 -z 5s, client 8–11. Nine further API pairs on the Intel at -z 6s and load 8.36 gave 0.987×, p99 3.85 → 4.02 ms. The desktop missed the handoff floors on API, routes and both static rows. The original desktop build also missed API, routes and gzip. The laptop showed much smaller changes on routes and static. A small API regression remains possible.

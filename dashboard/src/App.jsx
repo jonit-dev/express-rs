@@ -130,7 +130,7 @@ function scoreInputs(run, bridge, tls) {
   const rows = [...(run?.workloads ?? []), ...(bridge?.workloads ?? []), ...(tls?.workloads ?? [])]
   const criteria = [
     ...rows.flatMap(workloadCriteria),
-    ...(run?.equalCore ? equalCoreCriteria(run.equalCore) : []),
+    ...[run?.equalCore, run?.equalCoreHello].filter(Boolean).flatMap(equalCoreCriteria),
     ...sseCriteria(run?.sse),
   ]
   const gate = rows.filter((w) => speedup(w) != null).map((w) => ({ name: friendlyName(w), x: speedup(w) }))
@@ -198,7 +198,8 @@ export default function App() {
                 {run.workloads.map((w) => (
                   <WorkloadCard key={w.key} w={w} run={run} />
                 ))}
-                <EqualCoreCard eq={run.equalCore} run={run} />
+                <EqualCoreCard name="json-post" eq={run.equalCore} run={run} />
+                <EqualCoreCard name="hello" eq={run.equalCoreHello} run={run} />
                 {bridge && <WorkloadCard w={bridge.workloads[0]} run={bridge} />}
               </div>
             </section>

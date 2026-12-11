@@ -126,16 +126,20 @@ export function equalCoreCriteria(eq) {
   const col = (f) => rows.map((r) => ({ ...r, value: f(r) ?? null }))
   return [
     make(
-      'gib',
-      col((r) => r.gib),
-    ),
-    make(
       'rps',
       col((r) => r.s.rps),
     ),
     make(
+      'p99',
+      col((r) => r.s.p99Ms),
+    ),
+    make(
       'rss',
       col((r) => r.s.rssMb),
+    ),
+    make(
+      'gib',
+      col((r) => r.gib),
     ),
   ]
 }
