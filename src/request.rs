@@ -678,6 +678,7 @@ impl Request {
   }
 
   /// RX-18, libuv lane: as `upgrade`, but `sink` is called on the loop thread by the lane itself (no thread hop).
+  #[cfg(unix)]
   #[napi(catch_unwind)]
   pub fn upgrade_local(&mut self, env: Env, sink: Function<'_>) -> Result<Option<crate::upgrade::RawSocket>> {
     let target = crate::uv::sink::LocalTarget::new(env, sink)?;

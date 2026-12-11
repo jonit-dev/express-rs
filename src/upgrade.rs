@@ -32,13 +32,14 @@ use tokio::{
   sync::{oneshot, watch},
 };
 
+#[cfg(unix)]
+use crate::uv::sink::LocalTarget;
 use crate::{
   conn::{Active, Tracked},
   panic,
   raw_stream::StreamHandoff,
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Request, RequestBody},
   stream,
-  uv::sink::LocalTarget,
   ws::WsRead,
 };
 
@@ -164,6 +165,7 @@ pub enum Event {
 /// lane already runs there: it queues the events and its drive loop calls JS between passes (`uv/sink.rs`).
 enum Sink {
   Tsfn(ReadSink),
+  #[cfg(unix)]
   Local {
     target: Arc<LocalTarget>,
     pending: Vec<Event>,
@@ -181,6 +183,7 @@ impl Sink {
         };
         sink.call(item, ThreadsafeFunctionCallMode::NonBlocking);
       }
+      #[cfg(unix)]
       Self::Local { pending, .. } => pending.push(event),
     }
   }
@@ -258,7 +261,8 @@ impl Reader {
   }
 
   /// The libuv lane: the events queued since the last call, with the JS callback to deliver them to.
-  pub fn take_events(&mut self) -> Option<(Arc<LocalTarget>, Vec<Event>)> {
+  #[cfg(unix)]
+  pub fn take_events(&mut self) -> Option<crate::uv::sink::Events> {
     match &mut self.sink {
       Some(Sink::Local { target, pending }) if !pending.is_empty() => Some((target.clone(), std::mem::take(pending))),
       _ => None,
@@ -326,6 +330,7 @@ pub fn open_tsfn(sink: ReadSink) -> (RawSocket, Taken) {
 }
 
 /// The libuv lane: events for `target` are delivered by the lane's drive loop (`uv/sink.rs`).
+#[cfg(unix)]
 pub fn open_local(target: LocalTarget) -> (RawSocket, Taken) {
   open(Sink::Local {
     target: Arc::new(target),
@@ -479,7 +484,8 @@ pub fn handoff(
 pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, close_all: &mut watch::Receiver<u64>) {
   let StreamHandoff { rx, upgrade, guard, .. } = handoff;
   let Some(mut reader) = upgrade else { return };
-  if let Ok(dup) = io.dup_std() {
+  #[cfg(unix)]
+  if let (None, Ok(dup)) = (&reader.ws, io.dup_std()) {
     // A copy of the descriptor, closed with the reader: JS writes through it from the V8 thread (`Direct`).
     reader.gate.direct.install(move |chunk| match (&dup).write(chunk) {
       Ok(n) if n == chunk.len() => Direct::Done,
@@ -527,8 +533,8 @@ async fn read_half(mut rd: tokio::io::ReadHalf<Tracked>, mut prefix: Bytes, read
     }
     if !prefix.is_empty() {
       let n = prefix.len().min(CHUNK);
-      reader.data(prefix.split_to(n).to_vec());
       gate.spend(n);
+      reader.data(prefix.split_to(n).to_vec());
     } else if let Some(chunk) = held.take() {
       gate.spend(chunk.len());
       reader.data(chunk);

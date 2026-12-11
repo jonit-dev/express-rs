@@ -1,11 +1,13 @@
 // RX-18: `server.on('upgrade', (req, socket, head))` with a Duplex socket, so `ws` and `socket.io` run on the HTTP port.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import net from 'node:net'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { express } from './_target.mjs'
+import { fileURLToPath } from 'node:url'
+import { express, isExpress, onUv } from './_target.mjs'
 
 const require = createRequire(import.meta.url)
 const { WebSocket, WebSocketServer } = require('ws')
@@ -514,4 +516,61 @@ test('no upgrade listener: the request is not an upgrade (Express answers, as it
   const res = await fetch(`http://127.0.0.1:${port}/x`, { headers: { connection: 'close' } })
   assert.equal(await res.text(), 'plain')
   await closeServer(server)
+})
+
+const UPGRADE = 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
+const SWITCH = 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n'
+
+test('closeAllConnections() closes an open upgraded socket (close event)', async () => {
+  const server = await listen(express())
+  const closed = new Promise((resolve) =>
+    server.on('upgrade', (req, socket) => {
+      socket.write(SWITCH)
+      socket.on('error', () => {})
+      socket.on('close', () => resolve('closed'))
+      socket.on('data', () => {
+        server.closeAllConnections()
+        if (isExpress) socket.destroy() // Node's own closeAllConnections() leaves upgraded sockets open
+      })
+    }),
+  )
+  const client = net.connect({ port: server.address().port, host: '127.0.0.1' })
+  client.on('error', () => {})
+  client.write(UPGRADE)
+  await new Promise((resolve) => client.once('data', resolve))
+  client.write('x')
+  assert.equal(await Promise.race([closed, sleep(3000).then(() => 'never closed')]), 'closed')
+  client.destroy()
+  await closeServer(server)
+})
+
+// A hang here would freeze the test process itself, so the scenario runs in a child with a time limit.
+test('a data listener that destroys the socket and calls closeAllConnections() does not spin the loop', () => {
+  const lib = isExpress ? 'express' : fileURLToPath(new URL('../../lib/express.js', import.meta.url))
+  const code = `
+    const net = require('node:net')
+    const lib = require(${JSON.stringify(lib)})
+    const app = lib()
+    if (!${isExpress}) app[Symbol.for('express-rs.lane')] = ${JSON.stringify(onUv ? 'uv' : 'tokio')}
+    const server = app.listen(0, '127.0.0.1', () => {
+      const client = net.connect({ port: server.address().port, host: '127.0.0.1' })
+      client.on('error', () => {})
+      client.write(${JSON.stringify(UPGRADE)})
+      client.once('data', () => client.write('x'))
+    })
+    server.on('upgrade', (req, socket) => {
+      socket.write(${JSON.stringify(SWITCH)})
+      socket.on('error', () => {})
+      socket.on('data', () => {
+        socket.destroy()
+        server.closeAllConnections()
+        setTimeout(() => process.exit(0), 200)
+      })
+    })
+  `
+  const run = spawnSync(process.execPath, ['-e', code], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    timeout: 8000,
+  })
+  assert.equal(run.status, 0, `the child ended by itself (signal ${run.signal})`)
 })

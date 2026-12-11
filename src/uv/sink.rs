@@ -1,7 +1,7 @@
 //! RX-18: the libuv lane hands an upgraded socket's input to JS on its own stack. The lane runs on the V8 thread,
 //! so it calls the JS callback itself (`napi_make_callback`) between two passes over the connection, with no
 //! threadsafe-function queue and no extra loop turn. The callback takes `(err, chunk)`, as the threadsafe sink does.
-use std::ptr;
+use std::{ptr, sync::Arc};
 
 use napi::{
   bindgen_prelude::{Result, ToNapiValue},
@@ -13,6 +13,9 @@ use super::check;
 use crate::upgrade::Event;
 
 /// A strong reference to the JS callback, deleted with the socket. Only the V8 thread uses it.
+/// The events a lane has queued for JS and the callback to deliver them to.
+pub(crate) type Events = (Arc<LocalTarget>, Vec<Event>);
+
 pub struct LocalTarget {
   env: napi_env,
   func: napi_ref,

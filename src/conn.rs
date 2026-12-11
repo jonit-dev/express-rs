@@ -215,6 +215,7 @@ pub struct Tracked {
 
 impl Tracked {
   /// A second descriptor of the same socket (RX-18: upgraded sockets take direct writes from the V8 thread).
+  #[cfg(unix)]
   pub fn dup_std(&self) -> io::Result<std::net::TcpStream> {
     Ok(std::os::fd::AsFd::as_fd(&self.io).try_clone_to_owned()?.into())
   }

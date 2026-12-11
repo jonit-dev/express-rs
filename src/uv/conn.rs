@@ -396,13 +396,14 @@ impl Conn {
     let _polling = InPoll::enter(&self.wake.in_poll);
     loop {
       let pass = self.upgrade_pass();
-      if let Some((target, events)) = pass.events {
-        target.deliver(events);
-      }
+      Self::deliver(pass.events);
       if pass.finished {
         self.done.set(true);
         self.close();
         return;
+      }
+      if self.closed.get() {
+        return; // JS closed the connection (`destroy()`, `closeAllConnections()`): nothing is left to drive
       }
       // What JS did while it ran (a write, a pull, a destroy) woke this connection, so `dirty` says if it needs a pass.
       if !self.wake.dirty.load(Ordering::SeqCst) {
@@ -729,12 +730,30 @@ impl Conn {
 
   /// Closes the handle now; pending writes are cancelled and `on_close` frees the connection.
   pub fn close(&self) {
-    if let Ok(mut raw) = self.raw.try_borrow_mut() {
-      *raw = None;
-    }
+    let events = self.release_raw();
     if !self.closed.replace(true) {
       // SAFETY: tcp is live until on_close.
       unsafe { ffi::uv_close(self.tcp, on_close) };
+    }
+    Self::deliver(events);
+  }
+
+  /// Drops a raw stream that no pass holds. An upgraded socket's last event (`closed`) goes to JS from here: the
+  /// reader's drop only queues it (`upgrade::Sink::Local`), and nobody delivers a queue that is gone.
+  fn release_raw(&self) -> Option<crate::uv::sink::Events> {
+    let mut raw = self.raw.try_borrow_mut().ok()?;
+    let events = raw.as_mut().and_then(|r| r.up.as_mut()).and_then(|up| {
+      up.reader.fail("closed");
+      up.reader.take_events()
+    });
+    *raw = None;
+    events
+  }
+
+  /// Calls JS with no borrow held: it may re-enter the lane.
+  fn deliver(events: Option<crate::uv::sink::Events>) {
+    if let Some((target, events)) = events {
+      target.deliver(events);
     }
   }
 
@@ -742,13 +761,12 @@ impl Conn {
   pub fn abort(&self) {
     self.aborted.set(true);
     self.done.set(true);
-    if let Ok(mut raw) = self.raw.try_borrow_mut() {
-      *raw = None;
-    }
+    let events = self.release_raw();
     if let Ok(mut slot) = self.fut.try_borrow_mut() {
       *slot = None;
     }
     self.close();
+    Self::deliver(events);
   }
 }
 
