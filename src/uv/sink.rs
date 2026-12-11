@@ -12,10 +12,10 @@ use napi::{
 use super::check;
 use crate::upgrade::Event;
 
-/// A strong reference to the JS callback, deleted with the socket. Only the V8 thread uses it.
 /// The events a lane has queued for JS and the callback to deliver them to.
 pub(crate) type Events = (Arc<LocalTarget>, Vec<Event>);
 
+/// A strong reference to the JS callback, deleted with the socket. Only the V8 thread uses it.
 pub struct LocalTarget {
   env: napi_env,
   func: napi_ref,

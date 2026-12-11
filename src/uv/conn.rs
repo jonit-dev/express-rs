@@ -135,7 +135,7 @@ impl ConnPtr {
 
 /// What one pass over an upgraded socket produced: the events JS has yet to see, and whether the socket is over.
 struct Pass {
-  events: Option<(std::sync::Arc<crate::uv::sink::LocalTarget>, Vec<crate::upgrade::Event>)>,
+  events: Option<crate::uv::sink::Events>,
   finished: bool,
 }
 

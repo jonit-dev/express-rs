@@ -7,7 +7,7 @@
 //! (which polls `Gate` and the write channel from libuv callbacks).
 use std::{
   collections::VecDeque,
-  io::{self, Write},
+  io,
   sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex,
@@ -485,7 +485,8 @@ pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, clo
   let StreamHandoff { rx, upgrade, guard, .. } = handoff;
   let Some(mut reader) = upgrade else { return };
   #[cfg(unix)]
-  if let (None, Ok(dup)) = (&reader.ws, io.dup_std()) {
+  if let Some(dup) = reader.ws.is_none().then(|| io.dup_std().ok()).flatten() {
+    use std::io::Write;
     // A copy of the descriptor, closed with the reader: JS writes through it from the V8 thread (`Direct`).
     reader.gate.direct.install(move |chunk| match (&dup).write(chunk) {
       Ok(n) if n == chunk.len() => Direct::Done,
