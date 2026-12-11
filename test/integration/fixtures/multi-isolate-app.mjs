@@ -23,7 +23,10 @@ app.get('/hold', (req, res) => {
 const workers = Number(process.env.WORKERS ?? 4)
 const server = app.listen(0, '127.0.0.1', { workers }, () => {
   if (isMainThread) console.log(`ready ${server.address().port}`)
-  else if (process.env.CRASH) setTimeout(() => process.exit(1), 300).unref?.()
+  else if (process.env.CRASH)
+    setTimeout(() => {
+      throw new Error('boom') // uncaught: the main thread sees 'error' and then 'exit'
+    }, 300)
 })
 if (process.env.EARLY_CLOSE) server.close()
 server.on('error', (err) => console.log(`error ${err.message}`))
