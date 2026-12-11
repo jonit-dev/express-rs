@@ -304,32 +304,39 @@ pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, clo
   // `reader` drops here, once the connection is over in both directions: JS hears of it (`closed`) even after an `eof`.
 }
 
+/// Reads one chunk ahead of JS, so a reset or an end of input is seen while JS is not pulling (it may be paused or
+/// write-only). A pull hands that chunk over; no more than one chunk is held, so a slow reader still stalls the peer.
 async fn read_half(mut rd: tokio::io::ReadHalf<Tracked>, mut prefix: Bytes, reader: &mut Reader) -> Result<(), ()> {
   let gate = reader.gate.clone();
   let mut buf = vec![0u8; CHUNK];
+  let mut held: Option<Vec<u8>> = None;
+  let mut eof = false;
   loop {
+    if prefix.is_empty() && held.is_none() && !eof {
+      let read = tokio::select! {
+        r = rd.read(&mut buf) => r,
+        () = std::future::poll_fn(|cx| gate.poll_closed(cx)) => return Ok(()),
+      };
+      match read {
+        Ok(0) => eof = true,
+        Ok(n) => held = Some(buf[..n].to_vec()),
+        Err(e) => {
+          reader.fail_io(&e);
+          return Err(());
+        }
+      }
+    }
     if !std::future::poll_fn(|cx| gate.poll_take(cx)).await {
       return Ok(());
     }
     if !prefix.is_empty() {
       let n = prefix.len().min(CHUNK);
       reader.data(prefix.split_to(n).to_vec());
-      continue;
-    }
-    let read = tokio::select! {
-      r = rd.read(&mut buf) => r,
-      () = std::future::poll_fn(|cx| gate.poll_closed(cx)) => return Ok(()),
-    };
-    match read {
-      Ok(0) => {
-        reader.eof();
-        return Ok(());
-      }
-      Ok(n) => reader.data(buf[..n].to_vec()),
-      Err(e) => {
-        reader.fail_io(&e);
-        return Err(());
-      }
+    } else if let Some(chunk) = held.take() {
+      reader.data(chunk);
+    } else {
+      reader.eof();
+      return Ok(());
     }
   }
 }

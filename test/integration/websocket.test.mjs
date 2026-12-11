@@ -284,6 +284,55 @@ test('terminate() settles every write callback still queued behind a stalled pee
   await closeServer(server)
 })
 
+test('input sent with the peer FIN is read in full by a slow reader after the app ended its side', async () => {
+  const server = await listen(express())
+  const got = new Promise((resolve) =>
+    server.on('upgrade', async (req, socket) => {
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n')
+      socket.end()
+      let total = 0
+      try {
+        for await (const chunk of socket) {
+          total += chunk.length
+          await sleep(100) // the connection is over (peer FIN) while the reader is still busy
+        }
+        resolve(total)
+      } catch (err) {
+        resolve(err.code)
+      }
+    }),
+  )
+  const { port } = server.address()
+  const client = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true })
+  client.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+  await new Promise((resolve) => client.once('data', resolve))
+  client.write(Buffer.alloc(1000, 1))
+  await sleep(50)
+  client.end(Buffer.alloc(1000, 2))
+  assert.equal(await Promise.race([got, sleep(3000).then(() => 'lost')]), 2000)
+  client.destroy()
+  await closeServer(server)
+})
+
+test('a client reset closes a socket nobody reads from', async () => {
+  const server = await listen(express())
+  const closed = new Promise((resolve) =>
+    server.on('upgrade', (req, socket) => {
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n')
+      socket.pause() // no reader: the server is not pulling input
+      socket.on('error', () => {})
+      socket.on('close', () => resolve('closed'))
+    }),
+  )
+  const { port } = server.address()
+  const client = net.connect({ port, host: '127.0.0.1' })
+  client.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+  await new Promise((resolve) => client.once('data', resolve))
+  client.resetAndDestroy()
+  assert.equal(await Promise.race([closed, sleep(3000).then(() => 'never closed')]), 'closed')
+  await closeServer(server)
+})
+
 test('a write error after the peer half-closed still closes the server socket', async () => {
   const server = await listen(express())
   const closed = new Promise((resolve) =>

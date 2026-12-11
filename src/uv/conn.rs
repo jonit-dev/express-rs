@@ -407,7 +407,15 @@ impl Conn {
       io.start_reading(); // may fail: then the failure below ends the socket
     }
     let failed = io.is_eof_or_failed() && !io.at_eof();
-    if !io.has_unread() && !io.at_eof() && !failed {
+    if failed && !io.has_unread() {
+      // A reset is reported at once, also while JS is not pulling: the connection is dead either way.
+      let err = io
+        .take_error()
+        .unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+      up.reader.fail_io(&err);
+      return Step::Abort;
+    }
+    if !io.has_unread() && !io.at_eof() {
       return Step::Idle;
     }
     match up.reader.gate.poll_take(cx) {
@@ -420,17 +428,10 @@ impl Conn {
         up.reader.data(io.take_unread(crate::upgrade::CHUNK));
         Step::Progress
       }
-      std::task::Poll::Ready(true) if io.at_eof() => {
-        up.reader.eof();
+      std::task::Poll::Ready(true) => {
+        up.reader.eof(); // only an end of input is left to tell
         up.read_done = true;
         Step::Progress
-      }
-      std::task::Poll::Ready(true) => {
-        let err = io
-          .take_error()
-          .unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::ConnectionReset));
-        up.reader.fail_io(&err);
-        Step::Abort
       }
     }
   }
