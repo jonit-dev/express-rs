@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { express, isExpress, start } from './_target.mjs'
@@ -145,3 +146,42 @@ test('reading a Readable property on app.request does not share stream state bet
 function IncomingProto(app) {
   return Object.getPrototypeOf(app.request)
 }
+
+// node:http, not fetch: fetch turns a 304 into the cached 200.
+const status = (base, headers) =>
+  new Promise((resolve, reject) =>
+    http
+      .get(base, { headers }, (res) => {
+        res.resume()
+        res.on('end', () => resolve({ code: res.statusCode, etag: res.headers.etag }))
+      })
+      .on('error', reject),
+  )
+
+// RX-30: with no validator header on the request, res.json() on a GET reads no request header across the FFI.
+test('a GET reply without if-none-match or if-modified-since reads no header', { skip: isExpress }, async () => {
+  const reads = []
+  const app = express()
+  app.use((req, res, next) => {
+    const header = req._handle.header.bind(req._handle)
+    req._handle.header = (name) => {
+      reads.push(name)
+      return header(name)
+    }
+    next()
+  })
+  app.get('/j', (req, res) => res.json({ ok: true }))
+  const s = await start(app)
+  try {
+    const plain = await status(`${s.base}/j`)
+    assert.equal(plain.code, 200)
+    assert.deepEqual(reads, [])
+    const match = await status(`${s.base}/j`, { 'if-none-match': plain.etag })
+    assert.equal(match.code, 304)
+    assert.ok(reads.includes('if-none-match'), 'a request with a validator still reads it')
+    const other = await status(`${s.base}/j`, { 'if-none-match': '"x"' })
+    assert.equal(other.code, 200)
+  } finally {
+    await s.close()
+  }
+})

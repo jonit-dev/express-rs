@@ -265,6 +265,33 @@ impl RequestParts {
     })
   }
 
+  /// A plain `application/json` request, as body-parser's default `type` reads it: the type lower-cased with spaces
+  /// removed is `application/json` or `application/json;charset=utf-8`, and the body is not content-encoded.
+  /// No allocation. A repeated `content-type` or `content-encoding` line answers false (JS joins repeats).
+  fn is_utf8_json(&self) -> bool {
+    let (mut types, mut json, mut encodings, mut encoded) = (0, false, 0, false);
+    for (k, v) in self.headers.iter() {
+      match k.as_str() {
+        "content-type" => {
+          types += 1;
+          let t = || v.as_bytes().iter().filter(|b| **b != b' ').map(u8::to_ascii_lowercase);
+          json =
+            t().eq(b"application/json".iter().copied()) || t().eq(b"application/json;charset=utf-8".iter().copied());
+        }
+        "content-encoding" => {
+          encodings += 1;
+          encoded = !v.as_bytes().eq_ignore_ascii_case(b"identity");
+        }
+        _ => {}
+      }
+    }
+    json && types == 1 && encodings <= 1 && !encoded
+  }
+
+  fn has_header(&self, name: &str) -> bool {
+    self.headers.iter().any(|(k, _)| k.as_str() == name)
+  }
+
   fn headers(&self) -> Vec<String> {
     let extra_host = (self.version == hyper::Version::HTTP_2 && !self.has_host())
       .then(|| self.uri.authority())
@@ -471,6 +498,27 @@ impl Request {
       .take()
       .map(|b| BufferSlice::copy_from(env, b))
       .transpose()
+  }
+
+  /// The buffered body as text, once, for `express.json()`'s default type: one FFI call in place of
+  /// `header('content-type')` + `takeBody()` + `toString()`. None, with nothing consumed, when there is no buffered
+  /// body, it is over `limit` bytes, it is not a plain utf-8 `application/json` body, or it is not valid utf-8.
+  #[napi(catch_unwind)]
+  pub fn take_json(&mut self, limit: f64) -> Option<String> {
+    let body = self.prebuffered.as_ref()?;
+    if body.len() as f64 > limit || !self.parts.is_utf8_json() {
+      return None;
+    }
+    let text = std::str::from_utf8(body).ok()?.to_owned();
+    self.prebuffered = None;
+    Some(text)
+  }
+
+  /// True when the request carries `if-none-match` or `if-modified-since`: with neither, `req.fresh` is false and
+  /// JS skips reading them one by one (RX-30).
+  #[napi(getter, catch_unwind)]
+  pub fn conditional(&self) -> bool {
+    self.parts.has_header("if-none-match") || self.parts.has_header("if-modified-since")
   }
 
   /// True when the request has no body left to read.
