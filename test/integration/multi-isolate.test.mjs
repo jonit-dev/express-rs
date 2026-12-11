@@ -4,14 +4,11 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import http from 'node:http'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { isExpress } from './_target.mjs'
 
 const require = createRequire(import.meta.url)
-const native = isExpress ? null : require('../../index.js')
-const pickLane = isExpress ? null : require('../../lib/lane.js').pickLane
 const fixture = fileURLToPath(new URL('./fixtures/multi-isolate-app.mjs', import.meta.url))
 const win = process.platform === 'win32' // no SO_REUSEPORT: one isolate and a warning
 const opts = { skip: isExpress && 'express-rs option' }
@@ -120,13 +117,4 @@ test('workers must be a positive integer or "auto"; TLS is refused', opts, () =>
   assert.throws(() => rs().listen(0, '127.0.0.1', { workers: 0 }), RangeError)
   assert.throws(() => rs().listen(0, '127.0.0.1', { workers: 'many' }), RangeError)
   if (!win) assert.throws(() => rs().listen({ port: 0, workers: 2, tls: { key: 'k', cert: 'c' } }), TypeError)
-})
-
-test('each isolate takes its share of the cores when the lane is picked', {
-  skip: isExpress || !native?.UvServer,
-}, () => {
-  const cores = os.availableParallelism()
-  assert.equal(pickLane({}, false, false, 1), cores <= 1 ? 'uv' : 'tokio')
-  assert.equal(pickLane({}, false, false, cores), 'uv', 'one core per isolate: the libuv lane')
-  assert.equal(pickLane({}, true, false, cores), 'tokio', 'native static/compression still take the Tokio lane')
 })

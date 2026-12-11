@@ -90,6 +90,8 @@ row() {
 POST=(-m POST -T application/json -d "$BODY" -H origin:https://app.example "$BASE/orders")
 if want hello; then
   row hello hello - - "${TARGETS[@]}" -- "$BASE/users/42?q=x"
+fi
+if want hello || want equal-core; then
   row equal-core-hello hello "$(cpus 0 "$CORES")" "$CORES" fulmine express-rs go -- "$BASE/users/42?q=x"
 fi
 want routes-1000 && row routes-1000 routes-1000 - - "${TARGETS[@]}" -- "$BASE/r987/42"
@@ -105,6 +107,8 @@ fi
 if want json-post; then
   row json-post@1c json-post "$(cpus 0 1)" - "${TARGETS[@]}" -- "${POST[@]}"
   row json-post@${CORES}c json-post "$(cpus 0 "$CORES")" - "${TARGETS[@]}" -- "${POST[@]}"
+fi
+if want json-post || want equal-core; then
   row equal-core json-post "$(cpus 0 "$CORES")" "$CORES" fulmine express-rs go -- "${POST[@]}"
 fi
 # CORS + compression + JSON (RX-23 AC-3): a gzip client reads a 40-item JSON body.
