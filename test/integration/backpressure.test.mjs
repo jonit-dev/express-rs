@@ -12,7 +12,10 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { express, start } from './_target.mjs'
 
 const MiB = 1024 * 1024
-const LIMIT = 64 * MiB
+// The allocators of musl and Windows keep freed pages, so their RSS peak is higher; the 256 MiB file still
+// catches a buffered body.
+const isMusl = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime
+const LIMIT = (isMusl || process.platform === 'win32' ? 128 : 64) * MiB
 
 // Peak RSS growth while fn runs, sampled every 20 ms.
 async function rssGrowth(fn) {
