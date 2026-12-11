@@ -126,7 +126,8 @@ impl Gate {
 pub struct Reader {
   pub gate: Arc<Gate>,
   sink: ReadSink,
-  done: bool,
+  eof_sent: bool,
+  failed: bool,
 }
 
 impl Reader {
@@ -137,14 +138,16 @@ impl Reader {
   }
 
   pub fn eof(&mut self) {
-    if !std::mem::replace(&mut self.done, true) {
+    if !self.eof_sent && !self.failed {
+      self.eof_sent = true;
       self.sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
     }
   }
 
-  /// `reason`: an errno name (`ECONNRESET`), or `closed` when the server ended the connection.
+  /// `reason`: an errno name (`ECONNRESET`), or `closed` when the server ended the connection. It also follows an
+  /// `eof`: the socket is half-open then, and this tells JS the connection is gone for good.
   pub fn fail(&mut self, reason: &str) {
-    if !std::mem::replace(&mut self.done, true) {
+    if !std::mem::replace(&mut self.failed, true) {
       self
         .sink
         .call(Err(Error::from_reason(reason)), ThreadsafeFunctionCallMode::NonBlocking);
@@ -185,7 +188,8 @@ pub fn open(sink: ReadSink) -> (RawSocket, Taken) {
   let reader = Reader {
     gate: gate.clone(),
     sink,
-    done: false,
+    eof_sent: false,
+    failed: false,
   };
   (RawSocket { tx: Some(tx), gate }, Taken { rx, reader })
 }
@@ -288,18 +292,19 @@ pub fn handoff(
 /// Ends when both directions are done, on a failure, or when `closeAllConnections()` fires.
 pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, close_all: &mut watch::Receiver<u64>) {
   let StreamHandoff { rx, upgrade, guard, .. } = handoff;
-  let Some(reader) = upgrade else { return };
+  let Some(mut reader) = upgrade else { return };
   let (rd, wr) = tokio::io::split(io);
-  let both = async { tokio::try_join!(read_half(rd, prefix, reader), write_half(wr, rx)) };
+  let both = async { tokio::try_join!(read_half(rd, prefix, &mut reader), write_half(wr, rx)) };
   tokio::select! {
     biased;
     _ = close_all.changed() => {}
     _ = both => {}
   }
   drop(guard);
+  // `reader` drops here, once the connection is over in both directions: JS hears of it (`closed`) even after an `eof`.
 }
 
-async fn read_half(mut rd: tokio::io::ReadHalf<Tracked>, mut prefix: Bytes, mut reader: Reader) -> Result<(), ()> {
+async fn read_half(mut rd: tokio::io::ReadHalf<Tracked>, mut prefix: Bytes, reader: &mut Reader) -> Result<(), ()> {
   let gate = reader.gate.clone();
   let mut buf = vec![0u8; CHUNK];
   loop {
@@ -333,7 +338,11 @@ async fn write_half(mut wr: tokio::io::WriteHalf<Tracked>, mut rx: stream::Recei
   loop {
     match rx.recv().await {
       Some(Ok(bytes)) => {
-        wr.write_all(&bytes).await.map_err(drop)?;
+        // A peer that stopped reading must not hold `destroy()` up: the abort wins over the pending write.
+        tokio::select! {
+          written = wr.write_all(&bytes) => written.map_err(drop)?,
+          () = rx.wait_abort() => return Err(()),
+        }
         rx.release(bytes.len());
       }
       Some(Err(_)) => return Err(()),

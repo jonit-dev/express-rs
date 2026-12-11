@@ -398,13 +398,16 @@ impl Conn {
     if up.read_done {
       return Step::Idle;
     }
-    if up.reader.gate.is_closed() {
+    // Also parks this connection's waker on the gate: JS destroying the socket (or pulling) wakes it.
+    if up.reader.gate.poll_closed(cx).is_ready() {
       up.read_done = true; // JS destroyed the socket: nobody wants more input
       return Step::Progress;
     }
+    if !io.has_unread() {
+      io.start_reading(); // may fail: then the failure below ends the socket
+    }
     let failed = io.is_eof_or_failed() && !io.at_eof();
     if !io.has_unread() && !io.at_eof() && !failed {
-      io.start_reading();
       return Step::Idle;
     }
     match up.reader.gate.poll_take(cx) {
@@ -433,7 +436,14 @@ impl Conn {
   }
 
   fn pump_write(&self, rx: &mut crate::stream::Receiver, up: &mut UvUpgrade, cx: &Context<'_>) -> Step {
-    if up.write_done || self.io.borrow().inflight() >= crate::stream::HIGH_WATER {
+    if up.write_done {
+      return Step::Idle;
+    }
+    // `destroy()` without `end()` drops what is queued, also while libuv holds a full write queue.
+    if rx.poll_abort(cx).is_ready() {
+      return Step::Abort;
+    }
+    if self.io.borrow().inflight() >= crate::stream::HIGH_WATER {
       return Step::Idle;
     }
     match rx.poll_recv(cx) {

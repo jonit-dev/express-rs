@@ -581,16 +581,20 @@ impl Request {
   }
 
   /// RX-18: takes the connection over for the `upgrade` event. `sink` receives the peer's bytes, one per pull.
+  /// Null when the client has gone already.
   #[napi(catch_unwind)]
-  pub fn upgrade(&mut self, sink: crate::upgrade::ReadSink) -> Result<crate::upgrade::RawSocket> {
+  pub fn upgrade(&mut self, sink: crate::upgrade::ReadSink) -> Result<Option<crate::upgrade::RawSocket>> {
     let tx = self
       .reply
       .take()
       .ok_or_else(|| Error::from_reason("response already sent"))?;
     let (socket, taken) = crate::upgrade::open(sink);
-    tx.send(Outcome::Upgrade(taken))
-      .map_err(|_| Error::from_reason("connection closed"))?;
-    Ok(socket)
+    // The upgraded connection is never reported as aborted: a later close/aborted listener must not register a watch.
+    AbortSlot::finish(&self.abort);
+    // Long-lived: release hyper's read buffer and header map, as a stream does.
+    self.parts.compact();
+    // None: the client left before JS ran (the connection is gone).
+    Ok(tx.send(Outcome::Upgrade(taken)).is_ok().then_some(socket))
   }
 
   /// `socket.destroy()`: abort the connection without a response.

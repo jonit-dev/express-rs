@@ -221,6 +221,90 @@ test('end() then destroy() on finish: the reply arrives and the server closes th
   client.destroy()
 })
 
+test('a client that leaves before the upgrade listener runs does not crash the server', async () => {
+  const server = await listen(express())
+  let calls = 0
+  server.on('upgrade', (req, socket) => {
+    calls++
+    socket.on('error', () => {})
+    socket.destroy()
+  })
+  const { port } = server.address()
+  const client = net.connect(port, '127.0.0.1')
+  await new Promise((resolve) => client.once('connect', resolve))
+  client.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+  client.end()
+  // Block this thread so the server side sees the request and the FIN before JS can run the listener.
+  for (const until = performance.now() + 300; performance.now() < until; );
+  await sleep(100)
+  assert.ok(calls <= 1)
+  const res = await fetch(`http://127.0.0.1:${port}/`) // still alive
+  assert.equal(res.status, 404)
+  client.destroy()
+  await closeServer(server)
+})
+
+test('terminate() on a socket whose peer reads nothing ends the connection (server.close() drains)', async () => {
+  const server = await listen(express())
+  const wss = new WebSocketServer({ server })
+  const connected = new Promise((resolve) => wss.once('connection', resolve))
+  const { port } = server.address()
+  const client = rawClient(port)
+  client.pause() // reads nothing: the server's send queue and the TCP buffers fill up
+  const ws = await connected
+  const block = randomBytes(MiB)
+  for (let i = 0; i < 64; i++) ws.send(block, { binary: true })
+  await sleep(300)
+  ws.terminate()
+  const drained = closeServer(server).then(() => 'drained')
+  assert.equal(await Promise.race([drained, sleep(3000).then(() => 'stuck')]), 'drained')
+  client.destroy()
+  wss.close()
+})
+
+test('a write error after the peer half-closed still closes the server socket', async () => {
+  const server = await listen(express())
+  const closed = new Promise((resolve) =>
+    server.on('upgrade', (req, socket) => {
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n')
+      socket.on('data', () => {})
+      socket.on('error', () => {})
+      socket.on('close', () => resolve('closed'))
+      // The app keeps its side open after the peer's FIN (half-open), then writes into a connection that is gone.
+      socket.on('end', () => {
+        const timer = setInterval(() => socket.write('x'), 20)
+        socket.on('close', () => clearInterval(timer))
+      })
+    }),
+  )
+  const { port } = server.address()
+  const client = rawClient(port)
+  await new Promise((resolve) => client.once('data', resolve))
+  client.end()
+  await sleep(100)
+  client.resetAndDestroy()
+  assert.equal(await Promise.race([closed, sleep(3000).then(() => 'never closed')]), 'closed')
+  await closeServer(server)
+})
+
+test('a close listener on the upgrade request leaves no abort watch behind', async () => {
+  const server = await listen(express())
+  const seen = new Promise((resolve) =>
+    server.on('upgrade', (req, socket) => {
+      req.on('close', () => {})
+      socket.on('error', () => {})
+      resolve(server._aborts?.size ?? 0) // express-rs keeps a map of watched requests; Node has none
+      socket.destroy()
+    }),
+  )
+  const { port } = server.address()
+  const client = rawClient(port)
+  client.on('error', () => {})
+  assert.equal(await seen, 0)
+  client.destroy()
+  await closeServer(server)
+})
+
 test('a client reset closes the server socket with an error', async () => {
   const server = await listen(express())
   const done = new Promise((resolve) =>

@@ -76,8 +76,11 @@ export declare class Request {
   onDrain(cb: DrainFn): void
   /** Ends the streamed body after the queued chunks. False when the client left first. */
   endStream(): boolean
-  /** RX-18: takes the connection over for the `upgrade` event. `sink` receives the peer's bytes, one per pull. */
-  upgrade(sink: ReadSink): RawSocket
+  /**
+   * RX-18: takes the connection over for the `upgrade` event. `sink` receives the peer's bytes, one per pull.
+   * Null when the client has gone already.
+   */
+  upgrade(sink: ReadSink): RawSocket | null
   /** `socket.destroy()`: abort the connection without a response. */
   destroy(): void
 }
