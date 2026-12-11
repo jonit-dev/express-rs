@@ -63,3 +63,11 @@ One native call per JS batch, carrying every finished response of that batch as 
 - 2026-12-11: report failures as a mask, not per reply, so the common path allocates nothing.
 
 - 2026-12-11: use a flat JS array with the existing Request wrappers because dispatch has no handle table. Keep header and UTF-8 body strings in their current representation and pack compression and ETag mode into one word. Snapshot byte bodies at end() to preserve their contents until flush. Defer receiver-loss handling to the finish callback's next tick so it runs in the request's async context.
+
+## Evidence 2026-12-11 (merged)
+
+- Implemented from the Codex lane's commit `2a0d341` (temp repo) as `1883460`, merged as `f44e74c`.
+- Reply crossing (`-c 100`, own `process.hrtime` around `flushReplies` / `replyFrameCount`): api 3.4-3.6 -> **2.66 us**, json-post 2.0 -> **1.42 us**; 41.7-48.4 frames per flush.
+- AC-1 (<1.0 us) **not met**: with one call per batch the remaining cost is the 5 typed `Array` reads per reply inside Rust (~0.3-0.5 us each). A binary record buffer (one `Buffer` per batch, offsets decoded in Rust) is the follow-up; the queue/flush half is in.
+- AC-2: **api 53,144 vs fulmine 22,903 = 2.32x PASS**; json-post@4c 97,907 vs 58,941 = 1.66x (load ~18) and 1.84x quiet (110,269), i.e. still short of 2.00x.
+- Paired A/B vs main: json-post +8.8 % free / +2.8 % pinned. Gates: build ok, batch+disconnect 6/6, compat 1261/1261, `npm test` green, `bench/gate.sh` AC-4/5/6 PASS (7.12x), loop-fairness green, `cargo test --lib` 44/44.

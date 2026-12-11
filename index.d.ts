@@ -309,6 +309,9 @@ export interface FileInfo {
   mimetype: string
 }
 
+/** Flat [request, status, flags, headers, body] records in response-completion order. */
+export declare function flushReplies(frame: unknown[]): null | Buffer
+
 export declare function headerFfiCalls(): number
 
 export interface Hit {
@@ -377,6 +380,10 @@ export interface Parsed {
   fields: Array<Field>
   files: Array<StoredFile>
 }
+
+export declare function replyFlushCount(): number
+
+export declare function replyFrameCount(): number
 
 /** How many Tokio runtimes this process built: 0 before a lane needs one, then 1 however many isolates run (RX-28). */
 export declare function runtimeInitCount(): number

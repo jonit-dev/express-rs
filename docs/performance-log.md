@@ -308,8 +308,18 @@ Suite (`RUNS=3 DUR=8`, load 17.8): **api 52,242 vs fulmine 22,821 = 2.29x PASS**
 **json-post@4c 89,494 vs 59,403 = 1.51x FAIL** (baseline 1.65-1.84x), json-post@1c 0.46x (0.50-0.54),
 equal-core json-post 1.14x. Gates: build ok, batch+disconnect 6/6, compat 1261/1261.
 
-Decision: not merged. api's +17% proves the reply crossing is api's last bottleneck, but json-post@4c
-lost ~9-19% and a perf change may not regress a row unpaired. Hypothesis: flushing only at the end of a
-batch defers every reply by up to one JS turn, which costs the small-body row. Next: flush every N
-records as well as at the end (`lib/batch.js`), then a paired `bench/ab.sh json-post` against main to
-separate the cadence effect from machine load.
+The "regression" was machine load, and a paired A/B said so: `bench/ab.sh json-post` (3 rounds, 6 s,
+free then pinned) main 87,299 -> RX-35 94,970 rps (**+8.8 % free**) and 51,720 -> 53,171 (**+2.8 % pinned**).
+So RX-35 was merged (merge `f44e74c`), and its suite run then read **api 53,144 vs fulmine 22,903 = 2.32x
+PASS** (was 1.95-1.96x) and **json-post@4c 97,907 vs 58,941 = 1.66x** on a machine at load ~18, against
+1.84x on the quiet run (110,269 rps) before the merge.
+
+Two micro-tunings measured against it and reverted (both under the noise floor at load 12-18, +-3-5 %):
+`lib/panic.js` guard with fixed-arity dispatch instead of a rest-arg array per call (json-post -4.8 % free,
++3.7 % pinned; api -1.7 % free), and `cors()` writing the constant `Vary` through `_setTrusted` when the
+app has not set one (json-post 0 %, api -9.9 % free). The V8 profile of json-post (8 s, 1 ms samples) is
+`(anonymous) 27 %`, panic guard 12 %, JSON.parse 8 %, setHeader 6 %, `res.json` 4.7 %, GC 4.5 %,
+`_serializeHeaders` 3.3 %, router `next` 3.4 %, so every remaining item is <=0.5 us and the machine cannot
+resolve a change that small. JSON rows are V8-bound on both sides (`JSON.stringify`/`parse` are the same
+code in fulmine); the next real lever is RX-25's lowering class (compile the middleware chain), not the
+reply path.
