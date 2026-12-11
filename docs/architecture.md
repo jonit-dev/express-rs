@@ -105,6 +105,8 @@ Measured column: official suite 2026-12-11 (`bench/results/20261211-164010-workl
 
 2x is the floor for a row only while the request can leave V8: a lowered closure-free route or a native static file never enters the isolate, so it answers in Rust at 0.5 to 0.6 ms p99 against fulmine's 2 to 10 ms. A request that runs user JS runs the same V8 code as fulmine, so that class's ceiling is parity plus whatever the native middleware takes off the JS thread: `api` and `json-post@4c` are the 2x targets there, both bound by `JSON.stringify` (46% of the api JS thread, shared with fulmine) plus the napi bridge (22%). 2x on *every* row is not a target and never was; 2x on every row whose work can leave V8 is, and four rows meet it today.
 
+Measured limits of the two open rows (2026-12-11): on `api`, `JSON.stringify` of the row's own payload costs **11.9 us of the row's 21.0 us V8-thread time** (`res.json({id, items})` 42-45k RPS against 97-117k for the same 2248-byte body precomputed, same headers), and fulmine pays the same stringify: the row's ceiling is about 3.7x, and the remaining `reply` crossing (3.6 us) is napi marshaling that three measured attempts could not cut (see the performance log). A later suite run at load 19.8 (`bench/results/20261211-174753-workloads-f1955d9.json`) reproduced the ratios inside the harness spread: hello-pure 4.10x, routes-pure 5.29x, static-br 22.72x, static-gzip 15.76x, api 1.96x, json-post@4c 1.65x, hello 1.07x, routes-1000 1.18x, realistic-stack 0.98x.
+
 ## Horizon (Wave 7, post-launch): Beating Go on JS routes
 
 **Epic:** [PRDs/EPIC-beat-go-js-routes.md](PRDs/EPIC-beat-go-js-routes.md) (post-launch research and engineering track; does not block Waves 1–6 or RX-05).
