@@ -1023,3 +1023,51 @@ warm-up. Force libuv then Tokio in the existing harness. CPU layouts above.
 Keep the existing crossover. Forcing Tokio lost throughput on four distinct
 Intel cores. On Ryzen the throughput gain came with higher p99 and a noisy
 baseline (24,043–48,646 req/s). Neither result supports changing the default.
+
+## RX-46 — JSON middleware without body framing (2026-12-11)
+
+Compare ef4399f with the same release binary and Node 24.22.1. Use
+bench/ab.sh, rotating pairs, oha -c 100 -z 6s after a 1 s warm-up.
+The isolated GET probe adds app.use(express.json()) before hello in a
+temporary copy for both sides. The handler still reads the parameter
+and query, increments the counter and serializes a new reply. The stock
+realistic-stack includes Helmet, CORS, cookie parsing, JSON middleware,
+Morgan and a 40-item response. Cookie parsing already needs headers and
+Morgan later needs the socket. Only the probe can avoid both allocations
+for the entire request. Neither exercises the specialized JSON POST route.
+
+| Host | Workload | Server CPUs | Client CPUs | Pairs | Load | req/s before → after | Paired | p99 ms |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Intel i7-1360P | GET + JSON | Tokio 0,2,4,6 | 8–11 | 5 | 4.00 | 158,205 → 160,174 | 1.019× | 1.41 → 1.41 |
+| Intel i7-1360P | realistic-stack | Tokio 0,2,4,6 | 8–11 | 5 | 5.46 | 45,094 → 46,305 | 1.024× | 3.83 → 3.65 |
+| Intel i7-1360P | GET + JSON | libuv 0 | 8–11 | 5 | 3.29 | 87,270 → 90,029 | 1.031× | 2.20 → 2.06 |
+| Ryzen 9 5900X | GET + JSON | Tokio 0–3 | 4–7 | 3 | 19.14 | 91,373 → 89,468 | 0.965× | 2.90 → 3.03 |
+| Ryzen 9 5900X | realistic-stack | Tokio 0–3 | 4–7 | 3 | 14.00 | 26,947 → 27,827 | 0.991× | 7.68 → 7.08 |
+
+All five Intel mixed pairs improved. On Ryzen the within-pair median was
+near zero change despite the higher throughput median. The Ryzen GET
+pairs ranged from 0.888× to 1.124×. Both Ryzen runs had high host load.
+
+Intel i7-1360P, load 3.02 → 2.66, Tokio CPUs 0,2,4,6 and client 8–11,
+realistic-stack, oha -q 30000 -c 100 -z 24s after 1 s at the same rate.
+Three rotating pairs with one RSS sample per second. Final eight-second
+means in MiB were 117.2 → 118.0, 119.3 → 113.7 and 119.9 → 132.4.
+Each process served 719,953–719,971 HTTP 200 responses. The client
+reported 0–39 deadline aborts per run. No consistent memory gain.
+
+Intel i7-1360P load 2.44, four libuv workers on 0,2,4,6, client 8–11.
+An inspector session per isolate sampled realistic-stack at 250 µs for
+oha -c 100 -z 12s -w after 3 s warm-up. 953,331 HTTP 200 responses.
+The res.json function including JSON.stringify accounted for 31.4–33.8%
+of non-idle self samples per isolate. Anonymous samples without a source
+accounted for 14.9–16.1%. GC took 3.7–5.1%. No single worker dominated.
+This profile cannot attribute the entire res.json cost to serialization.
+
+Ryzen 9 5900X GET + JSON repeat on the same CPUs, load 11.92, five pairs
+at oha -c 100 -z 5s. Median 74,406 → 90,702 req/s, paired 1.160×,
+p99 3.38 → 2.94 ms. The initial loss did not repeat. Baseline ranged
+from 58,378 to 89,369 req/s, too variable to claim a reliable speedup.
+
+Intel i7-1360P, load 4.98, four libuv workers on 0,2,4,6, client 8–11,
+five realistic-stack pairs at oha -c 100 -z 6s. Median 77,408 → 78,845
+req/s, paired 1.004×, p99 5.08 → 5.13 ms. Treat this as flat.

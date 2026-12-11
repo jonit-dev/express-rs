@@ -189,3 +189,65 @@ test('json() honors a content-type or content-encoding that JS rewrote on req.he
     }
   }
 })
+
+test('json() leaves an unframed request lazy and respects earlier middleware', async () => {
+  const app = express()
+  app.use((req, _res, next) => {
+    if (req.url === '/supplied') req.body = 'existing'
+    if (req.url === '/edited') {
+      req.headers['content-length'] = '0'
+      req.headers['content-type'] = 'application/json'
+    }
+    next()
+  })
+  app.use(express.json())
+  app.use((req, res) => {
+    res.json({
+      present: Object.hasOwn(req, 'body'),
+      value: req.body ?? null,
+      lazy: isExpress || (req._headers === undefined && req._socket === undefined),
+    })
+  })
+  const s = await start(app)
+  try {
+    const get = async (path) => (await fetch(s.base + path)).json()
+    assert.deepEqual(await get('/empty'), { present: true, value: null, lazy: true })
+    assert.equal((await get('/supplied')).value, 'existing')
+    assert.deepEqual((await get('/edited')).value, {})
+  } finally {
+    await s.close()
+  }
+})
+
+test('json() skips a buffered payload when middleware removes its framing', async () => {
+  const app = express()
+  app.use((req, _res, next) => {
+    delete req.headers['content-length']
+    delete req.headers['transfer-encoding']
+    next()
+  })
+  app.use(express.json())
+  app.post('/echo', (req, res) => res.json({ body: req.body ?? null }))
+  const s = await start(app)
+  try {
+    const response = await post(s.base, '{"x":1}', 'application/json')
+    assert.deepEqual(await response.json(), { body: null })
+  } finally {
+    await s.close()
+  }
+})
+
+test('json() honors an application headers getter that supplies framing', async () => {
+  const app = express()
+  Object.defineProperty(app.request, 'headers', {
+    get: () => ({ 'content-length': '0', 'content-type': 'application/json' }),
+  })
+  app.use(express.json())
+  app.get('/', (req, res) => res.json(req.body ?? null))
+  const s = await start(app)
+  try {
+    assert.deepEqual(await (await fetch(s.base)).json(), {})
+  } finally {
+    await s.close()
+  }
+})
