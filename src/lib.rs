@@ -1,3 +1,4 @@
+mod alloc;
 mod async_queue;
 mod conn;
 mod native;

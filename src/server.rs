@@ -168,7 +168,7 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
   static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
   RT.get_or_init(|| {
     tokio::runtime::Builder::new_multi_thread()
-      .worker_threads(std::thread::available_parallelism().map_or(8, |p| p.get().min(8)))
+      .worker_threads(std::env::var("RX29_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |p| p.get().min(8))))
       .enable_all()
       .build()
       .expect("tokio runtime")
