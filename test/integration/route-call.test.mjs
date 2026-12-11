@@ -355,6 +355,69 @@ test('route-call: routes added after listen and during a request are seen in ord
   }
 })
 
+test('route-call: a layer replaced in place (same stack length) is not served from a stale view', async () => {
+  const app = express()
+  table(app)
+  app.use('/api', (req, res) => res.send('old'))
+  const s = await start(app)
+  try {
+    assert.deepEqual(await hit(s.base, [['GET', '/api/v']]), ['200 old'])
+    app.router.stack.splice(-1, 1) // hot reload: remove the layer, add its replacement
+    app.use('/api', (req, res) => res.send('new'))
+    assert.deepEqual(await hit(s.base, [['GET', '/api/v']]), ['200 new'])
+  } finally {
+    await s.close()
+  }
+})
+
+test('route-call: a route added after a req.url rewrite, in the same request, is seen', async () => {
+  const app = express()
+  table(app)
+  app.get('/a/:id', (req, res, next) => {
+    req.url = '/b/1'
+    next()
+  })
+  app.get('/b/:id', (req, res, next) => {
+    app.get('/b/:id', (rq, rs) => rs.send('grown'))
+    next()
+  })
+  await check(app, [['GET', '/a/1']], ['200 grown'])
+})
+
+test('route-call: a bad percent escape in a candidate param is a 400 for the error handler', async () => {
+  const app = express()
+  table(app)
+  app.get('/dec/:id', end('dec'))
+  app.use((err, req, res, next) => res.status(err.status ?? 500).send(`err ${err.status}`))
+  await check(
+    app,
+    [
+      ['GET', '/dec/%E0%A4%A'],
+      ['GET', '/dec/ok'],
+    ],
+    ['400 err 400', '200 dec |/dec/:id|{"id":"ok"}'],
+  )
+})
+
+test('route-call: a nested router that grows during a request is served', async () => {
+  const app = express()
+  const api = express.Router()
+  table(api)
+  api.get('/grow/:id', (req, res, next) => {
+    api.get('/grow/:id', (rq, rs) => rs.send('nested grown'))
+    next()
+  })
+  app.use('/api', api)
+  await check(
+    app,
+    [
+      ['GET', '/api/grow/1'],
+      ['GET', '/api/grow/2'],
+    ],
+    ['200 nested grown', '200 nested grown'],
+  )
+})
+
 test('route-call: interleaved requests on one router keep their own view', async () => {
   const app = express()
   table(app)
