@@ -99,7 +99,9 @@ test('AC-1: supports cert chains, PKCS#8, RSA PKCS#1, EC SEC1, Buffer inputs, an
   for (const [label, tls] of cases) {
     const server = await listenTls(makeInfoApp(), tls)
     try {
-      const r = await httpsGet(server.address().port, '/info')
+      const r = await httpsGet(server.address().port, '/info').catch((e) => {
+        throw new Error(`${label}: ${e.message}`, { cause: e })
+      })
       assert.equal(r.status, 200, label)
       assert.equal(JSON.parse(r.body).protocol, 'https', label)
     } finally {

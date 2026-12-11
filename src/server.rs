@@ -129,7 +129,7 @@ pub struct ListenInfo {
 /// Node's default (no host): dual-stack `::`, or `0.0.0.0` where IPv6 is unavailable.
 /// Windows sockets default to IPv6-only, so the flag is set explicitly.
 pub(crate) fn bind(host: Option<&str>, port: u16) -> io::Result<std::net::TcpListener> {
-  if let Some(host) = host {
+  if let Some(host) = host.filter(|h| *h != "::") {
     return std::net::TcpListener::bind((host, port));
   }
   let dual = || -> io::Result<std::net::TcpListener> {
@@ -745,7 +745,9 @@ async fn run_h1_phase(
       H1Phase::Handoff { io, prefix, handoff }
     }
     H1Stop::Done(Ok(())) => {
-      let _ = tokio::io::AsyncWriteExt::shutdown(&mut conn.into_parts().io.into_inner().into_inner()).await;
+      // Half-close, then discard what is left of an unread upload: a close with unread input sends RST, and
+      // macOS and Windows drop the reply the client has not read yet.
+      discard_linger(&mut conn.into_parts().io.into_inner().into_inner()).await;
       H1Phase::Done
     }
     H1Stop::Done(Err(e)) if !e.is_user() => {

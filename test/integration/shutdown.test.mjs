@@ -94,7 +94,9 @@ test('AC-3: closeAllConnections() ends a stuck request and an SSE stream; each r
   assert.equal(serverClosed, true)
 })
 
-test('AC-5: SIGTERM → server.close(): the in-flight request succeeds and the process exits 0 soon after', async () => {
+test('AC-5: SIGTERM → server.close(): the in-flight request succeeds and the process exits 0 soon after', {
+  skip: process.platform === 'win32' && 'Windows has no SIGTERM: kill() ends the process at once',
+}, async () => {
   const lib = isExpress ? 'express' : fileURLToPath(new URL('../../lib/express.js', import.meta.url))
   const code = `
     const express = require(${JSON.stringify(lib)})

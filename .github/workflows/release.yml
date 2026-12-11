@@ -104,13 +104,14 @@ jobs:
         if: ${{ matrix.alpine }}
         run: >-
           docker run --rm -v "$PWD:/w" -w /w node:24-alpine
-          node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
+          sh -c "apk add --no-cache curl >/dev/null && node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'"
       # The Express compat gate runs once, on the Linux x64 glibc binary: 1259 of 1261 pass today.
       - name: Compat gate (at least 1259 passes)
         if: ${{ matrix.compat }}
         run: |
           out=$(node scripts/compat-report.mjs)
           echo "$out"
+          node -e "for (const [f, v] of Object.entries(require('./compat-report.json').perFile)) for (const x of v.failures) console.log('FAIL', f, x)"
           pass=$(echo "$out" | sed -n 's|^express-rs: \([0-9]*\)/.*|\1|p')
           test "${pass:-0}" -ge 1259
 
