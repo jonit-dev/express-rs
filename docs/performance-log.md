@@ -716,3 +716,120 @@ errors, 119,369 vs 16,989 req/s (7.03× Express). AC-5 failed as RSS fell
 Ryzen 9 5900X, load 17.6, oha -c 500 -z 30s -w, three runs per server. All
 checks passed with zero errors, 116,963 vs 17,863 req/s (6.55× Express) and
 83 → 81 MiB RSS (-2.5%). This checks the bridge over short windows only.
+
+## RX-42 — Helmet header allocation and ordering (2026-12-11)
+
+### Rejected experiment with prejoined headers
+
+Baseline d86fb85 and candidate, Ryzen 9 5900X, Node 24.22.1 release, Tokio
+CPUs 0–3, client 4–7. Unchanged realistic-stack workload with cookie and
+origin headers, oha -q 12000 -c 100 -z 6s after 2 s warm-up at the same rate.
+Sampled allocations through Node inspector HeapProfiler at a 32 KiB interval,
+including objects collected by minor and major GC. Divide sampled self bytes
+by successful requests. One run each, 71,996 → 71,997 HTTP 200 responses.
+
+| Estimated V8 bytes per request | Before | After |
+| --- | ---: | ---: |
+| Entire process | 24,489 | 23,452 |
+| Response header serialization | 1,614 | 568 |
+
+These are allocation estimates with sampling enabled. They do not measure resident
+memory. The largest remaining named site was the router's next function, around
+3.9 KiB per request. The package code, route, logging and response body stayed
+unchanged. Only the constant Helmet lines are joined once. A later override or
+removal still selects individual lines.
+
+Intel i7-1360P, Node 24.22.1, same release binary as Ryzen. Five rotating
+pairs on realistic-stack with unrestricted Tokio, client 8–11, load 3.62,
+oha -c 100 -z 6s after a 1 s warm-up. Medians 44,530 → 44,538 req/s,
+p99 4.34 → 4.41 ms. Median within-round ratio 1.003×. No throughput gain
+established.
+
+At a fixed rate on Intel i7-1360P, Tokio 0–3, client 4–7, load 2.65,
+oha -q 30000 -c 100 -z 12s after 1 s at the same rate, five rotating pairs
+of fresh processes. Median post-run RSS rose 152.1 → 163.4 MiB. Four of
+five pairs increased. Throughput was 29,996 → 29,995 req/s, p99 2.57 → 2.43 ms.
+
+[Bridge gate](../bench/results/20261211-224800-bridge-gate-d86fb85.json),
+Ryzen 9 5900X load 17.4, oha -c 500 -z 30s -w, three runs. All checks passed
+at 112,093 vs 18,294 req/s (6.13× Express), zero errors and +0.1% RSS drift.
+The Go comparison binary was built at low priority during the Express half.
+
+Intel i7-1360P, load 4.0, stock realistic-stack on the automatic lane,
+oha -c 100 -z 8s -w after -c 50 -z 2s, three interleaved rounds. The first
+run printed 42,164 req/s (1.47× Express, 0.82× Fulmine, 0.49× Go) and
+154 MiB RSS. The host Git wrapper then failed to read its metadata, so this
+run has no dashboard record. Repeat with system Git. Both runs used the same
+Go binary built from the repository on Ryzen.
+
+[Stock repeat](../bench/results/20261211-225234-workloads-d86fb85.json),
+Intel i7-1360P, load 7.9, oha -c 100 -z 8s -w after -c 50 -z 2s, three
+interleaved runs. The automatic lane missed the realistic-stack target.
+
+| Server | req/s | p99 ms | RSS MiB |
+| --- | ---: | ---: | ---: |
+| Express | 29,643 | 3.9 | 123 |
+| express-rs | 42,229 | 4.8 | 165 |
+| Fulmine | 49,565 | 2.3 | 95 |
+| Go | 85,079 | 7.0 | 22 |
+
+The middleware GET parses a cookie, sets security and CORS headers, runs JSON
+middleware, logs to a sink and returns 40 items. It has no database or inbound
+JSON body. These results cannot predict application performance with either.
+
+Ryzen 9 5900X CPU profiles, server CPUs 0–3, client 4–7, realistic-stack,
+oha -c 100 -z 12s -w, V8 sampling interval 150 µs. The Tokio process at load
+9.92 served 254,154 HTTP 200 responses. JSON serialization accounted for
+24.4% of non-idle self time. The native call wrapper accounted for 24.5%.
+Grouping its samples by caller attributed 1,359 ms to batch reply flushing,
+690 ms to single-header reads and 547 ms to taking the next batch. These
+samples include the native calls. Removing the panic guard would not recover
+that time. Fulmine at load 10.95 served 264,477 HTTP 200 responses with 31.1%
+of non-idle self time in stringify and 8.0% in hashing. Profiling affects
+throughput, so use the stock run above for server comparisons.
+
+Intel i7-1360P, load 1.98, Tokio CPUs 0–3, client 4–7. Three rotating
+pairs of fresh processes at oha -q 30000 -c 100 -z 36s after 1 s warm-up.
+Read RSS once per second. Average each 12 s window per process and take the
+median across trials. No GC flags, no preload, stock middleware.
+
+| RSS MiB | Seconds 1–12 | Seconds 13–24 | Seconds 25–36 |
+| --- | ---: | ---: | ---: |
+| d86fb85 | 143.7 | 156.6 | 158.9 |
+| Prejoined headers | 160.2 | 167.2 | 205.3 |
+
+Throughput 29,999 → 29,998 req/s, p99 2.65 → 2.71 ms. Final-window means
+by pair were 156.9 → 208.4, 207.7 → 205.3 and 158.9 → 201.8 MiB. Baseline
+also reached the high range once. The results do not establish a leak or
+explain the heap growth. They rule out claiming a reliable memory saving.
+Reject the allocation experiment.
+
+### Final ordering fix alone
+
+Keep only the change to middleware precedence. An incoming Helmet block clears
+earlier writes and removals for names it sets. Other headers remain untouched.
+
+Intel i7-1360P, load 2.81, Tokio CPUs 0–3, client 4–7. Same three rotating
+pairs, one-second RSS sampling and 12 s averaging windows, oha -q 30000
+-c 100 -z 36s after 1 s warm-up. Throughput 29,999 → 29,998 req/s and
+p99 2.72 → 2.35 ms.
+
+| RSS MiB | Seconds 1–12 | Seconds 13–24 | Seconds 25–36 |
+| --- | ---: | ---: | ---: |
+| d86fb85 | 159.6 | 163.5 | 187.9 |
+| Ordering fix | 138.0 | 151.3 | 153.9 |
+
+Final windows by pair were 187.9 → 152.7, 196.9 → 153.9 and 152.1 → 155.3
+MiB. The baseline varied substantially even between identical protocols, so
+the observed drop is insufficient to predict a stable deployment saving.
+No hours-long slope was measured.
+
+[Final realistic-stack run](../bench/results/20261211-230227-workloads-d86fb85.json),
+Intel i7-1360P, load 5.6, automatic lane, oha -c 100 -z 8s -w after -c 50 -z 2s,
+three interleaved rounds. Express-rs reached 42,073 req/s, p99 4.3 ms, 153 MiB,
+against Express 28,587 req/s, Fulmine 49,765 and Go 86,448. The realistic-stack
+row failed its 1× Fulmine target at 0.85×. Go throughput ratio was 0.49×.
+
+[Final bridge gate](../bench/results/20261211-230150-bridge-gate-d86fb85.json),
+Ryzen 9 5900X, load 20.0, oha -c 500 -z 30s -w, three runs. All checks
+passed at 114,631 vs 17,301 req/s (6.63× Express), zero errors and -4.8% drift.

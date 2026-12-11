@@ -204,3 +204,22 @@ test('req.ip follows the compiled trust proxy fn, not the raw setting', {
     await s.close()
   }
 })
+
+test('each Helmet layer replaces earlier writes and restores removed headers', async () => {
+  const app = express()
+  app.use((req, res, next) => {
+    res.setHeader('X-Frame-Options', 'DENY')
+    next()
+  })
+  app.use(helmet())
+  app.use((req, res, next) => {
+    res.setHeader('X-First-Frame', res.getHeader('x-frame-options'))
+    res.removeHeader('X-Frame-Options')
+    next()
+  })
+  app.use(helmet())
+  app.get('/h', (req, res) => res.json({ ok: true }))
+  const headers = await servedHeaders(app)
+  assert.equal(headers['x-first-frame'], 'SAMEORIGIN')
+  assert.equal(headers['x-frame-options'], 'SAMEORIGIN')
+})
