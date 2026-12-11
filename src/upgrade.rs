@@ -87,6 +87,10 @@ impl Gate {
     self.wake();
   }
 
+  pub fn is_closed(&self) -> bool {
+    self.closed.load(Ordering::Acquire)
+  }
+
   fn check(&self) -> Option<bool> {
     if self.closed.load(Ordering::Acquire) {
       Some(false)

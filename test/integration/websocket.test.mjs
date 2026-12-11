@@ -197,6 +197,30 @@ test('AC-4: a client that drops makes the server socket emit end and close', asy
   await closeServer(server)
 })
 
+test('end() then destroy() on finish: the reply arrives and the server closes the connection by itself', async () => {
+  const server = await listen(express())
+  server.on('upgrade', (req, socket) => {
+    socket.once('finish', socket.destroy)
+    socket.end('HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n')
+  })
+  const { port } = server.address()
+  const client = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true })
+  client.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n') // and never ends or reads on
+  let text = ''
+  client.on('data', (c) => {
+    text += c
+  })
+  const ended = new Promise((resolve) => client.once('end', () => resolve('ended')))
+  assert.equal(await Promise.race([ended, sleep(3000).then(() => 'still open')]), 'ended')
+  assert.match(text, /^HTTP\/1\.1 400 /)
+  // The client still holds its side open, yet the server socket is closed: close() has nothing left to wait for.
+  assert.equal(
+    await Promise.race([closeServer(server).then(() => 'drained'), sleep(2000).then(() => 'stuck')]),
+    'drained',
+  )
+  client.destroy()
+})
+
 test('a client reset closes the server socket with an error', async () => {
   const server = await listen(express())
   const done = new Promise((resolve) =>

@@ -398,6 +398,10 @@ impl Conn {
     if up.read_done {
       return Step::Idle;
     }
+    if up.reader.gate.is_closed() {
+      up.read_done = true; // JS destroyed the socket: nobody wants more input
+      return Step::Progress;
+    }
     let failed = io.is_eof_or_failed() && !io.at_eof();
     if !io.has_unread() && !io.at_eof() && !failed {
       io.start_reading();
