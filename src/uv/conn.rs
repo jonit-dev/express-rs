@@ -107,6 +107,24 @@ struct UvRawStream {
   rx: crate::stream::Receiver,
   guard: crate::request::AbortGuard,
   close_after: bool,
+  /// RX-18: an upgraded socket. `rx` then holds raw bytes for the peer, and the reader feeds JS.
+  up: Option<UvUpgrade>,
+}
+
+struct UvUpgrade {
+  reader: crate::upgrade::Reader,
+  /// JS has seen the end of the input (or stopped reading).
+  read_done: bool,
+  /// JS ended the output and our FIN is out.
+  write_done: bool,
+}
+
+/// What one pass over an upgraded socket's half did.
+#[derive(PartialEq)]
+enum Step {
+  Idle,
+  Progress,
+  Abort,
 }
 
 pub struct Conn {
@@ -228,7 +246,10 @@ impl Conn {
       return;
     }
     if self.raw.borrow().is_some() {
-      if self.drive_raw() {
+      let upgraded = self.raw.borrow().as_ref().is_some_and(|r| r.up.is_some());
+      if upgraded {
+        self.drive_upgrade();
+      } else if self.drive_raw() {
         self.drive_fut();
       }
       self.maybe_close();
@@ -299,6 +320,9 @@ impl Conn {
       self.done.set(true);
       return false;
     };
+    if h.upgrade.is_some() {
+      return self.enter_upgrade(h);
+    }
     let write_ok = self.io.borrow_mut().write(&h.head_bytes).is_ok();
     drop(h.head_bytes);
     if !write_ok {
@@ -311,9 +335,123 @@ impl Conn {
       rx: h.rx,
       guard: h.guard,
       close_after: h.close_after,
+      up: None,
     });
     self.io.borrow_mut().start_reading();
     self.drive_raw()
+  }
+
+  /// RX-18: JS took the socket. hyper is gone; the bytes it had read behind the request head are first in line.
+  fn enter_upgrade(&self, h: crate::raw_stream::StreamHandoff) -> bool {
+    let Some(reader) = h.upgrade else { return false };
+    *self.raw.borrow_mut() = Some(UvRawStream {
+      rx: h.rx,
+      guard: h.guard,
+      close_after: true,
+      up: Some(UvUpgrade {
+        reader,
+        read_done: false,
+        write_done: false,
+      }),
+    });
+    self.io.borrow_mut().start_reading();
+    self.drive_upgrade();
+    false
+  }
+
+  /// One pass over an upgraded socket until neither half can move. Both halves done (or one failed) closes it.
+  fn drive_upgrade(&self) {
+    let Ok(mut slot) = self.raw.try_borrow_mut() else {
+      return;
+    };
+    let cx = Context::from_waker(&self.waker);
+    let _polling = InPoll::enter(&self.wake.in_poll);
+    loop {
+      self.shutdown.take(); // a graceful server close waits for upgraded sockets, as Node's does
+      let Some(UvRawStream { rx, up: Some(up), .. }) = slot.as_mut() else {
+        return;
+      };
+      if self.closed.get() {
+        break;
+      }
+      self.wake.dirty.store(false, Ordering::SeqCst);
+      let (r, w) = (self.pump_read(up, &cx), self.pump_write(rx, up, &cx));
+      if r == Step::Abort || w == Step::Abort {
+        self.aborted.set(true);
+        break;
+      }
+      if up.read_done && up.write_done && self.io.borrow().inflight() == 0 {
+        break;
+      }
+      if r == Step::Idle && w == Step::Idle && !self.wake.dirty.load(Ordering::SeqCst) {
+        return;
+      }
+    }
+    *slot = None; // tells JS the input is over (`Reader::drop`) and releases the abort guard
+    drop(slot);
+    self.done.set(true);
+    self.close();
+  }
+
+  fn pump_read(&self, up: &mut UvUpgrade, cx: &Context<'_>) -> Step {
+    let mut io = self.io.borrow_mut();
+    if up.read_done {
+      return Step::Idle;
+    }
+    let failed = io.is_eof_or_failed() && !io.at_eof();
+    if !io.has_unread() && !io.at_eof() && !failed {
+      io.start_reading();
+      return Step::Idle;
+    }
+    match up.reader.gate.poll_take(cx) {
+      std::task::Poll::Pending => Step::Idle,
+      std::task::Poll::Ready(false) => {
+        up.read_done = true;
+        Step::Progress
+      }
+      std::task::Poll::Ready(true) if io.has_unread() => {
+        up.reader.data(io.take_unread(crate::upgrade::CHUNK));
+        Step::Progress
+      }
+      std::task::Poll::Ready(true) if io.at_eof() => {
+        up.reader.eof();
+        up.read_done = true;
+        Step::Progress
+      }
+      std::task::Poll::Ready(true) => {
+        let err = io
+          .take_error()
+          .unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        up.reader.fail_io(&err);
+        Step::Abort
+      }
+    }
+  }
+
+  fn pump_write(&self, rx: &mut crate::stream::Receiver, up: &mut UvUpgrade, cx: &Context<'_>) -> Step {
+    if up.write_done || self.io.borrow().inflight() >= crate::stream::HIGH_WATER {
+      return Step::Idle;
+    }
+    match rx.poll_recv(cx) {
+      std::task::Poll::Ready(Some(Ok(bytes))) => {
+        if self.io.borrow_mut().write(&bytes).is_err() {
+          return Step::Abort;
+        }
+        rx.release(bytes.len());
+        Step::Progress
+      }
+      std::task::Poll::Ready(Some(Err(_))) => Step::Abort,
+      // JS ended the output: FIN once libuv has taken every queued byte (the write callback re-polls).
+      std::task::Poll::Ready(None) if self.io.borrow().inflight() == 0 => {
+        up.write_done = true;
+        if self.shutdown_write() {
+          Step::Progress
+        } else {
+          Step::Abort
+        }
+      }
+      std::task::Poll::Ready(None) | std::task::Poll::Pending => Step::Idle,
+    }
   }
 
   fn abort_raw(&self, mut raw_slot: std::cell::RefMut<'_, Option<UvRawStream>>) -> bool {
@@ -475,9 +613,19 @@ impl Conn {
     if self.closed.get() || !self.io.borrow_mut().discard_input() {
       return false;
     }
+    let started = self.shutdown_write();
+    if started {
+      self.linger_until.set(Some(Instant::now() + LINGER));
+      self.server.arm(LINGER);
+    }
+    started
+  }
+
+  /// Half-closes the socket (FIN). False: libuv refused.
+  fn shutdown_write(&self) -> bool {
     // SAFETY: the request is zeroed memory of libuv's own size, freed only in `on_shutdown`, which runs once, before
     // the handle's close callback frees this connection (uv_close cancels a pending shutdown through it).
-    let started = unsafe {
+    unsafe {
       let size = ffi::uv_req_size(ffi::UV_SHUTDOWN);
       let req = ffi::alloc(size);
       ffi::uv_req_set_data(req, std::ptr::from_ref(self).cast_mut().cast());
@@ -486,12 +634,7 @@ impl Conn {
         ffi::free(req, size);
       }
       rc >= 0
-    };
-    if started {
-      self.linger_until.set(Some(Instant::now() + LINGER));
-      self.server.arm(LINGER);
     }
-    started
   }
 
   /// Closes the handle now; pending writes are cancelled and `on_close` frees the connection.

@@ -59,11 +59,13 @@ use crate::{
     Stage,
   },
   panic,
+  raw_stream::StreamHandoff,
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
   server::{
     bind, build, build_parts, guarded, left, plain, run_stages, runtime, stream_or_handoff, ListenInfo, Native, Notify,
     ResBody, StreamFlags, JS_DISPATCHES,
   },
+  upgrade,
   upload::PREFETCH,
 };
 
@@ -134,6 +136,8 @@ pub struct Server {
   env: napi_env,
   ctx: napi_async_context,
   handler: napi_ref,
+  /// RX-18: the JS entry for upgrade requests (null until a server listener asks for them).
+  upgrade: Cell<napi_ref>,
   abort_notify: RefCell<Option<Arc<AbortNotify>>>,
   lp: *mut std::ffi::c_void,
   listener: Cell<*mut Handle>,
@@ -231,6 +235,9 @@ impl Server {
     *self.abort_notify.borrow_mut() = None;
     unsafe {
       sys::napi_delete_reference(self.env, self.handler);
+      if !self.upgrade.get().is_null() {
+        sys::napi_delete_reference(self.env, self.upgrade.replace(ptr::null_mut()));
+      }
       sys::napi_async_destroy(self.env, self.ctx);
     }
     for cb in self.drained.borrow_mut().drain(..) {
@@ -240,6 +247,16 @@ impl Server {
 
   /// Calls the JS dispatch with the request, on this stack. False: it could not run.
   fn call_js(&self, request: Request) -> bool {
+    self.call(self.handler, request)
+  }
+
+  /// RX-18: calls the JS upgrade entry. False: there is none, or it could not run.
+  fn call_upgrade(&self, request: Request) -> bool {
+    let entry = self.upgrade.get();
+    !entry.is_null() && self.call(entry, request)
+  }
+
+  fn call(&self, handler: napi_ref, request: Request) -> bool {
     JS_DISPATCHES.fetch_add(1, Ordering::Relaxed);
     let env = self.env;
     // SAFETY: we are on the loop (V8) thread inside a libuv callback, as napi_make_callback requires.
@@ -250,7 +267,7 @@ impl Server {
       let ok = <Request as ToNapiValue>::to_napi_value(env, request)
         .map(|v| arg = v)
         .is_ok()
-        && sys::napi_get_reference_value(env, self.handler, &mut func) == sys::Status::napi_ok
+        && sys::napi_get_reference_value(env, handler, &mut func) == sys::Status::napi_ok
         && sys::napi_get_global(env, &mut recv) == sys::Status::napi_ok;
       if ok {
         let mut out: napi_value = ptr::null_mut();
@@ -395,6 +412,9 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
   let active = Active::new(st);
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
+  if !server.upgrade.get().is_null() && upgrade::is_upgrade(&parts) {
+    return Box::pin(serve_upgrade(server, handoff, active, parts, *peer)).await;
+  }
   if let Some(res) = server.tier0.answer(&parts) {
     return Ok(left(res));
   }
@@ -463,6 +483,23 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
     res.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
   }
   Ok(left(res))
+}
+
+/// RX-18: JS gets the request for its `upgrade` event; if it takes the socket, the connection leaves hyper.
+async fn serve_upgrade(
+  server: &Server,
+  handoff: &RefCell<Option<StreamHandoff>>,
+  active: Active,
+  parts: Box<Parts>,
+  peer: std::net::SocketAddr,
+) -> io::Result<Response<ResBody>> {
+  let notify = server.abort_notify.borrow().clone();
+  let (request, rx, mut guard) = upgrade::request(*parts, peer, active, notify);
+  if !server.call_upgrade(request) {
+    guard.armed = false;
+    return Ok(left(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")));
+  }
+  Err(upgrade::handoff(rx.await, guard, |h| *handoff.borrow_mut() = Some(h)))
 }
 
 /// The body JS gets. What has already arrived (a small POST sent in one go) goes whole, so `req` reads it with no
@@ -604,6 +641,25 @@ impl UvServer {
       *s.abort_notify.borrow_mut() = notify.clone();
     }
     self.abort_notify = notify;
+  }
+
+  /// RX-18: the JS entry for `Connection: upgrade` requests. Call it once the server listens.
+  #[napi(catch_unwind)]
+  pub fn set_upgrade(&self, env: Env, handler: Function<'_>) -> Result<()> {
+    let Some(server) = &self.server else {
+      return Ok(());
+    };
+    let mut own = ptr::null_mut();
+    // SAFETY: handler is a live function value of this env; the server deletes the reference when it finishes.
+    unsafe {
+      let value = ToNapiValue::to_napi_value(env.raw(), handler)?;
+      check(sys::napi_create_reference(env.raw(), value, 1, &mut own))?;
+      let old = server.upgrade.replace(own);
+      if !old.is_null() {
+        sys::napi_delete_reference(env.raw(), old);
+      }
+    }
+    Ok(())
   }
 
   /// A leading `cors()` layer: its preflight is answered without JS.
@@ -842,6 +898,7 @@ fn start(
       env,
       ctx,
       handler,
+      upgrade: Cell::new(ptr::null_mut()),
       abort_notify: RefCell::new(abort_notify),
       lp: lp.cast(),
       listener: Cell::new(ptr::null_mut()),

@@ -1,0 +1,252 @@
+// RX-18: `server.on('upgrade', (req, socket, head))` with a Duplex socket, so `ws` and `socket.io` run on the HTTP port.
+import assert from 'node:assert/strict'
+import { createHash, randomBytes } from 'node:crypto'
+import { createRequire } from 'node:module'
+import net from 'node:net'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { express } from './_target.mjs'
+
+const require = createRequire(import.meta.url)
+const { WebSocket, WebSocketServer } = require('ws')
+const { Server: IoServer } = require('socket.io')
+const { io: ioClient } = require('socket.io-client')
+
+const MiB = 1024 * 1024
+
+function listen(app) {
+  return new Promise((resolve) => {
+    const server = app.listen(0, '127.0.0.1', () => resolve(server))
+  })
+}
+
+const closeServer = (server) => new Promise((resolve) => server.close(() => resolve()))
+const opened = (ws) => new Promise((resolve, reject) => ws.once('open', resolve).once('error', reject))
+const nextMessage = (ws) =>
+  new Promise((resolve) => ws.once('message', (data, isBinary) => resolve({ data, isBinary })))
+
+test('AC-1/AC-2: ws attached to the HTTP server echoes text and binary frames on the same port', async () => {
+  const app = express()
+  app.get('/hello', (req, res) => res.send('hi'))
+  const server = await listen(app)
+  const wss = new WebSocketServer({ server })
+  wss.on('connection', (socket) => socket.on('message', (data, isBinary) => socket.send(data, { binary: isBinary })))
+  const { port } = server.address()
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/chat`)
+  await opened(ws)
+  ws.send('hello')
+  const text = await nextMessage(ws)
+  assert.deepEqual([text.data.toString(), text.isBinary], ['hello', false])
+  const bytes = randomBytes(200_000) // a 64-bit length frame, larger than one socket read
+  ws.send(bytes)
+  const bin = await nextMessage(ws)
+  assert.ok(bin.isBinary && Buffer.compare(bin.data, bytes) === 0, 'binary frame echoed intact')
+  // The same port still serves HTTP.
+  const res = await fetch(`http://127.0.0.1:${port}/hello`)
+  assert.equal(await res.text(), 'hi')
+  ws.close()
+  await new Promise((resolve) => ws.once('close', resolve))
+  wss.close()
+  await closeServer(server)
+})
+
+test('the upgrade request reaches the express app only through the upgrade event: req carries url, headers, socket', async () => {
+  const server = await listen(express())
+  const seen = new Promise((resolve) =>
+    server.on('upgrade', (req, socket, head) => {
+      resolve({
+        url: req.url,
+        method: req.method,
+        upgrade: req.headers.upgrade,
+        remote: socket.remoteAddress,
+        sameSocket: req.socket === socket,
+        head: head.length,
+      })
+      socket.destroy()
+    }),
+  )
+  const { port } = server.address()
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/a/b?x=1`)
+  ws.on('error', () => {})
+  const info = await seen
+  assert.deepEqual(info, {
+    url: '/a/b?x=1',
+    method: 'GET',
+    upgrade: 'websocket',
+    remote: '127.0.0.1',
+    sameSocket: true,
+    head: 0,
+  })
+  await closeServer(server)
+})
+
+test('a rejected handshake gets its HTTP error response (end() then destroy() flushes before it closes)', async () => {
+  const server = await listen(express())
+  const wss = new WebSocketServer({ server, verifyClient: () => false })
+  const { port } = server.address()
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/`)
+  const status = await new Promise((resolve) => {
+    ws.on('unexpected-response', (req, res) => resolve(res.statusCode))
+    ws.on('error', () => {})
+  })
+  assert.equal(status, 401)
+  wss.close()
+  await closeServer(server)
+})
+
+test('AC-3: a socket.io server on the express-rs server round-trips an event over the websocket transport', async () => {
+  const server = await listen(express())
+  const io = new IoServer(server)
+  io.on('connection', (socket) => socket.on('double', (n, ack) => ack(n * 2)))
+  const { port } = server.address()
+  const client = ioClient(`http://127.0.0.1:${port}`, { transports: ['websocket'], reconnection: false })
+  const got = await client.timeout(3000).emitWithAck('double', 21)
+  assert.equal(got, 42)
+  client.close()
+  await io.close()
+})
+
+test('AC-3: socket.io starts on long-polling, upgrades to websocket, and keeps working', async () => {
+  const server = await listen(express())
+  const io = new IoServer(server)
+  io.on('connection', (socket) => socket.on('double', (n, ack) => ack(n * 2)))
+  const { port } = server.address()
+  const client = ioClient(`http://127.0.0.1:${port}`, { reconnection: false })
+  assert.equal(await client.timeout(3000).emitWithAck('double', 4), 8)
+  for (let i = 0; i < 100 && client.io.engine.transport.name !== 'websocket'; i++) await sleep(20)
+  assert.equal(client.io.engine.transport.name, 'websocket')
+  assert.equal(await client.timeout(3000).emitWithAck('double', 5), 10)
+  client.close()
+  await io.close()
+})
+
+// A raw client: sends the handshake. `onread` reuses one buffer, so the client adds no garbage to the RSS reading.
+function rawClient(port, onread) {
+  const socket = net.connect({ port, host: '127.0.0.1', onread })
+  socket.write(
+    `GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+  )
+  return socket
+}
+
+test('AC-4: a 256 MiB send to a stalled reader keeps RSS growth under 64 MiB; every byte arrives', async (t) => {
+  const block = randomBytes(MiB)
+  const frames = 256
+  const server = await listen(express())
+  const wss = new WebSocketServer({ server })
+  wss.on('connection', async (socket) => {
+    for (let i = 0; i < frames; i++) await new Promise((resolve) => socket.send(block, { binary: true }, resolve))
+    socket.close()
+  })
+  const { port } = server.address()
+  globalThis.gc?.()
+  const base = process.memoryUsage.rss()
+  let peak = base
+  const timer = setInterval(() => {
+    peak = Math.max(peak, process.memoryUsage.rss())
+  }, 20)
+  let total = 0
+  let allIn
+  const received = new Promise((resolve) => {
+    allIn = resolve
+  })
+  const client = rawClient(port, {
+    buffer: Buffer.allocUnsafe(64 * 1024),
+    callback: (n) => {
+      total += n
+      if (total >= frames * (MiB + 10)) allIn() // every frame has a 10-byte header (64-bit length)
+      return true
+    },
+  })
+  client.pause()
+  await sleep(2000) // the server has 256 MiB on offer and nobody reads
+  client.resume()
+  await received
+  client.destroy()
+  clearInterval(timer)
+  const growth = peak - base
+  t.diagnostic(`peak RSS growth ${(growth / MiB).toFixed(1)} MiB, ${(total / MiB).toFixed(1)} MiB received`)
+  assert.ok(growth < 64 * MiB, `RSS grew ${(growth / MiB).toFixed(0)} MiB`)
+  wss.close()
+  await closeServer(server)
+})
+
+test('AC-4: a client that drops makes the server socket emit end and close', async () => {
+  const server = await listen(express())
+  const events = []
+  const done = new Promise((resolve) =>
+    server.on('upgrade', (req, socket) => {
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n')
+      socket.on('data', () => {})
+      socket.on('end', () => {
+        events.push('end')
+        socket.end() // like a Node http socket, it is half-open: the app ends its side
+      })
+      socket.on('close', () => {
+        events.push('close')
+        resolve()
+      })
+    }),
+  )
+  const { port } = server.address()
+  const client = rawClient(port)
+  await new Promise((resolve) => client.once('data', resolve))
+  client.end() // a clean FIN
+  await done
+  assert.deepEqual(events, ['end', 'close'])
+  await closeServer(server)
+})
+
+test('a client reset closes the server socket with an error', async () => {
+  const server = await listen(express())
+  const done = new Promise((resolve) =>
+    server.on('upgrade', (req, socket) => {
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n')
+      socket.on('data', () => {})
+      socket.on('error', () => {})
+      socket.on('close', resolve)
+    }),
+  )
+  const { port } = server.address()
+  const client = rawClient(port)
+  await new Promise((resolve) => client.once('data', resolve))
+  client.resetAndDestroy()
+  await done
+  await closeServer(server)
+})
+
+test('bytes sent right behind the handshake (head) reach the socket intact and in order', async () => {
+  const server = await listen(express())
+  const got = new Promise((resolve) =>
+    server.on('upgrade', (req, socket, head) => {
+      const chunks = [head]
+      socket.on('data', (c) => chunks.push(c))
+      socket.on('end', () => {
+        resolve(Buffer.concat(chunks))
+        socket.end()
+      })
+      socket.on('error', () => {})
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n')
+    }),
+  )
+  const { port } = server.address()
+  const payload = randomBytes(300_000)
+  const client = net.connect(port, '127.0.0.1')
+  client.on('error', () => {})
+  client.write(`GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`)
+  client.write(payload)
+  client.end()
+  const body = await got
+  assert.equal(createHash('sha256').update(body).digest('hex'), createHash('sha256').update(payload).digest('hex'))
+  await closeServer(server)
+})
+
+test('no upgrade listener: the request is not an upgrade (Express answers, as it did before)', async () => {
+  const app = express()
+  app.get('/x', (req, res) => res.send('plain'))
+  const server = await listen(app)
+  const { port } = server.address()
+  const res = await fetch(`http://127.0.0.1:${port}/x`, { headers: { connection: 'close' } })
+  assert.equal(await res.text(), 'plain')
+  await closeServer(server)
+})

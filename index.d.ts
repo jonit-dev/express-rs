@@ -9,6 +9,23 @@
  */
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
+/** The JS handle of an upgraded connection (`lib/socket.js` wraps it in a `Duplex`). */
+export declare class RawSocket {
+  /** Queues bytes for the peer. False once the queue reaches the high-water mark (wait for `onDrain`). */
+  write(chunk: Uint8Array): boolean
+  /** Calls `cb` when the write queue falls under the high-water mark. */
+  onDrain(cb: DrainFn): void
+  /** The JS stream wants the next chunk of input. */
+  pull(): void
+  /** `socket.end()`: the queued bytes go out, then the write side closes (FIN). */
+  end(): void
+  /**
+   * `socket.destroy()`. Bytes still queued are dropped, unless `end()` came first: then they are flushed, and the
+   * connection closes once they are out (a rejected handshake is `end(response)` then `destroy()`).
+   */
+  destroy(): void
+}
+
 /** Opaque request handle. Fields cross into JS only when JS asks for them. */
 export declare class Request {
   get method(): string
@@ -59,6 +76,8 @@ export declare class Request {
   onDrain(cb: DrainFn): void
   /** Ends the streamed body after the queued chunks. False when the client left first. */
   endStream(): boolean
+  /** RX-18: takes the connection over for the `upgrade` event. `sink` receives the peer's bytes, one per pull. */
+  upgrade(sink: ReadSink): RawSocket
   /** `socket.destroy()`: abort the connection without a response. */
   destroy(): void
 }
@@ -80,6 +99,8 @@ export declare class RustServer {
   setFallback(handler: (batch: Request[]) => void): void
   /** Registers the shared weak abort handler notified with the watched request id on disconnect. */
   setAbortHandler(handler: (id: number) => void): void
+  /** RX-18: the JS entry for `Connection: upgrade` requests. Call it once the server listens. */
+  setUpgrade(handler: (request: Request) => void): void
   /** Appends a native `express.static` stage (call in Express order, before listen). */
   addStatic(spec: StaticSpec): void
   /** Appends a native `cors()` preflight stage. */
@@ -113,6 +134,8 @@ export declare class UvServer {
   setFallback(handler: (arg?: unknown) => unknown): void
   /** Registers the shared weak abort handler notified with the watched request id on disconnect. */
   setAbortHandler(handler: (id: number) => void): void
+  /** RX-18: the JS entry for `Connection: upgrade` requests. Call it once the server listens. */
+  setUpgrade(handler: (arg?: unknown) => unknown): void
   /** A leading `cors()` layer: its preflight is answered without JS. */
   addCors(spec: CorsSpec): void
   /** Appends a native `express.static` stage (RX-23: its file reads run on the Tokio pool). */
