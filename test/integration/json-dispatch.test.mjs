@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import net from 'node:net'
 import { test } from 'node:test'
@@ -160,5 +161,21 @@ test('a handler closing the listener can finish its current JSON reply', { timeo
   } finally {
     socket.destroy()
     if (s.server.listening) await s.close()
+  }
+})
+
+test('a JSON handler sees the listen context, including after a request from another scope', async () => {
+  const storage = new AsyncLocalStorage()
+  const app = express()
+  app.use(express.json())
+  app.post('/events', (req, res) => res.json({ scope: storage.getStore(), id: req.body.id }))
+  const s = await storage.run('listen', () => start(app))
+  try {
+    for (const id of [1, 2]) {
+      const response = await storage.run('client', () => post(s, JSON.stringify({ id })))
+      assert.deepEqual(await response.json(), { scope: 'listen', id })
+    }
+  } finally {
+    await s.close()
   }
 })

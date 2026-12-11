@@ -385,3 +385,24 @@ three pairs vs the original release, client CPUs 8–11. Paired medians were api
 (load 6.68), hello-pure 0.986× (9.46), routes-pure 1.002× (12.10), static-br 1.003×
 (13.23), static-gzip 0.997× (14.85, same static A/B with the encoding changed for both).
 These small differences do not establish the absolute Fulmine floors.
+
+## 2026-12-11 — RX-32 dashboard verification
+
+[eb48c14 results](../bench/results/20261211-203408-workloads-eb48c14.json), Node 24.22.1, auto lane, oha -c 100 -z 8s -w, three interleaved runs per server after warm-up (-c 50 -z 2s). A terminated run supplied no results. The repeated desktop run used CPUs 0 and 0–3 respectively with clients on 4–7. A separate experimental build used CPU 10 at low priority during part of the four-core run.
+
+| Host | Load | Cores | req/s | p99 ms | vs Express | vs Fulmine | vs Go |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ryzen 9 5900X | 18.6 | 1 | 82,241 | 2.7 | 6.86× | 1.78× | 2.04× |
+| Ryzen 9 5900X | 18.6 | 4 | 119,585 | 2.4 | 8.83× | 2.33× | 0.90× |
+| i7-1360P | 13.4 | 1 | 204,921 | 1.0 | 4.68× | 1.64× | 2.28× |
+| i7-1360P | 13.4 | 4 | 194,738 | 1.4 | 4.19× | 1.58× | 0.91× |
+
+The laptop missed the Express floor on both rows and the four-core Fulmine floor. With four workers the desktop delivered 166,075 vs Fulmine cluster's 172,425 req/s (2.19× throughput per GiB). With the same flags and load the laptop worker comparison was 195,596 vs 235,959 (1.79× throughput per GiB). The worker ratio measures memory efficiency.
+
+Ryzen 9 5900X, same one-core placement and flags with -q 49344 (60%), loads 16.94, 15.28 and 14.30. Achieved 49,326 req/s in each trial, p99 3.863, 3.049 and 3.052 ms. All responses were HTTP 201 with no transport errors.
+
+Paired eb48c14 versus 60a6189, i7-1360P, Tokio free, client CPUs 8–11, oha -c 100 -z 4s, three interleaved pairs. API 0.966× (load 10.41), hello-pure 1.005× (11.77), routes-pure 1.005× (13.08), static-br 1.003× (14.37), static-gzip 0.995× (14.66). Gzip uses the same A/B script with the encoding changed on both sides. Seven longer API pairs at -z 6s, load 9.56 gave 1.006×, p99 3.39 → 3.35 ms. No consistent API slowdown.
+
+i7-1360P, pinned libuv, oha -c 100 -z 5s, five pairs vs eb48c14. Writing headers in pieces with a shared HTTP date gained only 1.005× (load 6.18), so discard it. Reusing the native async scope measured 1.044× (load 5.29).
+
+Seven further pairs at the same settings (load 6.40) gave 1.042×, 200,718 → 209,924 req/s and p99 0.96 → 0.92 ms. Keep the native scope for libuv only. Removing the JS scope on Tokio lost the listen store in the new test. The default Node 24 async context passed on both lanes and Express. A separate probe with the legacy --no-async-context-frame option showed enterWith persisting into the next request both before and after this change.
