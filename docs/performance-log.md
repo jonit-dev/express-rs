@@ -871,3 +871,89 @@ rotating pairs. Median throughput 29,995 → 29,994 req/s, p99 2.77 → 2.47 ms,
 server RSS immediately after traffic 163.4 → 164.8 MiB. The fixed-rate p99
 improvement did not carry over to saturation. Keep the original format.
 The rebuilt release matched the 119f084 native binary byte for byte.
+
+## RX-44 — Request header allocation and freshness (2026-12-11)
+
+Baseline c4543c1, Node 24.22.1. With the stock realistic-stack route on
+Ryzen 9 5900X, oha -n 1000 -c 20, a wrapper counted 1,000 Cookie reads and
+1,000 User-Agent reads, no repeats and no full enumerations. The opportunity
+was per-request proxy setup. Share the handler methods and keep the state
+on the request so freshness only trusts its own lazy headers.
+
+Ryzen 9 5900X, Tokio CPUs 0–3, client 4–7, realistic-stack, oha -q 12000
+-c 100 -z 6s after 2 s at the same rate. Node inspector sampled heap
+allocations at a 32 KiB interval including minor and major GC collections.
+Divide summed self bytes by HTTP 200 responses. Three rotating pairs gave
+24,709 → 23,376, 24,284 → 23,411 and 24,758 → 23,534 bytes per response.
+Medians 24,709 → 23,411 (-5.3%). The second baseline delivered only 61,188
+successful requests with 98 deadline aborts. The other five trials reached
+71,983–71,997. These are sampled totals, not a live heap measurement.
+
+Intel i7-1360P, unrestricted Tokio, client 8–11, load 3.65, realistic-stack,
+oha -c 100 -z 8s after 1 s warm-up. Five rotating pairs reached median
+44,244 → 45,521 req/s, paired ratio 1.033×, p99 4.31 → 3.96 ms. Four pairs
+improved. This small result on one shared host needs replication.
+
+Intel i7-1360P, load 1.91, Tokio CPUs 0–3 and client 4–7. Three rotating
+pairs of fresh processes under realistic-stack, oha -q 30000 -c 100 -z 36s
+after 1 s warm-up at the same rate. Stock Node, no GC flags or preload.
+Sample RSS each second, average over 12 s windows, take medians across runs.
+
+| RSS MiB | Seconds 1–12 | Seconds 13–24 | Seconds 25–36 |
+| --- | ---: | ---: | ---: |
+| c4543c1 | 160.5 | 163.4 | 197.4 |
+| Shared header methods | 120.0 | 123.0 | 126.2 |
+
+Final windows by pair were 161.0 → 124.5, 204.5 → 126.2 and 197.4 → 138.4
+MiB. Throughput 29,999 → 29,998 req/s, p99 2.62 → 2.37 ms. The baseline
+has varied substantially across earlier trials. Use this paired change for
+these windows only.
+
+[Bridge gate](../bench/results/20261211-231926-bridge-gate-c4543c1.json),
+Ryzen 9 5900X, load 14.1, oha -c 500 -z 30s -w, three runs after warm-up.
+110,792 vs 19,255 req/s, 5.75× Express, zero errors and +0.2% drift.
+
+[Stock realistic-stack comparison](../bench/results/20261211-232222-workloads-c4543c1.json),
+Intel i7-1360P, load 5.4, automatic lane, oha -c 100 -z 8s -w after
+-c 50 -z 2s, three interleaved rounds. The Go binary was built from this
+checkout on Ryzen. RSS is a process-group snapshot immediately after load.
+
+| Server | req/s | p99 ms | RSS MiB |
+| --- | ---: | ---: | ---: |
+| Express | 29,114 | 3.9 | 122 |
+| express-rs | 44,257 | 3.9 | 125 |
+| Fulmine | 48,903 | 2.2 | 97 |
+| Go | 87,857 | 6.9 | 21 |
+
+The 0.91× Fulmine result still misses the realistic-stack target. Go ratio
+0.50×. The earlier RX-42 stock run on Intel reached 42,073 req/s and 153 MiB.
+Those stock results are separate runs. Use the paired data for attribution.
+
+Ryzen 9 5900X, load 12.24, unrestricted Tokio, client CPUs 16–23, five
+rotating pairs, oha -c 100 -z 6s after a 1 s warm-up. Median 27,335 → 24,771
+req/s, paired 0.906×, p99 6.87 → 9.21 ms. Results swung from 27,721 → 31,392
+in round one to 30,386 → 19,197 in round four. The host reported 60.54%
+CPU pressure over ten seconds just after this run. Repeat with client 4–7
+and both unrestricted and pinned servers.
+
+Ryzen 9 5900X repeat, client 4–7, oha -c 100 -z 6s after a 1 s warm-up,
+seven rotating pairs per mode. Unrestricted at load 11.86, medians 25,138
+→ 24,807 req/s, paired ratio 1.011× and p99 10.75 → 8.75 ms. Pinned to
+CPUs 0–3 at load 8.42, 27,877 → 26,157 req/s, paired ratio 0.990× and
+p99 8.74 → 7.82 ms. The first large slowdown did not repeat. The difference
+between ratios of medians and within-pair medians illustrates the variability
+on this machine. There is no established throughput improvement on Ryzen.
+
+Intel i7-1360P, load 1.63, one longer pair with candidate first. Same pinned
+Tokio and client CPUs, realistic-stack, oha -q 30000 -c 100 -z 120s after
+1 s at the same rate. Sample server RSS once per second with ps. Baseline
+30,000 req/s, p99 3.08 ms. Candidate 29,999 req/s, p99 2.18 ms.
+
+| Mean RSS MiB | 1–30 s | 31–60 s | 61–90 s | 91–120 s |
+| --- | ---: | ---: | ---: | ---: |
+| c4543c1 | 165.3 | 215.4 | 222.3 | 222.5 |
+| RX-44 | 125.4 | 131.4 | 152.3 | 153.5 |
+
+Peak samples 222.7 → 155.9 MiB. The final window was 31% lower. The rising
+candidate RSS shows why the shorter dashboard reading cannot size a pod.
+One two-minute pair cannot establish hours-long growth or a stable plateau.

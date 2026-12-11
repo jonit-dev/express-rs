@@ -27,7 +27,7 @@ test('AC-5: a route that never reads headers materializes no headers across the 
 test('RX-27: an absent header costs no FFI call, and a present header is never missed', {
   skip: isExpress && 'express-rs only',
 }, async () => {
-  const { Request } = createRequire(import.meta.url)('../../index.js')
+  const { Request, headerFfiCalls } = createRequire(import.meta.url)('../../index.js')
   const original = Request.prototype.header
   let calls = 0
   Request.prototype.header = function header(name) {
@@ -36,12 +36,16 @@ test('RX-27: an absent header costs no FFI call, and a present header is never m
   }
   const names = Array.from({ length: 60 }, (_, i) => `x-probe-${i}`)
   const app = express()
-  app.get('/absent', (req, res) => res.json([req.headers['if-none-match'], req.get('origin'), req.headers.cookie]))
+  app.get('/absent', (req, res) =>
+    res.json([req.headers['if-none-match'], req.get('origin'), req.headers.cookie, 'set-cookie' in req.headers]),
+  )
   app.get('/probe', (req, res) => res.json(names.map((n) => req.headers[n])))
   const s = await start(app)
   try {
+    const before = headerFfiCalls()
     const none = await fetch(`${s.base}/absent`)
-    assert.deepEqual(await none.json(), [null, null, null])
+    assert.deepEqual(await none.json(), [null, null, null, false])
+    assert.equal(headerFfiCalls(), before, 'an absent set-cookie needs no full header list')
     assert.equal(calls, 0, 'absent headers cross the FFI zero times')
     // The bloom has false positives (a call that finds nothing) but no false negatives.
     const sent = Object.fromEntries(names.map((n, i) => [n, `v${i}`]))

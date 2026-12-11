@@ -269,3 +269,39 @@ test('RX-29: JS hashes nothing for a request without If-None-Match or If-Modifie
     crypto.hash = real
   }
 })
+
+test('freshness follows replacement headers even when they come from another request', async () => {
+  const app = express()
+  let saved
+  app.get('/save', (req, res) => {
+    saved = req.headers
+    res.end()
+  })
+  app.get('/reuse', (req, res) => {
+    req.headers = saved
+    res.send('hello')
+  })
+  const s = await start(app)
+  try {
+    await get(s.base, '/save', { headers: { 'if-none-match': tag('hello') } })
+    assert.equal((await get(s.base, '/reuse')).status, 304)
+  } finally {
+    await s.close()
+  }
+})
+
+test('freezing request headers preserves values and validators', async () => {
+  const app = express()
+  app.get('/', (req, res) => {
+    const headers = Object.freeze(req.headers)
+    res.send(headers['x-value'])
+  })
+  const s = await start(app)
+  try {
+    const headers = { 'x-value': 'hello' }
+    assert.equal((await get(s.base, '/', { headers })).body, 'hello')
+    assert.equal((await get(s.base, '/', { headers: { ...headers, 'if-none-match': tag('hello') } })).status, 304)
+  } finally {
+    await s.close()
+  }
+})
