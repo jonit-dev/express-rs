@@ -202,6 +202,11 @@ impl Sender {
     queued < HIGH_WATER
   }
 
+  /// Nothing is queued: every earlier byte has left the queue (RX-18: a direct write may go ahead of the queue).
+  pub fn is_idle(&self) -> bool {
+    self.queued() == 0
+  }
+
   /// Bytes queued and not yet written to the peer.
   pub fn queued(&self) -> usize {
     self.shared.queued.load(Ordering::Acquire)

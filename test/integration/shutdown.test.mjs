@@ -224,7 +224,9 @@ test('RX-18 AC-5: close() waits for an open WebSocket; closeAllConnections() end
   wss.close()
 })
 
-test('RX-18 AC-5: SIGTERM with an open WebSocket: the socket closes and the process exits 0 soon after', async () => {
+test('RX-18 AC-5: SIGTERM with an open WebSocket: the socket closes and the process exits 0 soon after', {
+  skip: process.platform === 'win32' && 'Windows has no SIGTERM: kill() ends the process at once',
+}, async () => {
   const lib = isExpress ? 'express' : fileURLToPath(new URL('../../lib/express.js', import.meta.url))
   const code = `
     const express = require(${JSON.stringify(lib)})

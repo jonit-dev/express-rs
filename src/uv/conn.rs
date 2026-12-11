@@ -119,6 +119,35 @@ struct UvUpgrade {
   write_done: bool,
 }
 
+/// The connection as the direct writer sees it.
+struct ConnPtr(*const Conn);
+
+// SAFETY: only the V8 thread calls the writer, and the reader (which owns the writer) is dropped before the
+// connection is freed: `Conn::close` drops it, and so does the drop of `Conn.raw` at the latest.
+unsafe impl Send for ConnPtr {}
+
+impl ConnPtr {
+  fn direct_write(&self, chunk: &[u8]) -> crate::upgrade::Direct {
+    // SAFETY: see `ConnPtr`; the connection is live while its reader is.
+    unsafe { (*self.0).direct_write(chunk) }
+  }
+}
+
+/// What one pass over an upgraded socket produced: the events JS has yet to see, and whether the socket is over.
+struct Pass {
+  events: Option<crate::uv::sink::Events>,
+  finished: bool,
+}
+
+impl Pass {
+  fn parked() -> Self {
+    Self {
+      events: None,
+      finished: false,
+    }
+  }
+}
+
 /// What one pass over an upgraded socket's half did.
 #[derive(PartialEq)]
 enum Step {
@@ -344,6 +373,8 @@ impl Conn {
   /// RX-18: JS took the socket. hyper is gone; the bytes it had read behind the request head are first in line.
   fn enter_upgrade(&self, h: crate::raw_stream::StreamHandoff) -> bool {
     let Some(reader) = h.upgrade else { return false };
+    let me = ConnPtr(self);
+    reader.gate.direct.install(move |chunk| me.direct_write(chunk));
     *self.raw.borrow_mut() = Some(UvRawStream {
       rx: h.rx,
       guard: h.guard,
@@ -359,17 +390,39 @@ impl Conn {
     false
   }
 
-  /// One pass over an upgraded socket until neither half can move. Both halves done (or one failed) closes it.
+  /// Drives an upgraded socket until neither half can move. JS runs between passes, with no borrow held, so its
+  /// writes (the `ws` echo) mark the connection dirty and the next pass sends them: no loop turn in between.
   fn drive_upgrade(&self) {
+    let _polling = InPoll::enter(&self.wake.in_poll);
+    loop {
+      let pass = self.upgrade_pass();
+      Self::deliver(pass.events);
+      if pass.finished {
+        self.done.set(true);
+        self.close();
+        return;
+      }
+      if self.closed.get() {
+        return; // JS closed the connection (`destroy()`, `closeAllConnections()`): nothing is left to drive
+      }
+      // What JS did while it ran (a write, a pull, a destroy) woke this connection, so `dirty` says if it needs a pass.
+      if !self.wake.dirty.load(Ordering::SeqCst) {
+        return;
+      }
+    }
+  }
+
+  /// One pass over both halves of an upgraded socket until neither can move. Both halves done (or one failed)
+  /// finishes it.
+  fn upgrade_pass(&self) -> Pass {
     let Ok(mut slot) = self.raw.try_borrow_mut() else {
-      return;
+      return Pass::parked();
     };
     let cx = Context::from_waker(&self.waker);
-    let _polling = InPoll::enter(&self.wake.in_poll);
     loop {
       self.shutdown.take(); // a graceful server close waits for upgraded sockets, as Node's does
       let Some(UvRawStream { rx, up: Some(up), .. }) = slot.as_mut() else {
-        return;
+        return Pass::parked();
       };
       if self.closed.get() {
         break;
@@ -384,13 +437,34 @@ impl Conn {
         break;
       }
       if r == Step::Idle && w == Step::Idle && !self.wake.dirty.load(Ordering::SeqCst) {
-        return;
+        return Pass {
+          events: up.reader.take_events(),
+          finished: false,
+        };
       }
     }
-    *slot = None; // tells JS the input is over (`Reader::drop`) and releases the abort guard
-    drop(slot);
-    self.done.set(true);
-    self.close();
+    // The socket is over: tell JS the input is done (`Reader::fail`; the drop only repeats it), then let go of it.
+    let events = slot.as_mut().and_then(|raw| raw.up.as_mut()).and_then(|up| {
+      up.reader.fail("closed");
+      up.reader.take_events()
+    });
+    *slot = None; // releases the abort guard
+    Pass { events, finished: true }
+  }
+
+  /// JS wrote to the upgraded socket and nothing is queued ahead (`upgrade::Direct`): hand it to libuv now.
+  fn direct_write(&self, chunk: &[u8]) -> crate::upgrade::Direct {
+    use crate::upgrade::Direct;
+    if self.closed.get() || self.done.get() {
+      return Direct::No;
+    }
+    let Ok(mut io) = self.io.try_borrow_mut() else {
+      return Direct::No;
+    };
+    if io.inflight() >= crate::stream::HIGH_WATER || io.write(chunk).is_err() {
+      return Direct::No; // the queue and its backpressure take over, a failed socket aborts in the lane's pass
+    }
+    Direct::Done
   }
 
   fn pump_read(&self, up: &mut UvUpgrade, cx: &Context<'_>) -> Step {
@@ -425,7 +499,9 @@ impl Conn {
         Step::Progress
       }
       std::task::Poll::Ready(true) if io.has_unread() => {
-        up.reader.data(io.take_unread(crate::upgrade::CHUNK));
+        let chunk = io.take_unread(crate::upgrade::CHUNK);
+        up.reader.gate.spend(chunk.len());
+        up.reader.data(chunk);
         Step::Progress
       }
       std::task::Poll::Ready(true) => {
@@ -654,12 +730,30 @@ impl Conn {
 
   /// Closes the handle now; pending writes are cancelled and `on_close` frees the connection.
   pub fn close(&self) {
-    if let Ok(mut raw) = self.raw.try_borrow_mut() {
-      *raw = None;
-    }
+    let events = self.release_raw();
     if !self.closed.replace(true) {
       // SAFETY: tcp is live until on_close.
       unsafe { ffi::uv_close(self.tcp, on_close) };
+    }
+    Self::deliver(events);
+  }
+
+  /// Drops a raw stream that no pass holds. An upgraded socket's last event (`closed`) goes to JS from here: the
+  /// reader's drop only queues it (`upgrade::Sink::Local`), and nobody delivers a queue that is gone.
+  fn release_raw(&self) -> Option<crate::uv::sink::Events> {
+    let mut raw = self.raw.try_borrow_mut().ok()?;
+    let events = raw.as_mut().and_then(|r| r.up.as_mut()).and_then(|up| {
+      up.reader.fail("closed");
+      up.reader.take_events()
+    });
+    *raw = None;
+    events
+  }
+
+  /// Calls JS with no borrow held: it may re-enter the lane.
+  fn deliver(events: Option<crate::uv::sink::Events>) {
+    if let Some((target, events)) = events {
+      target.deliver(events);
     }
   }
 
@@ -667,13 +761,12 @@ impl Conn {
   pub fn abort(&self) {
     self.aborted.set(true);
     self.done.set(true);
-    if let Ok(mut raw) = self.raw.try_borrow_mut() {
-      *raw = None;
-    }
+    let events = self.release_raw();
     if let Ok(mut slot) = self.fut.try_borrow_mut() {
       *slot = None;
     }
     self.close();
+    Self::deliver(events);
   }
 }
 

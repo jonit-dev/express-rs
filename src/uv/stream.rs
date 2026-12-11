@@ -112,6 +112,11 @@ impl Io {
       return out;
     }
     let end = self.rbuf.len().min(self.roff + max);
+    if self.roff == 0 && end == self.rbuf.len() {
+      // All of it: hand the buffer over, no copy.
+      self.start_reading();
+      return std::mem::take(&mut self.rbuf);
+    }
     let out = self.rbuf[self.roff..end].to_vec();
     self.roff = end;
     if self.roff == self.rbuf.len() {

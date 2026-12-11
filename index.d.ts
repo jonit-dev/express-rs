@@ -28,6 +28,10 @@ export declare class RateLimiter {
 export declare class RawSocket {
   /** Queues bytes for the peer. False once the queue reaches the high-water mark (wait for `onDrain`). */
   write(chunk: Uint8Array): boolean
+  /** `write(a + b)` for the two chunks `ws` sends as a frame (a header and a payload): one write, no join in JS. */
+  write2(a: Uint8Array, b: Uint8Array): boolean
+  /** Copies the oldest queued chunk into `buf` (JS made it as long as the event said). Returns the bytes copied. */
+  readInto(buf: Buffer): number
   /** Calls `cb` when the write queue falls under the high-water mark. */
   onDrain(cb: DrainFn): void
   /** The JS stream wants the next chunk of input. */
@@ -113,6 +117,8 @@ export declare class Request {
    * Null when the client has gone already.
    */
   upgrade(sink: ReadSink): RawSocket | null
+  /** RX-18, libuv lane: as `upgrade`, but `sink` is called on the loop thread by the lane itself (no thread hop). */
+  upgradeLocal(sink: (arg?: unknown) => unknown): RawSocket | null
   /**
    * RX-33: answers the WebSocket handshake in Rust and takes the connection over for the native framing. Returns
    * the connection id (its events and frames use it), or null when the client has gone already. Throws
