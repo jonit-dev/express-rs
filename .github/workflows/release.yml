@@ -30,14 +30,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # --use-napi-cross: glibc 2.17 sysroot, so the gnu binaries load on old distros. -x: zig, for musl.
+          # --use-napi-cross: glibc 2.17 sysroot, so the gnu binaries load on old distros. -x: zig, for musl and arm64 gnu.
           - { abi: linux-x64-gnu, target: x86_64-unknown-linux-gnu, build_os: ubuntu-24.04, flags: "--use-napi-cross" }
           - { abi: linux-x64-musl, target: x86_64-unknown-linux-musl, build_os: ubuntu-24.04, flags: "-x" }
+          # arm64 glibc builds with zig (clang), glibc 2.17: the napi-cross aarch64 gcc is 4.8.5, which lacks
+          # __ARM_ARCH for ring's assembly and (when forced) yields a ring that fails RSA TLS handshakes.
           - {
               abi: linux-arm64-gnu,
               target: aarch64-unknown-linux-gnu,
+              zig_abi: ".2.17",
               build_os: ubuntu-24.04,
-              flags: "--use-napi-cross",
+              flags: "-x",
             }
           - { abi: linux-arm64-musl, target: aarch64-unknown-linux-musl, build_os: ubuntu-24.04, flags: "-x" }
           - { abi: darwin-arm64, target: aarch64-apple-darwin, build_os: macos-15, flags: "" }
@@ -56,10 +59,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         if: ${{ matrix.flags == '-x' }}
       - run: npm ci
-      # The napi-cross aarch64 gcc is 4.8.5 and does not define __ARM_ARCH, which ring's assembly requires.
-      - run: npm run build -- --target ${{ matrix.target }} ${{ matrix.flags }}
-        env:
-          CFLAGS_aarch64_unknown_linux_gnu: -D__ARM_ARCH=8
+      - run: npm run build -- --target ${{ matrix.target }}${{ matrix.zig_abi }} ${{ matrix.flags }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bindings-${{ matrix.abi }}
