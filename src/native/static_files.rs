@@ -111,9 +111,10 @@ struct CachedFile {
 impl CachedFile {
   fn new(full: PathBuf, mtime: SystemTime, bytes: Bytes, content_type: HeaderValue) -> Option<Self> {
     let dur = mtime.duration_since(UNIX_EPOCH).unwrap_or_default();
-    // Node's stat Date rounds mtimeMs to a whole millisecond, and `send` builds ETag and Last-Modified from it.
-    let mtime_ms = (dur.as_nanos() + 500_000) / 1_000_000;
-    let mtime_secs = (mtime_ms / 1000) as u64;
+    // Node's stat Date is `Math.round(sec * 1e3 + nsec / 1e6)` in doubles, and `send` builds ETag and Last-Modified
+    // from it. The same double math gives the same millisecond, also within 122 ns of a half-millisecond boundary.
+    let mtime_ms = (dur.as_secs() as f64 * 1e3 + f64::from(dur.subsec_nanos()) / 1e6).round() as u64;
+    let mtime_secs = mtime_ms / 1000;
     let size = bytes.len() as u64;
     let lm_str = httpdate::fmt_http_date(UNIX_EPOCH + std::time::Duration::from_secs(mtime_secs));
     let etag_str = format!("W/\"{:x}-{:x}\"", size, mtime_ms);
