@@ -228,3 +228,88 @@ test('GET switches to the router for a late param callback or query parser', asy
     await s.close()
   }
 })
+
+test('GET batches keep native CORS and compression, validators and errors', async () => {
+  const app = express()
+  const require = createRequire(import.meta.url)
+  app.use((isExpress ? require('cors') : express.cors)())
+  app.use((isExpress ? require('compression') : express.compression)({ threshold: 1 }))
+  let calls = 0
+  function read(id) {
+    calls++
+    if (id === 'bad') throw new Error('bad')
+    return id.repeat(20)
+  }
+  app.get('/names/:id', (req, res) => res.json({ name: read(req.params.id), page: req.query.page }))
+  app.use((err, req, res, _next) => res.status(409).send(err.message))
+  const s = await start(app)
+  try {
+    const before = native.replyFrameCount()
+    const headers = { 'accept-encoding': 'gzip', origin: 'https://app.example' }
+    const url = `${s.base}/names/Zo%C3%AB?page=2`
+    const r = await fetch(url, { headers })
+    assert.equal(r.headers.get('content-encoding'), 'gzip')
+    assert.equal(r.headers.get('access-control-allow-origin'), '*')
+    assert.deepEqual(await r.json(), { name: 'Zoë'.repeat(20), page: '2' })
+    if (!isExpress && process.env.LANE !== 'uv') assert.equal(native.replyFrameCount(), before)
+    const cached = await fetch(url, {
+      headers: { ...headers, 'if-none-match': r.headers.get('etag'), 'cache-control': 'private' },
+    })
+    assert.equal(cached.status, 304)
+    const error = await fetch(`${s.base}/names/bad`, { headers })
+    assert.equal(error.status, 409)
+    assert.equal(error.headers.get('access-control-allow-origin'), '*')
+    assert.equal(await error.text(), 'bad')
+    assert.equal(calls, 3)
+  } finally {
+    await s.close()
+  }
+})
+
+test('concurrent GET requests preserve route order, per-request encoding and middleware boundaries', async () => {
+  const app = express()
+  app.use((isExpress ? createRequire(import.meta.url)('compression') : express.compression)({ threshold: 64 }))
+  const payload = 'hello'.repeat(100)
+  let calls = 0
+  app.get('/notes/:id', (req, res) => res.json({ id: req.params.id, payload, n: ++calls }))
+  app.use((req, res, next) => {
+    res.set('X-After', 'yes')
+    next()
+  })
+  app.get('/other/:id', (req, res) => res.json({ id: req.params.id }))
+  const s = await start(app)
+  try {
+    await Promise.all(
+      Array.from({ length: 48 }, async (_, id) => {
+        const other = id % 3 === 0
+        const encoding = id % 2 ? 'gzip' : 'identity'
+        const r = await fetch(`${s.base}/${other ? 'other' : 'notes'}/${id}`, {
+          headers: { 'accept-encoding': encoding },
+        })
+        assert.equal(r.headers.get('content-encoding'), !other && id % 2 ? 'gzip' : null)
+        assert.equal(r.headers.get('x-after'), other ? 'yes' : null)
+        const data = await r.json()
+        assert.equal(data.id, String(id))
+        assert.equal(data.payload, other ? undefined : payload)
+      }),
+    )
+    assert.equal(calls, 32)
+  } finally {
+    await s.close()
+  }
+})
+
+test('unrelated GET paths skip the speculative batch', { skip: isExpress || process.env.LANE === 'uv' }, async (t) => {
+  const resume = t.mock.method(native.BatchQueue.prototype, 'resumeJson')
+  const app = express()
+  let calls = 0
+  app.get('/albums/:id', (req, res) => res.json({ id: req.params.id, n: ++calls }))
+  app.get('/artists/:id', (req, res) => res.json({ id: req.params.id, n: ++calls }))
+  const s = await start(app)
+  try {
+    assert.deepEqual(await (await fetch(`${s.base}/artists/7`)).json(), { id: '7', n: 1 })
+    assert.equal(resume.mock.callCount(), 0)
+  } finally {
+    await s.close()
+  }
+})

@@ -558,3 +558,86 @@ ratio. The Fulmine column divides the two throughput medians.
 
 The API and Brotli floors remain open. CPU load and the disagreement with the earlier
 Intel pairs limit confidence in the size of either regression.
+
+## 2026-12-11 — RX-40 synchronous GET dispatch
+
+Node 24.22.1, i7-1360P, 487a409 vs candidate, unpinned Tokio servers, oha on CPUs
+8–11, -c 100 -z 5s after a 1 s warm-up, five rotating pairs with bench/ab.sh.
+The late route uses the same script with the routes-1000 app at /r987/42.
+The first candidate submitted all GETs without validators to the original JS matcher.
+The second rules out unrelated URLs in Rust by checking the first route's literal prefix.
+A negative match still takes the original Express path. The handler runs once, including
+when it throws. Only registered native CORS and compression layers can precede a GET
+on this path. A conditional request uses the full response facade for freshness.
+
+| Trial | Load | Base req/s | Candidate req/s | Median paired ratio | p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| API, initial | 5.25 | 63,144 | 91,839 | 1.420× | 2.79 → 2.13 |
+| Realistic stack, initial | 4.38 | 43,094 | 43,198 | 0.998× | 4.40 → 4.44 |
+| Plain GET, initial | 9.78 | 152,855 | 223,421 | 1.440× | 1.68 → 7.25 |
+| Late GET, initial | 8.75 | 141,116 | 120,312 | 0.848× | 1.72 → 1.96 |
+| Late GET, prefix check | 9.26 | 140,156 | 139,602 | 0.996× | 1.73 → 1.72 |
+
+The first build regressed late routes. A test detected the redundant resume for an unrelated
+path before the prefix check. After the check the request went straight to ordinary dispatch.
+The full middleware workload still runs Helmet, cookie-parser, Morgan and the normal router.
+
+Matched traffic on the final build used the same host, five rotating pairs and flags with a
+fixed request rate. At -q 91000 for plain GET (load 7.71), 90,955 → 90,957 req/s,
+p99 1.51 → 1.22 ms. At -q 37000 for the API (load 6.54), both builds returned 36,983
+req/s, p99 1.79 → 1.29 ms. These rates approximate 60% of the original medians.
+
+[Desktop comparison](../bench/results/20261211-221104-workloads-487a409.json),
+Ryzen 9 5900X, load 22.3, Node 24.22.1, three interleaved oha -c 100 -z 8s -w runs.
+The suite snapshotted the initial candidate before the prefix check. A low-priority
+single-core build on CPU 10 overlapped part of routes-pure. The server snapshot and
+workload stayed unchanged throughout the run.
+
+| Workload | req/s | vs Fulmine | vs Go | Handoff floor vs Fulmine |
+| --- | ---: | ---: | ---: | ---: |
+| API | 62,810 | 3.54× | 0.43× | 2.29× |
+| hello-pure | 378,438 | 4.52× | 2.10× | 4.11× |
+| routes-pure | 345,590 | 6.76× | 1.66× | 5.93× |
+| static-br | 273,981 | 18.91× | 2.95× | 22× |
+| static-gzip | 306,565 | 14.68× | 2.96× | 16× |
+
+Bridge, i7-1360P load 8.3, oha -c 500 -z 30s -w, three runs. The release passed
+zero errors and -0.1% RSS drift, missed the 3× gate at 154,706 vs Express 60,461
+(2.56×). The bare bridge uses addRoute and direct replies, outside the new JSON path.
+On the same laptop, three rotating pairs running bench/rust-poc.mjs on both builds
+at -c 500 -z 12s -w after -c 50 -z 3s, load 7.63–8.45, returned only HTTP 200.
+The original reached 166,322 / 161,825 / 162,442 req/s and the new build reached
+165,519 / 150,572 / 163,389 (0.995× median paired). Neither build's median clears
+three times the Express rate above.
+
+[Desktop bridge](../bench/results/20261211-221601-bridge-gate-487a409.json),
+Ryzen 9 5900X, load 15.8, oha -c 500 -z 30s -w, three runs. All checks passed with
+121,837 vs 18,874 req/s (6.46× Express), zero errors and -0.2% RSS drift.
+The result depends heavily on the host. Retain the laptop failure above.
+
+Final release vs 487a409 and Fulmine on Ryzen 9 5900X, oha -c 100 -z 6s,
+free Tokio, client CPUs 16–23, three rotating rounds. Temporary bench/ab.sh copy
+added the Fulmine target and selected the same encoding for all three servers.
+The paired column is the median of within-round ratios. The peer column divides medians.
+
+| Row | Load | Base req/s | Final req/s | Fulmine req/s | Paired | vs Fulmine |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| API | 13.70 | 39,903 | 61,462 | 20,747 | 1.368× | 2.96× |
+| static-br | 19.83 | 232,051 | 298,003 | 12,300 | 1.133× | 24.23× |
+| static-gzip | 21.86 | 240,157 | 284,930 | 18,719 | 1.055× | 15.22× |
+
+API p99 fell 5.22 → 3.72 ms. Gzip missed the 16× historical floor even though the
+previous build was slower in this comparison. No native static handler changed.
+
+[Final Intel JSON run](../bench/results/20261211-221905-workloads-487a409.json),
+i7-1360P load 11.9, Node 24.22.1, oha -c 100 -z 8s -w, three interleaved runs,
+server CPUs 0 or 0–3, client 4–7. Rust 1.96.0 built the release on Intel. The Go
+baseline used the same binary as on Ryzen. One-core JSON reached 213,662 req/s
+(1.69× Fulmine, 2.33× Go), four cores 206,050 (1.64× Fulmine, 0.99× Go).
+Both missed 5× Express, and four cores missed 2× Fulmine. Four workers reached
+269,360 vs Fulmine cluster 237,948 and Go 213,250 req/s, 155 / 373 / 18 MiB.
+The 2.72× cluster ratio is throughput per GiB. Keep it separate from throughput.
+
+Final Intel one-core latency at about 60% of capacity, load 6.22, oha -q 128197
+-c 100 -z 8s, three rotating pairs on CPU 0, client CPUs 4–7. Base → final
+128,175 → 128,163 req/s, p99 0.87 → 0.88 ms.

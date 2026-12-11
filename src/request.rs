@@ -342,6 +342,9 @@ impl Drop for Request {
 
 impl Request {
   pub(crate) fn json_text(&self) -> Result<String> {
+    if self.parts.method == hyper::Method::GET {
+      return Ok(self.url_str().to_owned());
+    }
     self
       .prebuffered
       .as_deref()

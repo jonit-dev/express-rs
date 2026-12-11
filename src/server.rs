@@ -176,6 +176,7 @@ impl BatchQueue {
     batch: &mut External<Vec<Option<Request>>>,
     head: String,
     frames: Vec<Option<String>>,
+    compress: bool,
   ) -> Result<()> {
     if batch.len() != frames.len() {
       return Err(Error::from_reason("incomplete JSON batch"));
@@ -190,7 +191,7 @@ impl BatchQueue {
           .parse::<u32>()
           .map_err(|_| Error::from_reason("invalid JSON status"))?;
         let headers = format!("{head}{}\n", body.len());
-        request.send_reply(status, headers, Either::A(body.to_owned()), false, 1);
+        request.send_reply(status, headers, Either::A(body.to_owned()), compress, 1);
       }
     }
     Ok(())
@@ -297,17 +298,30 @@ pub(crate) struct Native {
 }
 
 pub(crate) struct JsonRoute {
+  prefix_len: usize,
   pub(crate) method: String,
   pub(crate) path: String,
   pub(crate) limit: u32,
 }
 
 impl JsonRoute {
-  pub(crate) fn text<'a>(&self, parts: &hyper::http::request::Parts, body: &'a RequestBody) -> Option<&'a str> {
+  pub(crate) fn text<'a>(&self, parts: &'a hyper::http::request::Parts, body: &'a RequestBody) -> Option<&'a str> {
+    if parts.method.as_str() != self.method || parts.uri.authority().is_some() {
+      return None;
+    }
+    if parts.method == Method::GET {
+      // Express evaluates freshness after the handler. Validators need the full reply path.
+      // Only rule out misses. Express still matches every candidate and handles case folding.
+      if !parts.uri.path().starts_with(&self.path[..self.prefix_len])
+        || parts.headers.contains_key(hyper::header::IF_NONE_MATCH)
+        || parts.headers.contains_key(hyper::header::IF_MODIFIED_SINCE)
+      {
+        return None;
+      }
+      return Some(parts.uri.path_and_query()?.as_str());
+    }
     let bytes = body.buffered.as_ref()?;
-    if parts.method.as_str() != self.method
-      || parts.uri.path() != self.path
-      || parts.uri.authority().is_some()
+    if parts.uri.path() != self.path
       || bytes.len() > self.limit as usize
       || !crate::request::is_utf8_json(parts.headers.iter())
     {
@@ -322,7 +336,13 @@ impl Native {
     if !crate::lower::analyzer::json::accepts(&source, method == "GET") {
       return false;
     }
-    self.json = Some(JsonRoute { method, path, limit });
+    let prefix_len = path.find([':', '*', '{', '\\']).unwrap_or(path.len());
+    self.json = Some(JsonRoute {
+      method,
+      path,
+      limit,
+      prefix_len,
+    });
     true
   }
 
