@@ -18,6 +18,12 @@ export declare class BatchQueue {
   take(): Array<Request>
 }
 
+/** The counter the JS layer owns. `addRateLimit` hands the same one to the server. */
+export declare class RateLimiter {
+  constructor(windowMs: number, limit: number)
+  hit(key: string): Hit
+}
+
 /** Opaque request handle. Fields cross into JS only when JS asks for them. */
 export declare class Request {
   /**
@@ -78,6 +84,13 @@ export declare class Request {
   destroy(): void
 }
 
+/** The store the JS layer owns. `addCache` hands the same one to the server. */
+export declare class ResponseCache {
+  constructor(ttlMs: number, vary: Array<string>)
+  get(key: string): CachedReply | null
+  put(key: string, headers: string, body: Buffer): void
+}
+
 export declare class RustServer {
   /** `timeout_ms`: a handler that has not replied by then gets a 500 (none by default, as Node). */
   constructor(timeoutMs?: number | undefined | null)
@@ -103,6 +116,10 @@ export declare class RustServer {
   addCompress(spec: CompressSpec): void
   /** Registers a native body stage (`express.json()` / `express.urlencoded()`). */
   addBody(spec: BodySpec): void
+  /** Appends a native `express.rateLimit()` stage (RX-19). */
+  addRateLimit(limiter: RateLimiter, message: string, etag: string): void
+  /** Appends a native `express.cache()` stage (RX-19). */
+  addCache(cache: ResponseCache): void
   /** `ext\ttype` lines; native stages use them for Content-Type. */
   setMimeTypes(table: string): void
   /** Mirrors `app.enabled('x-powered-by')` on native responses. */
@@ -134,6 +151,10 @@ export declare class UvServer {
   addStatic(spec: StaticSpec): void
   /** Appends a native `compression()` stage (RX-23: the encoding runs on the Tokio pool). */
   addCompress(spec: CompressSpec): void
+  /** Appends a native `express.rateLimit()` stage (RX-19): it answers on the V8 thread, before the stages above. */
+  addRateLimit(limiter: RateLimiter, message: string, etag: string): void
+  /** Appends a native `express.cache()` stage (RX-19). */
+  addCache(cache: ResponseCache): void
   /** `ext\ttype` lines; native static responses use them for Content-Type. */
   setMimeTypes(table: string): void
   /** Mirrors `app.enabled('x-powered-by')` on native static responses. */
@@ -173,6 +194,12 @@ export interface BodySpec {
 
 export declare function bodyStreamCount(): number
 
+export interface CachedReply {
+  /** `name:value\n` lines. */
+  headers: string
+  body: Buffer
+}
+
 export interface CompressSpec {
   threshold: number
   /** `type\t1|0` lines: mime-db's `compressible` field, as the `compressible` package reads it. */
@@ -209,6 +236,11 @@ export interface FileInfo {
 }
 
 export declare function headerFfiCalls(): number
+
+export interface Hit {
+  count: number
+  resetMs: number
+}
 
 export declare function jsDispatchCount(): number
 
