@@ -82,6 +82,34 @@ const server = app.listen(0, async () => {
 
 A native layer only runs in Rust while it sits in front of every JS layer. After a JS layer it runs as the real middleware.
 
+## Opt-in native middleware
+
+Three express-rs-only factories. They do nothing until you call them. Real Express has no equivalent, so an app that uses them no longer runs on `express`.
+
+- `express.rateLimit({ windowMs, limit, key })` counts requests per window and answers 429 with `express-rate-limit`'s `RateLimit-*` headers (draft-6). `key: 'ip'` (default) is checked in Rust with no JS call when the layer leads the stack and `trust proxy` is off. A `key` function runs in JS.
+- `express.cache({ ttlMs, vary })` stores 200 replies to `GET` and serves repeats from Rust with no JS call (when the layer leads the stack). It skips replies that say `no-store`, `no-cache` or `private`, set a cookie, or vary on a header not in `vary`.
+- `express.multipart({ dest })` parses `multipart/form-data` in Rust and writes each file to `dest` as it arrives, so memory stays flat for any upload size. `req.body` and `req.files` have multer's shape. `express.multipart({ onFile(file, stream) {} })` hands each file part to your function as a stream instead (for S3 and similar).
+
+State of the rate limit and the cache lives in the process. In a cluster, each process limits and caches on its own, like the default memory store of `express-rate-limit`.
+
+```js
+const express = require('express-rs')
+const os = require('node:os')
+
+const app = express()
+app.use(express.rateLimit({ windowMs: 60_000, limit: 100 }))
+app.use(express.cache({ ttlMs: 5_000 }))
+app.get('/time', (req, res) => res.json({ now: Date.now() }))
+app.post('/upload', express.multipart({ dest: os.tmpdir() }), (req, res) => res.json(req.files.length))
+
+const server = app.listen(0, async () => {
+  const base = `http://127.0.0.1:${server.address().port}`
+  const [a, b] = [await (await fetch(`${base}/time`)).text(), await (await fetch(`${base}/time`)).text()]
+  console.log(a === b ? 'second reply came from the cache' : 'not cached')
+  server.close()
+})
+```
+
 ## Compatibility
 
 - **Express test suite:** the vendored Express 5.3.0 suite passes **1259 of 1261** (99.8%) with `node scripts/compat-report.mjs`.

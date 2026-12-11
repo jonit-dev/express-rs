@@ -1,6 +1,6 @@
 # PRD-RX-19 — Opt-In Native Middleware: Rate Limit, Response Cache, Multipart
 
-**Status:** IN PROGRESS (Phases 1-2 done 2026-12-10)
+**Status:** DONE 2026-12-10
 **Priority:** P3 — FR-3.4 and FR-4.4 ask for them, but `express-rate-limit`, proxies and `busboy`/`multer` (bounded after RX-08) already cover the needs. No user has asked yet (roadmap backlog).
 **Complexity:** 5 (MEDIUM) — 1–5 files (+1), three new native modules judged as one new system (+2), shared limiter state across Tokio workers (+2); risk override: none.
 **Owner:** Agent
@@ -29,7 +29,7 @@ Per-process state only. In a cluster, each process limits on its own, like the d
 
 - [ ] AC-1 [local]: `express.rateLimit({ windowMs: 1000, limit: 5 })` returns 429 on the 6th request in a window with `express-rate-limit`'s headers, and 0 JS calls for the rejected request. proof: `node --test test/native/rate-limit.test.mjs` — Evidence: ✅ 2026-12-10, 6/6 pass on the Tokio lane and on `LANE=uv`, skipped on `TARGET=express`. The 6th request gets 429 with `jsDispatchCount` delta 0. A scratch run of the same three requests against `express-rate-limit@8.7.6` (`standardHeaders: 'draft-6'`, `legacyHeaders: false`) and `express.rateLimit` gave identical status, headers and body.
 - [ ] AC-2 [local]: `express.cache({ ttlMs })` serves a second `GET` without a JS call, skips `no-store` and `private` responses, and expires after the TTL. proof: `node --test test/native/cache.test.mjs` — Evidence: ✅ 2026-12-10, 8/8 pass on the Tokio lane and on `LANE=uv`, skipped on `TARGET=express`. The second `GET` has `jsDispatchCount` delta 0. `no-store`, `private`, `Set-Cookie`, 404 and POST replies reach the handler on every request. An entry expires after `ttlMs` (200 ms, checked after 300 ms).
-- [ ] AC-3 [local]: `express.multipart({ dest })` stores a 256 MiB upload with RSS growth under 64 MiB, and `req.files` matches `multer`'s fields for the same request. proof: `node --test test/native/multipart.test.mjs` — Evidence: pending.
+- [ ] AC-3 [local]: `express.multipart({ dest })` stores a 256 MiB upload with RSS growth under 64 MiB, and `req.files` matches `multer`'s fields for the same request. proof: `node --test test/native/multipart.test.mjs` — Evidence: ✅ 2026-12-10, 8/8 pass on the Tokio lane and on `LANE=uv` (debug build), skipped on `TARGET=express`. The server runs in its own process: RSS grew by 1.9 MiB (Tokio) and 2.1 MiB (uv) during a 256 MiB upload, against the 64 MiB limit, and the stored file has the sent SHA-256. A scratch run of one request against `multer@2` (`any()`, disk storage) and `express.multipart({ dest })` gave the same `req.body` and `req.files` apart from the random file names (an empty file input is skipped by both).
 - [ ] AC-4 [local]: No benchmark route in `bench/` uses these factories. proof: `! grep -rn 'rateLimit\|express.cache\|multipart' bench/` — Evidence: ✅ 2026-12-10, no match (exit 0 on the negated command).
 
 ## Integration Ledger
@@ -48,6 +48,10 @@ Per-process state only. In a cluster, each process limits on its own, like the d
 - 2026-12-10 (agent): a Rust stage for `rateLimit` or `cache` is registered only when the layer is mounted at `/`, comes before every static, cors and compression stage, and (rate limit) the app has no `trust proxy`. Rust keys the limiter on the socket address, and `req.ip` differs behind a proxy. In every other case the JS layer alone does the work. On both lanes these stages answer before the other native stages (`Native::answer_inline`); on the libuv lane they run on the V8 thread.
 - 2026-12-10 (agent): the cache is keyed by `req.originalUrl` plus the values of the `vary` request headers. The JS layer skips a reply that sets `Set-Cookie`, says `no-store`, `no-cache` or `private`, or varies on a header not in `vary`. A request with `Authorization`, or a conditional or range header, is never answered by Rust (JS answers the 304 from the stored reply). A hit is not compressed. Limits: 1024 entries and 1 MiB per body (fixed constants, no LRU).
 - 2026-12-10 (agent): the rate limit and cache tests compare with hard-coded `express-rate-limit` values. The package is not a dependency of this repo, so the identical-output check ran once in a scratch directory (see AC-1).
+- 2026-12-10 (agent): the `multer` crate is added as `=3.1.0` with default features off (this PRD names it in Phase 3). It pulls `encoding_rs`, `mime`, `spin`, `simdutf8` and a few small crates. The `tokio` `io-util` feature is on now (it was already on through other crates; the pin is the same).
+- 2026-12-10 (agent): multipart is a plain JS middleware that calls `req._handle.parseMultipart`. Rust takes the body stream (`Upload::start_native`), reads one frame at a time and writes file parts through a 256 KiB `BufWriter`. File names are 24 random hex characters from JS plus an 8 digit counter (32 characters, like multer). A malformed body answers 400 and the files already written are removed; an I/O error answers 500. A text field over 1 MiB fails the request (busboy's default `fieldSize`).
+- 2026-12-10 (agent): `onFile(file, stream)` sends each file part to JS as start, data and end events. Rust waits for the promise of each event, so the stream applies backpressure. The result of `onFile` is merged into the `req.files` entry. Not built: field names such as `a[b]` are not expanded, and there are no `limits` options (multer has none by default either).
+- 2026-12-10 (agent): AC-3 compares with multer's documented file fields in the test and with the real `multer@2` once in a scratch directory, because multer is not a dependency of this repo. `lib/panic.js` lists the two new napi classes (`RateLimiter`, `ResponseCache`) so its guard wraps their methods and does not turn the classes into plain functions.
 - 2026-12-09 (João, architecture adopted): [dual-lane hybrid](../architecture.md). Rate limit and cache are Tier 0 routes (no JS) on both lanes. Multipart is Tier 2 and runs on the PRD-RX-23 offload pool.
 
 ## Execution Phases
@@ -63,6 +67,6 @@ Per-process state only. In a cluster, each process limits on its own, like the d
 - [x] Cache hits skip JS and respect `no-store`. proof: `node --test test/native/cache.test.mjs` — covers AC-2, AC-4.
 
 #### Phase 3: Multipart
-**Status:** NOT STARTED
-**Files:** `lib/native.js`, `src/native/multipart.rs`, `Cargo.toml` (pinned `multer` crate), `test/native/multipart.test.mjs`
-- [ ] Streams to disk with bounded memory and `multer`-shaped fields. proof: `node --test test/native/multipart.test.mjs` — covers AC-3.
+**Status:** DONE 2026-12-10
+**Files:** `lib/multipart.js`, `lib/native.js`, `src/native/multipart.rs`, `src/upload.rs`, `Cargo.toml` (pinned `multer` crate), `test/native/multipart.test.mjs`
+- [x] Streams to disk with bounded memory and `multer`-shaped fields. proof: `node --test test/native/multipart.test.mjs` — covers AC-3.

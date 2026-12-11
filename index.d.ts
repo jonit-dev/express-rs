@@ -20,6 +20,12 @@ export declare class BatchQueue {
 
 /** Opaque request handle. Fields cross into JS only when JS asks for them. */
 export declare class Request {
+  /**
+   * Parses the multipart body into `spec.dest` (or into `events`, when given), then calls
+   * `done(err, { fields, files })`. An error starting with `multipart:` is the client's malformed body;
+   * the files already written are removed.
+   */
+  parseMultipart(spec: MultipartSpec, done: (err: Error | null, out: Parsed) => void, events?: (err: Error | null, event: FileEvent) => Promise<void>): void
   get method(): string
   /** Path plus query, as Node's `req.url`. */
   get url(): string
@@ -183,6 +189,25 @@ export interface CorsSpec {
   simpleHeaders: string
 }
 
+export interface Field {
+  name: string
+  value: string
+}
+
+/** One step of a file part sent to `onFile`: `start` (with `info`), `data` (with `chunk`), then `end`. */
+export interface FileEvent {
+  kind: string
+  info?: FileInfo
+  chunk?: Buffer
+}
+
+export interface FileInfo {
+  fieldname: string
+  originalname: string
+  encoding: string
+  mimetype: string
+}
+
 export declare function headerFfiCalls(): number
 
 export declare function jsDispatchCount(): number
@@ -197,6 +222,19 @@ export interface ListenInfo {
 
 export declare function liveRequestCount(): number
 
+export interface MultipartSpec {
+  /** Directory for the files. JS has created it. */
+  dest: string
+  /** Random hex that starts every stored file name; Rust appends a counter. */
+  prefix: string
+  contentType: string
+}
+
+export interface Parsed {
+  fields: Array<Field>
+  files: Array<StoredFile>
+}
+
 export interface StaticSpec {
   /** Mount path without a trailing slash; "" for the root. */
   mount: string
@@ -209,6 +247,13 @@ export interface StaticSpec {
   caseSensitive: boolean
   /** Larger files pass to JS, which streams them. */
   maxBytes: number
+}
+
+export interface StoredFile {
+  info: FileInfo
+  /** The name on disk; set also with `onFile`, where JS drops it. */
+  filename: string
+  size: number
 }
 
 /** True once if this thread panicked since the last call. Tells a panic `Error` from any other. */

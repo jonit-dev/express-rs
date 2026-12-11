@@ -284,6 +284,11 @@ impl Request {
     self.body = None;
   }
 
+  /// RX-19: the body for a Rust reader, once: the bytes Rust already read, then the stream.
+  pub(crate) fn take_body_source(&mut self) -> (Option<Bytes>, Option<Upload>) {
+    (self.prebuffered.take(), self.body.take())
+  }
+
   pub fn new(
     parts: Parts,
     body: RequestBody,
