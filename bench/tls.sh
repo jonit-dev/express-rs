@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # RX-12 AC-5: TLS HTTP/1.1 (vs express https.createServer) and HTTP/2 (vs express http2.createSecureServer).
+# Also fulmine.js (uWebSockets.js SSLApp, HTTP/1.1 only) and Go net/http.
 # Usage: bench/tls.sh [tls-h1|tls-h2 ...]   (default: both)
 # Env: PORT (3928), RUNS (3), DUR (10), CONNS (100), RECORD (1).
 # Run `npm run build` first; snapshots lib/ + the release .node into a temp dir.
@@ -34,7 +35,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
 export TLS_KEY TLS_CERT
 
 URL="https://127.0.0.1:$PORT/users/42?q=x"
-TARGETS=(express express-rs go)
+TARGETS=(express express-rs fulmine go)
 (cd bench/go-workloads && go build -o "$OUT/go-workloads" .)
 WANT=("$@"); [ ${#WANT[@]} -gt 0 ] || WANT=(tls-h1 tls-h2)
 want() { [[ " ${WANT[*]} " == *" $1 "* ]]; }
@@ -44,6 +45,8 @@ row() {
   echo "$key" >>"$OUT/rows.txt"
   for run in $(seq "$RUNS"); do
     for t in "${TARGETS[@]}"; do
+      # fulmine runs on uWebSockets.js, which has no HTTP/2: its tls-h2 cell stays empty (n/a).
+      if [ "$t" = fulmine ] && [ "$proto" = h2 ]; then continue; fi
       if [ "$t" = go ]; then
         PROTO=$proto PORT=$PORT TLS_CERT=$TLS_CERT TLS_KEY=$TLS_KEY setsid "$OUT/go-workloads" tls >"$OUT/log" 2>&1 & PID=$!
       else
@@ -89,16 +92,18 @@ for (const key of rows) {
   const e = stat(key, 'express')
   const r = stat(key, 'express-rs')
   const g = stat(key, 'go')
+  const f = stat(key, 'fulmine')
   const ratio = r.rps / e.rps
   const vsGo = g ? r.rps / g.rps : null
-  const errs = e.errors + r.errors + (g?.errors ?? 0)
-  const trio = (fn) => `${fn(e)} / ${fn(r)} / ${g ? fn(g) : '-'}`
-  table.push(`| ${key} | ${trio((s) => Math.round(s.rps))} | ${trio((s) => s.p99Ms.toFixed(1))} | ${trio((s) => s.rssMb.toFixed(0))} | ${ratio.toFixed(2)}x | ${vsGo != null ? `${vsGo.toFixed(2)}x` : '-'} | ${errs ? `${errs} errors` : 'ok'} |`)
-  results.push({ key, express: e, expressRs: r, ...(g && { go: g }), vsExpress: ratio, ...(vsGo != null && { vsGo }), pass: errs === 0 })
+  const vsFulmine = f ? r.rps / f.rps : null
+  const errs = e.errors + r.errors + (f?.errors ?? 0) + (g?.errors ?? 0)
+  const quad = (fn) => [e, r, f, g].map((s) => (s ? fn(s) : 'n/a')).join(' / ')
+  table.push(`| ${key} | ${quad((s) => Math.round(s.rps))} | ${quad((s) => s.p99Ms.toFixed(1))} | ${quad((s) => s.rssMb.toFixed(0))} | ${ratio.toFixed(2)}x | ${vsFulmine != null ? `${vsFulmine.toFixed(2)}x` : 'n/a'} | ${vsGo != null ? `${vsGo.toFixed(2)}x` : '-'} | ${errs ? `${errs} errors` : 'ok'} |`)
+  results.push({ key, express: e, expressRs: r, ...(f && { fulmine: f }), ...(g && { go: g }), vsExpress: ratio, ...(vsFulmine != null && { vsFulmine }), ...(vsGo != null && { vsGo }), pass: errs === 0 })
 }
 if (table.length) {
-  console.log('\nTargets in each cell: express / express-rs / go.\n')
-  console.log('| Row | RPS | p99 (ms) | RSS (MiB) | express-rs vs express | express-rs vs go | Status |\n|---|---|---|---|---|---|---|')
+  console.log('\nTargets in each cell: express / express-rs / fulmine / go.\n')
+  console.log('| Row | RPS | p99 (ms) | RSS (MiB) | express-rs vs express | express-rs vs fulmine | express-rs vs go | Status |\n|---|---|---|---|---|---|---|---|')
   console.log(table.join('\n'))
   console.log(`\nCPU: ${os.cpus()[0].model} (${os.cpus().length} threads), load ${os.loadavg()[0].toFixed(1)}, Node ${process.version}. oha --insecure [-http2] -c ${conns} -z ${dur}s -w (warm-up -c 50 -z 2s), median of ${runs} runs; snapshot ${snap}.`)
   if (process.env.RECORD !== '0') {
