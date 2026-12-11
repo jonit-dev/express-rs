@@ -55,7 +55,7 @@ impl LocalTarget {
       let mut null = ptr::null_mut();
       sys::napi_get_null(env, &mut null);
       let args = match event {
-        Event::Data(bytes) => buffer(env, &bytes).map(|b| [null, b]),
+        Event::Data(n) => number(env, n).map(|n| [null, n]),
         Event::End => Some([null, null]),
         Event::Fail(reason) => error(env, &reason).map(|e| [e, null]),
       };
@@ -85,13 +85,12 @@ impl Drop for LocalTarget {
 }
 
 /// SAFETY: inside an open handle scope of `env`, on the V8 thread.
-unsafe fn buffer(env: napi_env, bytes: &[u8]) -> Option<napi_value> {
-  let (mut data, mut out) = (ptr::null_mut(), ptr::null_mut());
-  (sys::napi_create_buffer_copy(env, bytes.len(), bytes.as_ptr().cast(), &mut data, &mut out) == sys::Status::napi_ok)
-    .then_some(out)
+unsafe fn number(env: napi_env, n: u32) -> Option<napi_value> {
+  let mut out = ptr::null_mut();
+  (sys::napi_create_uint32(env, n, &mut out) == sys::Status::napi_ok).then_some(out)
 }
 
-/// SAFETY: as `buffer`.
+/// SAFETY: as `number`.
 unsafe fn error(env: napi_env, reason: &str) -> Option<napi_value> {
   let (mut msg, mut out) = (ptr::null_mut(), ptr::null_mut());
   (sys::napi_create_string_utf8(env, reason.as_ptr().cast(), reason.len() as isize, &mut msg) == sys::Status::napi_ok

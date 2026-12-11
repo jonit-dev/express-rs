@@ -107,6 +107,11 @@ impl Io {
   /// Takes up to `max` unread bytes; once the buffer is empty, reading restarts.
   pub(crate) fn take_unread(&mut self, max: usize) -> Vec<u8> {
     let end = self.rbuf.len().min(self.roff + max);
+    if self.roff == 0 && end == self.rbuf.len() {
+      // All of it: hand the buffer over, no copy.
+      self.start_reading();
+      return std::mem::take(&mut self.rbuf);
+    }
     let out = self.rbuf[self.roff..end].to_vec();
     self.roff = end;
     if self.roff == self.rbuf.len() {

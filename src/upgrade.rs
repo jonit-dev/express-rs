@@ -6,6 +6,7 @@
 //! Both lanes run this module's state: the Tokio lane through `drive_tokio`, the libuv lane through `uv/conn.rs`
 //! (which polls `Gate` and the write channel from libuv callbacks).
 use std::{
+  collections::VecDeque,
   io::{self, Write},
   sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -37,12 +38,13 @@ use crate::{
   raw_stream::StreamHandoff,
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Request, RequestBody},
   stream,
-  upload::BodySink,
   uv::sink::LocalTarget,
 };
 
-/// JS side of the read direction: `(err, chunk)`, `chunk` null at the end of the input. Weak, as the body sinks are.
-pub type ReadSink = BodySink;
+/// JS side of the read direction: `(err, n)`: `n` bytes of input wait in the socket's inbox (`RawSocket::read_into`
+/// copies them into a pooled `Buffer`, which is cheaper than a fresh one made by Rust per message), `n` null at the
+/// end of the input. Weak, as the body sinks are.
+pub type ReadSink = ThreadsafeFunction<Option<u32>, (), Option<u32>, Status, true, true>;
 
 /// JS entry for upgrade requests (the Tokio lane; the libuv lane keeps its own reference to the same kind of function).
 pub type UpgradeFn = ThreadsafeFunction<Request, (), Request, Status, false, true>;
@@ -71,6 +73,8 @@ pub struct Gate {
   credit: AtomicUsize,
   closed: AtomicBool,
   waker: Mutex<Option<Waker>>,
+  /// Input the read half has queued for JS, oldest first. JS takes a chunk when the event for it arrives.
+  inbox: Mutex<VecDeque<Vec<u8>>>,
 }
 
 impl Gate {
@@ -145,7 +149,8 @@ impl Gate {
 
 /// What the read half tells JS.
 pub enum Event {
-  Data(Vec<u8>),
+  /// This many bytes wait in the inbox.
+  Data(u32),
   /// The peer closed its side.
   End,
   /// The connection is over: an errno name, or `closed`.
@@ -167,7 +172,7 @@ impl Sink {
     match self {
       Self::Tsfn(sink) => {
         let item = match event {
-          Event::Data(bytes) => Ok(Some(Buffer::from(bytes))),
+          Event::Data(n) => Ok(Some(n)),
           Event::End => Ok(None),
           Event::Fail(reason) => Err(Error::from_reason(reason)),
         };
@@ -224,7 +229,9 @@ pub struct Reader {
 
 impl Reader {
   pub fn data(&mut self, bytes: Vec<u8>) {
-    self.sink.send(Event::Data(bytes));
+    let n = bytes.len() as u32;
+    panic::lock(&self.gate.inbox).push_back(bytes);
+    self.sink.send(Event::Data(n));
   }
 
   pub fn eof(&mut self) {
@@ -330,6 +337,32 @@ impl RawSocket {
       chunk
     };
     tx.write(Bytes::copy_from_slice(rest))
+  }
+
+  /// `write(a + b)` for the two chunks `ws` sends as a frame (a header and a payload): one write, no join in JS.
+  #[napi(catch_unwind)]
+  pub fn write2(&self, a: &[u8], b: &[u8]) -> bool {
+    let n = a.len() + b.len();
+    if n <= 1024 {
+      let mut joined = [0u8; 1024];
+      joined[..a.len()].copy_from_slice(a);
+      joined[a.len()..n].copy_from_slice(b);
+      self.write(&joined[..n])
+    } else {
+      self.write(&[a, b].concat())
+    }
+  }
+
+  /// Copies the oldest queued chunk into `buf` (JS made it as long as the event said). Returns the bytes copied.
+  #[napi(catch_unwind)]
+  pub fn read_into(&self, mut buf: Buffer) -> u32 {
+    let buf: &mut [u8] = buf.as_mut();
+    let Some(chunk) = panic::lock(&self.gate.inbox).pop_front() else {
+      return 0;
+    };
+    let n = chunk.len().min(buf.len());
+    buf[..n].copy_from_slice(&chunk[..n]);
+    n as u32
   }
 
   /// Calls `cb` when the write queue falls under the high-water mark.
