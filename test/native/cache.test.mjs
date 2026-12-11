@@ -220,6 +220,37 @@ test(
   },
 )
 
+test('a reply built for a client that already left is not stored', opts, async () => {
+  const app = express()
+  let n = 0
+  app.use(express.cache({ ttlMs: 60_000 }))
+  app.use((req, res, next) => {
+    const writeHead = res.writeHead
+    res.writeHead = function (...args) {
+      this.setHeader('Cache-Control', 'private') // end() skips the head when the client is gone
+      return writeHead.apply(this, args)
+    }
+    res.on('close', () => {}) // asks Rust to report the disconnect
+    next()
+  })
+  app.get('/', async (req, res) => {
+    n++
+    if (n === 1) await new Promise((resolve) => res.once('close', resolve))
+    res.send(`n${n}`)
+  })
+  const s = await start(app)
+  try {
+    const gone = http.get(s.base)
+    gone.on('error', () => {})
+    await new Promise((r) => setTimeout(r, 100))
+    gone.destroy()
+    await new Promise((r) => setTimeout(r, 200))
+    assert.equal(await (await fetch(s.base)).text(), 'n2')
+  } finally {
+    await s.close()
+  }
+})
+
 test('options are validated', opts, () => {
   assert.throws(() => express.cache({ ttlMs: 0 }), TypeError)
   assert.throws(() => express.cache(), TypeError)

@@ -142,3 +142,20 @@ test('static files behind the limiter are limited', opts, async () => {
     await s.close()
   }
 })
+
+test('two stacked limiters both count', opts, async () => {
+  const app = express()
+  app.use(express.rateLimit({ windowMs: 60_000, limit: 3 }))
+  app.use(express.rateLimit({ windowMs: 150, limit: 1 }))
+  app.get('/', (req, res) => res.send('ok'))
+  const s = await start(app)
+  try {
+    assert.equal((await fetch(s.base)).status, 200) // 1 of 3
+    assert.equal((await fetch(s.base)).status, 429) // short window full; still counts toward the 3
+    assert.equal((await fetch(s.base)).status, 429) // 3 of 3 (2 and 3 were counted)
+    await new Promise((r) => setTimeout(r, 250))
+    assert.equal((await fetch(s.base)).status, 429, 'the long window is over its limit')
+  } finally {
+    await s.close()
+  }
+})
