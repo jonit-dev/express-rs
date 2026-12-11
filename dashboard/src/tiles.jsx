@@ -321,7 +321,9 @@ export function NotesTile({ runs }) {
       </p>
       <p>
         On <code>static-br</code> and <code>static-gzip</code>, express-rs uses its built-in mtime-validated encoded
-        static cache; Express, fulmine.js, and Go use their standard static + dynamic compression stacks.
+        static cache; Express, fulmine.js, and Go use their standard static + dynamic compression stacks. The uncached
+        comparison is <code>dynamic-gzip</code> and <code>dynamic-br</code>: a fresh ~22 KB body per request, compressed
+        per request on every target.
       </p>
       <p>
         {loaded} of {runs.length} runs were taken on a loaded machine (1-minute load at least half the thread count).

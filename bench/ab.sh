@@ -3,7 +3,7 @@
 # (lib/ + index.js + the release .node + a node_modules link), lane is tokio or uv (`@express`: real express, dir unused,
 # for the 1-core "not slower than express" gate). The target order rotates each
 # round; the output shows medians and the median of same-round ratios against the first target.
-# Usage: bench/ab.sh <hello|json-post|api|static|realistic-stack> <label=dir@lane>...
+# Usage: bench/ab.sh <hello|json-post|api|dynamic-gzip|dynamic-br|static|realistic-stack> <label=dir@lane>...
 # Env: ROUNDS (5), DUR (5), CONNS (100), PORT (3931), MODE (free|pin|both, default both), SERVER_CPU (0), OHA_CPUS (16-23).
 # Smoke numbers: the machine is shared. A snapshot holding a debug .node (over 20 MB) is refused.
 set -euo pipefail
@@ -22,6 +22,8 @@ case $WORKLOAD in
   hello) ARGS=("$BASE/users/42?q=x") ;;
   json-post) ARGS=(-m POST -T application/json -d "$BODY" -H origin:https://app.example "$BASE/orders") ;;
   api) ARGS=(-H origin:https://app.example -H accept-encoding:gzip "$BASE/api/items/7") ;;
+  dynamic-gzip) ARGS=(-H accept-encoding:gzip "$BASE/dyn/7") ;;
+  dynamic-br) ARGS=(-H accept-encoding:br "$BASE/dyn/7") ;;
   static) ARGS=(-H accept-encoding:br "$BASE/app.css") ;;
   realistic-stack) ARGS=(-H cookie:sid=abc -H origin:https://app.example "$BASE/api/items/7") ;;
   *) echo "unknown workload $WORKLOAD" >&2; exit 1 ;;

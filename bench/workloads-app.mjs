@@ -36,6 +36,20 @@ function invalid(b) {
   return null
 }
 
+function dynamic() {
+  app.use(compression())
+  app.get('/dyn/:id', (req, res) => {
+    const n = ++hits
+    const rows = Array.from({ length: 300 }, (_, i) => ({
+      id: i,
+      name: `row-${req.params.id}-${n}-${i}`,
+      score: (i * 7 + n) % 1000,
+      tags: ['alpha', 'beta', `t${(i + n) % 17}`],
+    }))
+    res.json({ id: req.params.id, n, rows })
+  })
+}
+
 const routes = {
   // GET /users/:id?q=x
   hello() {
@@ -80,6 +94,10 @@ const routes = {
     app.use(express.json())
     app.post('/echo', (req, res) => res.json(req.body))
   },
+  // Dynamic compression (fair-row): a fresh ~22 KB JSON body per request (300 rows keyed by :id and the hit counter),
+  // so nothing can be cached or precomputed; the client's accept-encoding picks gzip (dynamic-gzip) or br (dynamic-br).
+  'dynamic-gzip': dynamic,
+  'dynamic-br': dynamic,
   // CORS + compression + JSON (RX-23 AC-3).
   api() {
     app.use(cors())
