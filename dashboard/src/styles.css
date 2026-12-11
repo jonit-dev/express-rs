@@ -391,9 +391,12 @@ figcaption {
 }
 .bar-row {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr) 82px;
+  grid-template-columns: 96px minmax(0, 1fr) 82px 64px;
   align-items: center;
   gap: 10px;
+  padding: 1px 6px;
+  margin-inline: -6px;
+  border-radius: 6px;
   font-size: 12.5px;
 }
 .bar-name {
@@ -425,6 +428,62 @@ figcaption {
   font-weight: 600;
   text-align: right;
   white-space: nowrap;
+}
+.barpair:has(.bar-row--win) .bar-row:not(.bar-row--win) .bar {
+  opacity: 0.45;
+}
+.bar-row--win {
+  background: color-mix(in srgb, var(--good-fill) 14%, transparent);
+}
+.bar-row--win .bar-name,
+.bar-row--win .bar-val {
+  color: var(--ink);
+  font-weight: 800;
+}
+.rank {
+  color: var(--ink-2);
+  font: 600 11px var(--mono);
+}
+.rank--win {
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--good-fill);
+  color: #fff;
+  font-weight: 800;
+  text-align: center;
+  white-space: nowrap;
+}
+.win-rs {
+  color: var(--good);
+}
+.scoreboard {
+  gap: 14px;
+}
+.score-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.score-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 99px;
+  border: 1px solid var(--ring);
+  font-size: 14px;
+}
+.score-chip b {
+  font: 800 18px var(--mono);
+}
+.score-chip.is-top {
+  border-color: var(--good-fill);
+  background: color-mix(in srgb, var(--good-fill) 14%, transparent);
+}
+.score-of {
+  color: var(--ink-2);
+  font-size: 12px;
 }
 .legend {
   display: flex;
@@ -630,7 +689,7 @@ th {
     grid-column: auto;
   }
   .bar-row {
-    grid-template-columns: 84px minmax(0, 1fr) 70px;
+    grid-template-columns: 84px minmax(0, 1fr) 70px 58px;
   }
 }
 
@@ -638,4 +697,16 @@ th {
   margin: 0;
   font-size: 13px;
   color: var(--ink-2);
+}
+.scoreboard table {
+  max-width: 640px;
+}
+.scoreboard table td:not(:first-child),
+.scoreboard table th:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.score-top {
+  color: var(--good);
+  font-weight: 800;
 }

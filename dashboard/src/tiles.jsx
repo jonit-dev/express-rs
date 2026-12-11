@@ -8,9 +8,11 @@ import {
   friendlyName,
   isLoaded,
   medianVs,
+  ordinal,
   rssOf,
   speedup,
   speedupVs,
+  workloadCriteria,
   worstVs,
 } from './data.js'
 import { Meter, Prov, Status } from './parts.jsx'
@@ -33,6 +35,25 @@ const StatRow = ({ label, val, detail, muted }) => (
     </dd>
   </div>
 )
+
+// One line per metric: who wins, plus express-rs's own rank when it does not.
+function WinnerRows({ w }) {
+  return workloadCriteria(w).map((c) => {
+    const winners = c.rows.filter((r) => r.win)
+    const rs = c.rows.find((r) => r.key === 'expressRs')
+    return (
+      <div className="pair" key={c.metric}>
+        <dt>{c.short} best</dt>
+        <dd>
+          <strong className={winners.some((r) => r.key === 'expressRs') ? 'win-rs' : ''}>
+            {winners.length ? `🏆 ${winners.map((r) => r.name).join(' = ')}` : 'n/r'}
+          </strong>
+          {winners.length > 0 && !rs?.win && rs?.rank && <span className="detail">express-rs {ordinal(rs.rank)}</span>}
+        </dd>
+      </div>
+    )
+  })
+}
 
 function BaselineSummary({ label, ratio, target }) {
   if (!target) return <StatRow label={label} val="n/r" muted />
@@ -89,6 +110,7 @@ export function SpeedTile({ w, run }) {
         <Pair label="p99" a={fmtMs(e?.p99Ms)} b={fmtMs(r?.p99Ms)} />
         <Pair label="RSS" a={fmtMb(rssOf(e))} b={fmtMb(rssOf(r))} />
         <Pair label="errors" a={fmtInt(e?.errors)} b={fmtInt(r?.errors)} />
+        <WinnerRows w={w} />
         <BaselineSummary label="vs fulmine" ratio={speedupVs(w, 'fulmine')} target={w.fulmine} />
         <BaselineSummary label="vs Go" ratio={speedupVs(w, 'go')} target={w.go} />
       </dl>
@@ -147,6 +169,7 @@ export function TlsTile({ w, run }) {
         <Pair label="p99" a={fmtMs(e?.p99Ms)} b={fmtMs(r?.p99Ms)} />
         <Pair label="RSS" a={fmtMb(rssOf(e))} b={fmtMb(rssOf(r))} />
         <Pair label="errors" a={fmtInt(e?.errors)} b={fmtInt(r?.errors)} />
+        <WinnerRows w={w} />
         <BaselineSummary label="vs Go" ratio={speedupVs(w, 'go')} target={w.go} />
       </dl>
       <Prov run={run} />
