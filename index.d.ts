@@ -99,7 +99,7 @@ export declare class Request {
   headers(): Array<string>
   /** Sends the response. `headers` holds `name:value
   ` lines (one FFI string, not one per header). */
-  reply(status: number, headers: string, body: string | Uint8Array, compress?: boolean | undefined | null): boolean
+  reply(status: number, headers: string, body: string | Uint8Array, compress?: boolean | undefined | null, etag?: number | undefined | null): boolean
   /** RX-08: sends the head now; the body follows through `writeChunk` until `endStream`. */
   startStream(status: number, headers: string, compress?: boolean | undefined | null): boolean
   /** Queues a body chunk. False when the queue is full (wait for drain) or the client is gone. */
