@@ -148,3 +148,59 @@ test('an option computed per request is not replayed: the real package handles i
     await s.close()
   }
 })
+
+test('two helmet layers layer their headers instead of replacing them', {
+  skip: isExpress && 'express-rs only',
+}, async () => {
+  const app = express()
+  app.use(helmet())
+  app.use('/api', helmet({ strictTransportSecurity: false, xFrameOptions: { action: 'deny' } }))
+  app.get('/api/h', (req, res) => res.json({ ok: true }))
+  const s = await start(app)
+  try {
+    const { headers } = await get(s.base, '/api/h')
+    // The second layer's values win, the first layer's other headers stay.
+    assert.equal(headers['x-frame-options'], 'DENY')
+    // The second layer disabled hsts; it never removes what the first layer set, exactly as two real helmet layers behave.
+    assert.equal(headers['strict-transport-security'], 'max-age=31536000; includeSubDomains')
+    assert.equal(headers['x-content-type-options'], 'nosniff')
+    assert.equal(headers['content-security-policy'].startsWith("default-src 'self'"), true)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a response that is not the Rust facade still gets the headers (app.inject)', {
+  skip: isExpress && 'express-rs only',
+}, async () => {
+  const app = express()
+  app.use(helmet())
+  app.get('/h', (req, res) => res.json({ ok: true }))
+  const res = await app.inject({ method: 'GET', url: '/h' })
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.headers['x-frame-options'], 'SAMEORIGIN')
+  assert.equal(res.headers['x-content-type-options'], 'nosniff')
+})
+
+test('req.ip follows the compiled trust proxy fn, not the raw setting', {
+  skip: isExpress && 'express-rs only',
+}, async () => {
+  const app = express()
+  app.set('trust proxy fn', () => true)
+  app.get('/ip', (req, res) => res.json({ ip: req.ip, ips: req.ips }))
+  const s = await start(app)
+  try {
+    const body = await new Promise((resolve, reject) => {
+      http
+        .get(s.base + '/ip', { headers: { 'x-forwarded-for': '1.2.3.4' } }, (res) => {
+          let data = ''
+          res.on('data', (c) => (data += c))
+          res.on('end', () => resolve(JSON.parse(data)))
+        })
+        .on('error', reject)
+    })
+    assert.deepEqual(body, { ip: '1.2.3.4', ips: ['1.2.3.4'] })
+  } finally {
+    await s.close()
+  }
+})
