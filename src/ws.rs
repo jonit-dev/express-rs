@@ -1,8 +1,9 @@
 //! RX-33: native WebSocket routes (`app.ws(path, (ws, req) => ...)`).
 //!
 //! Rust does the handshake answer, the framing (masking, fragments, UTF-8, ping/pong, the close handshake) and the
-//! write queue. JS sees whole messages only, in batches: the receive side pushes events to one `Hub` queue that wakes
-//! V8 once per idle period (`async_queue.rs`, the RX-23 rule); the send side is one `flush` call per JS batch.
+//! write queue. JS sees whole messages only, in batches: the receive side appends records to one `Hub` log that wakes
+//! V8 once per idle period (the single-flight rule of `async_queue.rs`, RX-23); the send side is one `flush` call per
+//! JS batch.
 //! Both lanes reuse the RX-18 raw-socket drivers (`upgrade.rs`): the `Reader` of an upgraded connection runs the
 //! `Codec` here instead of calling a JS sink, and the write channel carries frames.
 //!
@@ -24,7 +25,7 @@ use napi::{
 };
 use napi_derive::napi;
 
-use crate::{async_queue::AsyncQueue, panic, stream, upgrade::Gate};
+use crate::{panic, stream, upgrade::Gate};
 
 /// Largest message (all fragments together) a peer may send. Larger: close code 1009.
 pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
@@ -45,19 +46,19 @@ const KIND_TERMINATE: u8 = 0;
 // ---------------------------------------------------------------------------------------------------------------
 // Framing
 
-/// A decoded message or control frame.
+/// A decoded message or control frame, borrowed from the codec's buffers.
 #[derive(Debug, PartialEq)]
-pub enum Item {
+pub enum Frame<'a> {
   Message {
     text: bool,
-    data: Vec<u8>,
+    data: &'a [u8],
   },
-  Ping(Vec<u8>),
-  Pong(Vec<u8>),
+  Ping(&'a [u8]),
+  Pong(&'a [u8]),
   /// `code` 1005: the peer sent no status.
   Close {
     code: u16,
-    reason: Vec<u8>,
+    reason: &'a [u8],
   },
 }
 
@@ -85,8 +86,8 @@ fn head(b: &[u8]) -> std::result::Result<Option<Head>, u16> {
   }
   let op = b[0] & 0x0f;
   let fin = b[0] & 0x80 != 0;
-  // Reserved bits, an unmasked client frame, a reserved opcode, a fragmented or long control frame.
-  if b[0] & 0x70 != 0 || b[1] & 0x80 == 0 || matches!(op, 3..=7 | 11..=15) {
+  // Reserved bits, an unmasked client frame, a reserved opcode, a control frame with an extended length.
+  if b[0] & 0x70 != 0 || b[1] & 0x80 == 0 || matches!(op, 3..=7 | 11..=15) || (op >= OP_CLOSE && b[1] & 0x7f > 125) {
     return Err(1002);
   }
   let (ext, plen) = match b[1] & 0x7f {
@@ -131,11 +132,11 @@ fn valid_close_code(code: u16) -> bool {
   matches!(code, 1000..=1003 | 1007..=1014 | 3000..=4999)
 }
 
-fn close_item(p: &[u8]) -> std::result::Result<Item, u16> {
+fn close_frame(p: &[u8]) -> std::result::Result<Frame<'_>, u16> {
   match p.len() {
-    0 => Ok(Item::Close {
+    0 => Ok(Frame::Close {
       code: 1005,
-      reason: Vec::new(),
+      reason: &[],
     }),
     1 => Err(1002),
     _ => {
@@ -146,25 +147,23 @@ fn close_item(p: &[u8]) -> std::result::Result<Item, u16> {
       if std::str::from_utf8(&p[2..]).is_err() {
         return Err(1007);
       }
-      Ok(Item::Close {
-        code,
-        reason: p[2..].to_vec(),
-      })
+      Ok(Frame::Close { code, reason: &p[2..] })
     }
   }
 }
 
-fn message(text: bool, data: Vec<u8>) -> std::result::Result<Item, u16> {
-  if text && std::str::from_utf8(&data).is_err() {
+fn message(text: bool, data: &[u8]) -> std::result::Result<Frame<'_>, u16> {
+  if text && std::str::from_utf8(data).is_err() {
     return Err(1007);
   }
-  Ok(Item::Message { text, data })
+  Ok(Frame::Message { text, data })
 }
 
 impl Codec {
-  /// The data frame or control frame `op` with its unmasked payload. `Some(item)` when a message is complete.
-  fn frame(&mut self, op: u8, fin: bool, p: &[u8]) -> std::result::Result<Option<Item>, u16> {
-    match op {
+  /// The data frame or control frame `op` with its unmasked payload: hands `out` a complete message or control
+  /// frame. True: it was a Close.
+  fn frame(&mut self, op: u8, fin: bool, p: &[u8], out: &mut impl FnMut(Frame<'_>)) -> std::result::Result<bool, u16> {
+    let frame = match op {
       0 => {
         let text = self.open.ok_or(1002u16)?;
         if self.msg.len() + p.len() > MAX_MESSAGE {
@@ -172,27 +171,32 @@ impl Codec {
         }
         self.msg.extend_from_slice(p);
         if !fin {
-          return Ok(None);
+          return Ok(false);
         }
         self.open = None;
-        message(text, std::mem::take(&mut self.msg)).map(Some)
+        let done = message(text, &self.msg).map(&mut *out);
+        self.msg.clear();
+        return done.map(|()| false);
       }
-      OP_TEXT | OP_BINARY if self.open.is_some() => Err(1002),
-      OP_TEXT | OP_BINARY if fin => message(op == OP_TEXT, p.to_vec()).map(Some),
+      OP_TEXT | OP_BINARY if self.open.is_some() => return Err(1002),
+      OP_TEXT | OP_BINARY if fin => message(op == OP_TEXT, p)?,
       OP_TEXT | OP_BINARY => {
         self.open = Some(op == OP_TEXT);
         self.msg.extend_from_slice(p);
-        Ok(None)
+        return Ok(false);
       }
-      OP_CLOSE => close_item(p).map(Some),
-      OP_PING => Ok(Some(Item::Ping(p.to_vec()))),
-      _ => Ok(Some(Item::Pong(p.to_vec()))),
-    }
+      OP_CLOSE => close_frame(p)?,
+      OP_PING => Frame::Ping(p),
+      _ => Frame::Pong(p),
+    };
+    let closing = matches!(frame, Frame::Close { .. });
+    out(frame);
+    Ok(closing)
   }
 
-  /// Takes bytes read from the socket and appends the items they complete. `Err(code)`: the peer broke the
-  /// protocol; the items before the break are in `out`, and the caller closes with `code`.
-  pub fn feed(&mut self, data: Vec<u8>, out: &mut Vec<Item>) -> std::result::Result<(), u16> {
+  /// Takes bytes read from the socket and hands `out` the frames they complete. `Err(code)`: the peer broke the
+  /// protocol; the frames before the break went to `out`, and the caller closes with `code`.
+  pub fn feed(&mut self, data: Vec<u8>, out: &mut impl FnMut(Frame<'_>)) -> std::result::Result<(), u16> {
     if self.done {
       return Ok(());
     }
@@ -208,10 +212,12 @@ impl Codec {
         Ok(None) => break Ok(()),
         Err(code) => break Err(code),
       };
+      if h.op == 0 && self.msg.len() + h.plen > MAX_MESSAGE {
+        break Err(1009); // refused before the payload is buffered
+      }
       let end = pos + h.hlen + h.plen;
       if self.buf.len() < end {
-        self.buf.reserve(end - self.buf.len());
-        break Ok(());
+        break Ok(()); // no reserve: memory follows the bytes that arrived, not the length a header claims
       }
       let key_at = pos + h.hlen - 4;
       let key = [
@@ -222,19 +228,15 @@ impl Codec {
       ];
       let mut buf = std::mem::take(&mut self.buf);
       unmask(&mut buf[key_at + 4..end], key);
-      let item = self.frame(h.op, h.fin, &buf[key_at + 4..end]);
+      let step = self.frame(h.op, h.fin, &buf[key_at + 4..end], out);
       self.buf = buf;
       pos = end;
-      match item {
-        Ok(Some(it)) => {
-          let closing = matches!(it, Item::Close { .. });
-          out.push(it);
-          if closing {
-            self.done = true;
-            break Ok(());
-          }
+      match step {
+        Ok(true) => {
+          self.done = true;
+          break Ok(());
         }
-        Ok(None) => {}
+        Ok(false) => {}
         Err(code) => break Err(code),
       }
     };
@@ -289,11 +291,21 @@ pub fn accept_key(key: &str) -> String {
   base64(ctx.finish().as_ref())
 }
 
+/// A client key is 16 bytes in base64: 22 alphabet characters and `==`.
+fn valid_key(k: &str) -> bool {
+  let b = k.as_bytes();
+  b.len() == 24
+    && b[22..] == *b"=="
+    && b[..22]
+      .iter()
+      .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/'))
+}
+
 /// The `101` answer for a valid handshake: GET, `Upgrade: websocket`, version 13, a 16-byte base64 key. The first
 /// offered subprotocol is chosen, as `ws` does without `handleProtocols`.
 pub fn handshake(is_get: bool, header: impl Fn(&str) -> Option<String>) -> Option<Vec<u8>> {
   let upgrade = header("upgrade").is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"));
-  let key = header("sec-websocket-key").filter(|k| k.trim().len() == 24)?;
+  let key = header("sec-websocket-key").filter(|k| valid_key(k.trim()))?;
   if !is_get || !upgrade || header("sec-websocket-version").as_deref().map(str::trim) != Some("13") {
     return None;
   }
@@ -316,19 +328,20 @@ pub fn handshake(is_get: bool, header: impl Fn(&str) -> Option<String>) -> Optio
 // ---------------------------------------------------------------------------------------------------------------
 // Connections and the hub
 
-/// One event for JS: `kind` is a data opcode (1 text, 2 binary), 9 ping, 10 pong, or 8 close (`data`: code, reason).
-struct Event {
-  id: u32,
-  kind: u8,
-  data: Vec<u8>,
-}
-
 /// JS side of the wake: it receives the batch buffer, as `lib/batch.js` `drive` expects.
 pub type WsFn = ThreadsafeFunction<WsBatch, (), WsBatch, Status, false, true>;
 
+/// The records JS has not taken yet, already in the buffer layout JS reads: id u32 LE, kind u8 (a data opcode, 9 ping,
+/// 10 pong, 8 close with code and reason as data), length u32 LE, payload. `idle`: JS will not pull again by itself,
+/// so the next record must wake it.
+struct Log {
+  buf: Vec<u8>,
+  idle: bool,
+}
+
 pub struct Hub {
-  queue: AsyncQueue<Event>,
-  wake: OnceLock<WsFn>,
+  log: Mutex<Log>,
+  wake: Mutex<Option<WsFn>>,
   /// Input bytes queued for JS.
   pending: AtomicUsize,
   /// Sockets that stopped reading until JS takes the queue.
@@ -394,8 +407,11 @@ impl WsConn {
 impl Hub {
   fn new(wake: WsFn) -> Self {
     Self {
-      queue: AsyncQueue::default(),
-      wake: OnceLock::from(wake),
+      log: Mutex::new(Log {
+        buf: Vec::new(),
+        idle: true,
+      }),
+      wake: Mutex::new(Some(wake)),
       pending: AtomicUsize::new(0),
       parked: Mutex::new(Vec::new()),
       conns: Mutex::new(HashMap::new()),
@@ -403,31 +419,39 @@ impl Hub {
     }
   }
 
-  fn push(self: &Arc<Self>, event: Event) {
-    self.pending.fetch_add(event.data.len() + 9, Ordering::AcqRel);
-    if !self.queue.push(event) {
+  /// Appends one record. The first record into an idle log wakes V8 (one TSFN call); JS then pulls the rest itself.
+  fn push(self: &Arc<Self>, id: u32, kind: u8, data: &[u8]) {
+    let wake = {
+      let mut log = panic::lock(&self.log);
+      log.buf.extend_from_slice(&id.to_le_bytes());
+      log.buf.push(kind);
+      log.buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+      log.buf.extend_from_slice(data);
+      self.pending.store(log.buf.len(), Ordering::Release);
+      std::mem::replace(&mut log.idle, false)
+    };
+    if !wake {
       return;
     }
-    if let Some(wake) = self.wake.get() {
-      if wake.call(WsBatch(self.clone()), ThreadsafeFunctionCallMode::NonBlocking) != Status::Ok {
-        drop(self.queue.reset()); // closing: nobody takes these
-        self.pending.store(0, Ordering::Release);
-      }
+    let sent = panic::lock(&self.wake)
+      .as_ref()
+      .is_some_and(|w| w.call(WsBatch(self.clone()), ThreadsafeFunctionCallMode::NonBlocking) == Status::Ok);
+    if !sent {
+      let mut log = panic::lock(&self.log); // closing: nobody takes these
+      log.buf.clear();
+      log.idle = true;
+      self.pending.store(0, Ordering::Release);
     }
   }
 
-  /// Everything queued, as one buffer; reads resume on the sockets that paused for it.
+  /// Everything queued, as one buffer (empty makes JS idle again); reads resume on the sockets that paused for it.
   fn take(&self) -> Vec<u8> {
-    let events = self.queue.take();
-    let total: usize = events.iter().map(|e| e.data.len() + 9).sum();
-    self.pending.fetch_sub(total, Ordering::AcqRel);
-    let mut out = Vec::with_capacity(total);
-    for e in events {
-      out.extend_from_slice(&e.id.to_le_bytes());
-      out.push(e.kind);
-      out.extend_from_slice(&(e.data.len() as u32).to_le_bytes());
-      out.extend_from_slice(&e.data);
-    }
+    let out = {
+      let mut log = panic::lock(&self.log);
+      log.idle = log.buf.is_empty();
+      self.pending.store(0, Ordering::Release);
+      std::mem::take(&mut log.buf)
+    };
     let parked = std::mem::take(&mut *panic::lock(&self.parked));
     parked.iter().for_each(|g| g.pull());
     out
@@ -447,12 +471,7 @@ impl Hub {
     conn.write(response);
     panic::lock(&self.conns).insert(id, conn.clone());
     gate.pull(); // reading starts at once: JS never pulls
-    let read = WsRead {
-      codec: Codec::default(),
-      conn: conn.clone(),
-      hub: self.clone(),
-      closed: false,
-    };
+    let read = WsRead::new(conn.clone(), self.clone());
     (conn, crate::upgrade::Taken::ws(rx, gate, read))
   }
 
@@ -479,6 +498,9 @@ impl Hub {
         flush(&mut run);
       }
       let Some(conn) = conns.get(&id) else { continue };
+      if matches!(kind, KIND_TERMINATE | OP_CLOSE) {
+        flush(&mut run); // frames queued before a close go out before it
+      }
       match kind {
         KIND_TERMINATE => conn.kill(),
         OP_CLOSE => conn.send_close(payload),
@@ -496,6 +518,11 @@ impl Hub {
 /// The receive half of a connection, run by the lane's `Reader` on whatever thread reads the socket.
 pub struct WsRead {
   codec: Codec,
+  sink: Sink,
+}
+
+/// Where decoded frames go: the hub for JS, the connection for replies.
+struct Sink {
   conn: Arc<WsConn>,
   hub: Arc<Hub>,
   /// The close event went to JS.
@@ -503,59 +530,63 @@ pub struct WsRead {
 }
 
 impl WsRead {
+  pub fn new(conn: Arc<WsConn>, hub: Arc<Hub>) -> Self {
+    Self {
+      codec: Codec::default(),
+      sink: Sink {
+        conn,
+        hub,
+        closed: false,
+      },
+    }
+  }
+
   pub fn data(&mut self, bytes: Vec<u8>) {
-    let mut items = Vec::new();
-    let result = self.codec.feed(bytes, &mut items);
-    for item in items {
-      self.item(item);
+    let Self { codec, sink } = self;
+    if let Err(code) = codec.feed(bytes, &mut |f| sink.frame(f)) {
+      sink.conn.send_close(&code.to_be_bytes());
+      sink.emit_close(code, &[]);
+      sink.conn.finish();
     }
-    if let Err(code) = result {
-      self.conn.send_close(&code.to_be_bytes());
-      self.emit_close(code, &[]);
-      self.conn.finish();
-    }
-    if self.hub.pending.load(Ordering::Acquire) < HIGH_PENDING {
-      self.conn.gate.pull();
+    let (conn, hub) = (&sink.conn, &sink.hub);
+    if hub.pending.load(Ordering::Acquire) < HIGH_PENDING {
+      conn.gate.pull();
     } else {
-      panic::lock(&self.hub.parked).push(self.conn.gate.clone());
-      if self.hub.pending.load(Ordering::Acquire) < HIGH_PENDING {
-        self.conn.gate.pull(); // JS took the queue meanwhile: nobody would unpark this one
+      panic::lock(&hub.parked).push(conn.gate.clone());
+      if hub.pending.load(Ordering::Acquire) < HIGH_PENDING {
+        conn.gate.pull(); // JS took the queue meanwhile: nobody would unpark this one
       }
     }
   }
 
-  fn item(&mut self, item: Item) {
+  /// The connection is gone without a Close frame (a FIN, a reset, a server shutdown).
+  pub fn lost(&mut self) {
+    self.sink.emit_close(1006, &[]);
+    self.sink.conn.finish();
+  }
+}
+
+impl Sink {
+  fn frame(&mut self, frame: Frame<'_>) {
     let id = self.conn.id;
-    match item {
-      Item::Message { text, data } => self.hub.push(Event {
-        id,
-        kind: if text { OP_TEXT } else { OP_BINARY },
-        data,
-      }),
-      Item::Ping(data) => {
+    match frame {
+      Frame::Message { text, data } => self.hub.push(id, if text { OP_TEXT } else { OP_BINARY }, data),
+      Frame::Ping(data) => {
         if !self.conn.close_sent.load(Ordering::Acquire) {
-          self.conn.write_frame(OP_PONG, &data);
+          self.conn.write_frame(OP_PONG, data);
         }
-        self.hub.push(Event {
-          id,
-          kind: OP_PING,
-          data,
-        });
+        self.hub.push(id, OP_PING, data);
       }
-      Item::Pong(data) => self.hub.push(Event {
-        id,
-        kind: OP_PONG,
-        data,
-      }),
-      Item::Close { code, reason } => {
+      Frame::Pong(data) => self.hub.push(id, OP_PONG, data),
+      Frame::Close { code, reason } => {
         // The echo carries the peer's status; our own Close frame (JS closed first) already went out.
         let echo = if code == 1005 {
           Vec::new()
         } else {
-          [&code.to_be_bytes()[..], &reason].concat()
+          [&code.to_be_bytes()[..], reason].concat()
         };
         self.conn.send_close(&echo);
-        self.emit_close(code, &reason);
+        self.emit_close(code, reason);
         self.conn.finish();
       }
     }
@@ -563,20 +594,11 @@ impl WsRead {
 
   fn emit_close(&mut self, code: u16, reason: &[u8]) {
     if !std::mem::replace(&mut self.closed, true) {
-      let data = [&code.to_be_bytes()[..], reason].concat();
-      self.hub.push(Event {
-        id: self.conn.id,
-        kind: OP_CLOSE,
-        data,
-      });
+      self
+        .hub
+        .push(self.conn.id, OP_CLOSE, &[&code.to_be_bytes()[..], reason].concat());
       self.hub.forget(self.conn.id);
     }
-  }
-
-  /// The connection is gone without a Close frame (a FIN, a reset, a server shutdown).
-  pub fn lost(&mut self) {
-    self.emit_close(1006, &[]);
-    self.conn.finish();
   }
 }
 
@@ -619,6 +641,12 @@ impl WsQueue {
     self.hub.apply(records);
   }
 
+  /// The server is closed: drops the wake function, which holds the JS hub that holds this queue (a cycle V8 cannot see).
+  #[napi(catch_unwind)]
+  pub fn close(&self) {
+    drop(panic::lock(&self.hub.wake).take());
+  }
+
   /// Bytes queued for the peer and not yet written to its socket.
   #[napi(catch_unwind)]
   pub fn buffered(&self, id: u32) -> f64 {
@@ -640,6 +668,31 @@ pub fn ws_init(handler: WsFn) -> WsQueue {
 mod tests {
   use super::*;
 
+  #[derive(Debug, PartialEq)]
+  enum Item {
+    Message { text: bool, data: Vec<u8> },
+    Ping(Vec<u8>),
+    Pong(Vec<u8>),
+    Close { code: u16, reason: Vec<u8> },
+  }
+
+  impl From<Frame<'_>> for Item {
+    fn from(f: Frame<'_>) -> Self {
+      match f {
+        Frame::Message { text, data } => Item::Message {
+          text,
+          data: data.to_vec(),
+        },
+        Frame::Ping(d) => Item::Ping(d.to_vec()),
+        Frame::Pong(d) => Item::Pong(d.to_vec()),
+        Frame::Close { code, reason } => Item::Close {
+          code,
+          reason: reason.to_vec(),
+        },
+      }
+    }
+  }
+
   fn masked(op: u8, fin: bool, payload: &[u8]) -> Vec<u8> {
     let key = [0x12, 0x34, 0x56, 0x78];
     let mut f = vec![if fin { 0x80 } else { 0 } | op];
@@ -660,7 +713,7 @@ mod tests {
     let mut out = Vec::new();
     let mut res = Ok(());
     for ch in chunks {
-      res = c.feed(ch.clone(), &mut out);
+      res = c.feed(ch.clone(), &mut |f| out.push(f.into()));
     }
     (out, res)
   }
@@ -765,6 +818,19 @@ mod tests {
     for (name, wire, code) in cases {
       assert_eq!(feed_all(&mut Codec::default(), &[wire]).1, Err(code), "{name}");
     }
+    // A control frame may not use the extended length form, even for a short payload.
+    assert_eq!(
+      feed_all(&mut Codec::default(), &[vec![0x89, 0xfe, 0, 2, 1, 2, 3, 4, 5, 6]]).1,
+      Err(1002)
+    );
+    // A continuation that would pass the limit is refused before its payload arrives.
+    let mut c = Codec::default();
+    let first = masked(OP_BINARY, false, &vec![0; 10_000_000]);
+    assert_eq!(feed_all(&mut c, &[first]).1, Ok(()));
+    assert_eq!(
+      feed_all(&mut c, &[vec![0x80, 0xff, 0, 0, 0, 0, 0, 0x80, 0, 0]]).1,
+      Err(1009)
+    );
     // A length with the top bit set is a protocol error, not a huge message.
     assert_eq!(
       feed_all(&mut Codec::default(), &[vec![0x82, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 0]]).1,
@@ -838,6 +904,12 @@ mod tests {
     })
     .is_none());
     assert!(handshake(true, |n| if n == "sec-websocket-key" { None } else { good(n) }).is_none());
+    assert!(handshake(true, |n| if n == "sec-websocket-key" {
+      Some("!!!!!!!!!!!!!!!!!!!!!!==".into())
+    } else {
+      good(n)
+    })
+    .is_none());
     assert!(handshake(true, |n| if n == "upgrade" { Some("h2c".into()) } else { good(n) }).is_none());
   }
 }

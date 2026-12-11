@@ -21,11 +21,6 @@ const RUNS = Number(process.env.RUNS ?? 1)
 const CLIENTS = Math.min(Number(process.env.CLIENTS ?? 4), CONNS)
 const OPCODE = process.env.KIND === 'text' ? 1 : 2
 
-const mode = process.argv[2]
-if (mode === '--server') serve(process.argv[3])
-else if (mode === '--client') load(...process.argv.slice(3).map(Number))
-else main(process.argv.slice(2).length ? process.argv.slice(2) : ['express-ws', 'tokio', 'uv', 'fulmine'])
-
 function serve(target) {
   const echo = (ws) => ws.on('message', (data) => ws.send(data)) // express-ws and express-rs: a string stays text, a Buffer binary
   let listen
@@ -150,3 +145,8 @@ async function measure(target) {
   else server.kill('SIGKILL')
   await new Promise((resolve) => server.once('exit', resolve))
 }
+
+const mode = process.argv[2]
+if (mode === '--server') serve(process.argv[3])
+else if (mode === '--client') load(...process.argv.slice(3).map(Number))
+else main(process.argv.slice(2).length ? process.argv.slice(2) : ['express-ws', 'tokio', 'uv', 'fulmine'])

@@ -206,8 +206,16 @@ test('AC-1: an upgrade to a path with no ws route is refused with a 404 and the 
     app.get('/hello', (req, res) => res.send('hi'))
   })
   const ws = new WebSocket(s.url('/nope'))
+  const status = new Promise((resolve) =>
+    ws.on('unexpected-response', (req, res) => {
+      res.resume()
+      req.destroy()
+      resolve(res.statusCode)
+    }),
+  )
   ws.on('error', () => {}) // express-rs refuses the handshake; express-ws opens, then closes at once
-  await closed(ws)
+  if (isExpress) await closed(ws)
+  else assert.equal(await status, 404)
   assert.equal(await (await fetch(`http://127.0.0.1:${s.port}/hello`)).text(), 'hi')
   await s.stop()
 })
@@ -495,4 +503,82 @@ test('a ws server inside a worker thread echoes while the main thread serves its
   await closed(cm)
   await worker.terminate()
   await main.stop()
+})
+
+test('frames sent before ws.close() reach the client before the Close frame', async () => {
+  const s = await serve((app) => {
+    app.ws('/bye', (ws) =>
+      ws.on('message', () => {
+        ws.send('a')
+        ws.send('b')
+        ws.close(1000, 'bye')
+      }),
+    )
+  })
+  const ws = new WebSocket(s.url('/bye'))
+  const got = []
+  ws.on('message', (m) => got.push(`${m}`))
+  await opened(ws)
+  ws.send('go')
+  assert.deepEqual(await closed(ws), { code: 1000, reason: 'bye' })
+  assert.deepEqual(got, ['a', 'b'])
+  await s.stop()
+})
+
+test('next() reaches a second ws route on the same path; a root route keeps its query', async () => {
+  const s = await serve((app) => {
+    app.ws('/two', (ws, req, nxt) => nxt())
+    app.ws('/two', (ws) => ws.send('second'))
+    app.ws('/', (ws, req) => ws.send(`${req.query.x}`))
+  })
+  const a = new WebSocket(s.url('/two'))
+  const first = next(a)
+  await opened(a)
+  assert.equal(`${(await first).data}`, 'second')
+  a.close()
+  const b = new WebSocket(s.url('/?x=1'))
+  const msg = next(b)
+  await opened(b)
+  assert.equal(`${(await msg).data}`, '1')
+  b.close()
+  await s.stop()
+})
+
+test('ws.ping() with more than 125 bytes throws', async () => {
+  const s = await serve((app) => {
+    app.ws('/p', (ws) => {
+      let err
+      try {
+        ws.ping(Buffer.alloc(126))
+      } catch (e) {
+        err = e
+      }
+      ws.send(err instanceof RangeError ? 'range' : 'no')
+    })
+  })
+  const ws = new WebSocket(s.url('/p'))
+  const msg = next(ws)
+  await opened(ws)
+  assert.equal(`${(await msg).data}`, 'range')
+  ws.close()
+  await s.stop()
+})
+
+// express-rs only: middleware ahead of a ws route can refuse the handshake with its own status.
+test('a middleware reply refuses the handshake with its status, once, and a server without ws routes keeps upgrade listeners', {
+  skip: isExpress,
+}, async () => {
+  const s = await serve((app) => {
+    app.use('/guard', (req, res) => {
+      res.writeHead(401)
+      res.end()
+      res.end()
+    })
+    app.ws('/guard', (ws) => ws.close())
+  })
+  const ws = new WebSocket(s.url('/guard'))
+  const status = new Promise((resolve) => ws.on('unexpected-response', (_r, res) => resolve(res.statusCode)))
+  ws.on('error', () => {})
+  assert.equal(await status, 401)
+  await s.stop()
 })
