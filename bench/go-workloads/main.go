@@ -161,6 +161,9 @@ func buildWorkload(name string) (http.Handler, bool) {
 	case "api":
 		mux.HandleFunc("GET /api/items/{id}", handleAPI)
 		return corsMiddleware(compressMiddleware(mux)), true
+	case "dynamic-gzip", "dynamic-br":
+		mux.HandleFunc("GET /dyn/{id}", handleDynamic)
+		return compressMiddleware(mux), true
 	default:
 		return nil, false
 	}
@@ -222,6 +225,33 @@ func handleAPI(w http.ResponseWriter, r *http.Request) {
 		ID:    r.PathValue("id"),
 		Items: defaultItems,
 	})
+}
+
+type dynamicRow struct {
+	ID    int      `json:"id"`
+	Name  string   `json:"name"`
+	Score int64    `json:"score"`
+	Tags  []string `json:"tags"`
+}
+
+// handleDynamic builds the same fresh ~22 KB body per request as the JS dynamic route.
+func handleDynamic(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	n := hits.Add(1)
+	rows := make([]dynamicRow, 300)
+	for i := range rows {
+		rows[i] = dynamicRow{
+			ID:    i,
+			Name:  "row-" + id + "-" + strconv.FormatInt(n, 10) + "-" + strconv.Itoa(i),
+			Score: (int64(i)*7 + n) % 1000,
+			Tags:  []string{"alpha", "beta", "t" + strconv.FormatInt((int64(i)+n)%17, 10)},
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		ID   string       `json:"id"`
+		N    int64        `json:"n"`
+		Rows []dynamicRow `json:"rows"`
+	}{ID: id, N: n, Rows: rows})
 }
 
 type orderRequest struct {

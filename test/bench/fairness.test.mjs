@@ -242,6 +242,29 @@ async function testApi(target) {
   }
 }
 
+async function testDynamic(target, enc) {
+  const s = await boot(target, `dynamic-${enc}`)
+  try {
+    const get = async (id) => {
+      const r = await rawGet(s.port, `/dyn/${id}`, { 'accept-encoding': enc })
+      assert.equal(r.status, 200)
+      assert.equal(r.headers['content-encoding'], enc)
+      assert.match(String(r.headers.vary ?? ''), /accept-encoding/i)
+      const raw = enc === 'br' ? zlib.brotliDecompressSync(r.body) : zlib.gunzipSync(r.body)
+      assert.ok(raw.length >= 16 * 1024 && raw.length <= 32 * 1024, `${target} body is ${raw.length} bytes`)
+      return JSON.parse(raw.toString('utf8'))
+    }
+    const a = await get('7')
+    const b = await get('8')
+    assert.deepEqual([a.id, b.id], ['7', '8'])
+    assert.ok(b.n > a.n)
+    assert.equal(a.rows.length, 300)
+    assert.notEqual(a.rows[0].name, b.rows[0].name) // the rows carry :id and the hit counter
+  } finally {
+    await s.stop()
+  }
+}
+
 for (const target of TARGETS) {
   describe(`fairness: ${target}`, () => {
     test('hello: parses :id and ?q with strictly increasing n', () => testHello(target))
@@ -253,6 +276,8 @@ for (const target of TARGETS) {
       testStaticCompressed(target, 'gzip'))
     test('json-post: 201 valid + increasing id + 400 invalid schema', () => testJsonPost(target))
     test('api: cors + gzip + 40-item JSON', () => testApi(target))
+    test('dynamic-gzip: fresh 16-32 KB body per request, gzip', () => testDynamic(target, 'gzip'))
+    test('dynamic-br: fresh 16-32 KB body per request, br', () => testDynamic(target, 'br'))
   })
 }
 
