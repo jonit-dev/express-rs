@@ -388,6 +388,9 @@ export interface TlsSpec {
   key: string | Buffer
   ca?: string | Buffer
   requestCert?: boolean
+  /** `TLSv1.2` or `TLSv1.3` (lib/tls.js validates); `None` means the rustls default of both versions. */
+  minVersion?: string
+  maxVersion?: string
 }
 
 /** Starts a WebSocket hub for one server; `handler` receives the event buffer. */

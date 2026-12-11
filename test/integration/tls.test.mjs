@@ -306,3 +306,75 @@ test('EADDRINUSE sets err.code on both plain and TLS listen', async () => {
     await closeServer(blocker)
   }
 })
+
+test('minVersion and maxVersion limit the protocol versions the server accepts', async () => {
+  const cases = [
+    ['TLSv1.3 only', { minVersion: 'TLSv1.3' }, { ok: ['TLSv1.3'], refused: ['TLSv1.2'] }],
+    ['TLSv1.2 only', { maxVersion: 'TLSv1.2' }, { ok: ['TLSv1.2'], refused: ['TLSv1.3'] }],
+    ['both versions', { minVersion: 'TLSv1.2', maxVersion: 'TLSv1.3' }, { ok: ['TLSv1.2', 'TLSv1.3'], refused: [] }],
+  ]
+  for (const [label, opts, { ok, refused }] of cases) {
+    const server = await listenTls(makeInfoApp(), { key: c.ecPkcs8Key, cert: c.cert, ...opts })
+    try {
+      const { port } = server.address()
+      for (const ver of ok) {
+        const r = await httpsGet(port, '/info', { minVersion: ver, maxVersion: ver })
+        assert.equal(r.status, 200, `${label}: ${ver}`)
+      }
+      for (const ver of refused) {
+        await assert.rejects(httpsGet(port, '/info', { minVersion: ver, maxVersion: ver }), `${label}: ${ver} refused`)
+      }
+    } finally {
+      await closeServer(server)
+    }
+  }
+})
+
+test('TLS options the native listener cannot honor fail closed at listen time', { skip: isExpress }, async () => {
+  const base = { cert: c.cert, key: c.ecPkcs8Key }
+  const bad = [
+    ['ciphers', { ...base, ciphers: 'TLS_AES_128_GCM_SHA256' }, /ciphers/],
+    ['honorCipherOrder', { ...base, honorCipherOrder: true }, /honorCipherOrder/],
+    ['pfx', { pfx: Buffer.alloc(1) }, /pfx/],
+    [
+      'rejectUnauthorized false with requestCert',
+      { ...base, ca: c.ca, requestCert: true, rejectUnauthorized: false },
+      /rejectUnauthorized/,
+    ],
+    ['maxVersion below TLSv1.2', { ...base, maxVersion: 'TLSv1.1' }, /maxVersion/],
+    ['minVersion above maxVersion', { ...base, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.2' }, /minVersion/],
+    ['unknown version', { ...base, minVersion: 'TLSv9' }, /minVersion/],
+  ]
+  for (const [label, tls, re] of bad) {
+    const server = express().listen({ port: 0, host: '127.0.0.1', tls })
+    const err = await new Promise((resolve) => server.once('error', resolve))
+    assert.match(err.message, re, label)
+    assert.equal(server.listening, false, label)
+  }
+  const err = await new Promise((resolve) => {
+    express()
+      .listen({ port: 0, host: '127.0.0.1', tls: { ...base, ciphers: 'x' } })
+      .once('error', resolve)
+  })
+  assert.equal(err.code, 'ERR_RX_UNSUPPORTED_TLS_OPTION')
+  assert.match(err.message, /supported: .*minVersion/)
+})
+
+test('minVersion TLSv1 is raised to TLSv1.2 (rustls has no older version)', { skip: isExpress }, async () => {
+  const server = await listenTls(makeInfoApp(), { key: c.ecPkcs8Key, cert: c.cert, minVersion: 'TLSv1' })
+  try {
+    const r = await httpsGet(server.address().port, '/info', { minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' })
+    assert.equal(r.status, 200)
+  } finally {
+    await closeServer(server)
+  }
+})
+
+test('rejectUnauthorized false without requestCert changes nothing', async () => {
+  const server = await listenTls(makeInfoApp(), { key: c.ecPkcs8Key, cert: c.cert, rejectUnauthorized: false })
+  try {
+    assert.equal((await httpsGet(server.address().port, '/info')).status, 200)
+  } finally {
+    await closeServer(server)
+  }
+})
