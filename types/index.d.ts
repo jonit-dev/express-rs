@@ -1,4 +1,4 @@
-// express-rs is a drop-in for express: the public types are Express's own, plus the opt-in native middleware (RX-19).
+// express-rs is a drop-in for express: the public types are Express's own, the opt-in native middleware (RX-19), plus app.inject().
 import e = require('express')
 
 import type { Readable } from 'node:stream'
@@ -66,4 +66,58 @@ declare module 'express' {
   /** Parses multipart/form-data in Rust. Files go to `dest` or to `onFile`; `req.body` holds the text fields. */
   function multipart(options: MultipartOptions): RequestHandler
 }
-export = e
+import type lmr = require('light-my-request')
+
+declare function rs(): rs.Express
+
+declare namespace rs {
+  export import json = e.json
+  export import raw = e.raw
+  export import text = e.text
+  export import application = e.application
+  export import request = e.request
+  export import response = e.response
+  export import static = e.static
+  export import urlencoded = e.urlencoded
+  export import Router = e.Router
+  export import RouterOptions = e.RouterOptions
+  export import CookieOptions = e.CookieOptions
+  export import Errback = e.Errback
+  export import ErrorRequestHandler = e.ErrorRequestHandler
+  export import Handler = e.Handler
+  export import IRoute = e.IRoute
+  export import IRouter = e.IRouter
+  export import IRouterHandler = e.IRouterHandler
+  export import IRouterMatcher = e.IRouterMatcher
+  export import MediaType = e.MediaType
+  export import NextFunction = e.NextFunction
+  export import Locals = e.Locals
+  export import Request = e.Request
+  export import RequestHandler = e.RequestHandler
+  export import RequestParamHandler = e.RequestParamHandler
+  export import Response = e.Response
+  export import Send = e.Send
+  export import rateLimit = e.rateLimit
+  export import cache = e.cache
+  export import multipart = e.multipart
+  export import RateLimitOptions = e.RateLimitOptions
+  export import CacheOptions = e.CacheOptions
+  export import MultipartFile = e.MultipartFile
+  export import MultipartOptions = e.MultipartOptions
+
+  export type InjectOptions = lmr.InjectOptions
+  export type InjectResponse = lmr.Response
+  export type InjectChain = lmr.Chain
+  export type InjectPayload = lmr.InjectPayload
+  export type InjectCallback = lmr.CallbackFunc
+
+  export interface Application extends e.Application {
+    inject: lmr.BoundInjectFunction
+  }
+
+  export interface Express extends e.Express {
+    inject: lmr.BoundInjectFunction
+  }
+}
+
+export = rs

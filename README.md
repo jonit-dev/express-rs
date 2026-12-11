@@ -127,6 +127,8 @@ const server = app.listen(0, async () => {
   and in `req`/`res` events. The `http.server.*` `diagnostics_channel` messages are published while something subscribes.
 - **supertest:** `supertest(app)` runs the app on Node `http` with Express's own `req`/`res`. It tests your routes and
   middleware, not the Rust path. `supertest(app.listen(0))` tests the Rust path.
+- **`app.inject()`:** `await app.inject(opts)` dispatches through the app in memory without opening a port (`light-my-request`).
+  Native Rust fast paths (`express.static`, `cors` preflight, `compression`) do not run without the Rust server; `inject()` runs their JS fallbacks.
 
 ## Supported platforms
 
