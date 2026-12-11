@@ -202,6 +202,11 @@ impl Sender {
     queued < HIGH_WATER
   }
 
+  /// Bytes queued and not yet written to the peer.
+  pub fn queued(&self) -> usize {
+    self.shared.queued.load(Ordering::Acquire)
+  }
+
   /// Calls `cb` each time the queue falls under the high-water mark (at once if it already has).
   pub fn on_drain(&self, cb: DrainFn) {
     let mut slot = panic::lock(&self.shared.drain);

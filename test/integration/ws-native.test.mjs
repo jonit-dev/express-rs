@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import net from 'node:net'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { express as makeApp, isExpress } from './_target.mjs'
+import { isExpress, express as makeApp } from './_target.mjs'
 
 const require = createRequire(import.meta.url)
 const { WebSocket } = require('ws')
@@ -16,7 +16,11 @@ const MiB = 1024 * 1024
 // Real Express needs express-ws to grow `app.ws`; express-rs has it built in.
 function createApp() {
   const app = makeApp()
-  if (isExpress) app.wsInstance = require('express-ws')(app)
+  if (isExpress) {
+    // _target.mjs loads express-rs too, and that adds `Router.prototype.ws`: leave the router to express-ws here.
+    delete require('express').Router.prototype.ws
+    app.wsInstance = require('express-ws')(app)
+  }
   return app
 }
 
@@ -26,7 +30,8 @@ const listen = (app) =>
   })
 const closeServer = (server) => new Promise((resolve) => server.close(() => resolve()))
 const opened = (ws) => new Promise((resolve, reject) => ws.once('open', resolve).once('error', reject))
-const closed = (ws) => new Promise((resolve) => ws.once('close', (code, reason) => resolve({ code, reason: `${reason}` })))
+const closed = (ws) =>
+  new Promise((resolve) => ws.once('close', (code, reason) => resolve({ code, reason: `${reason}` })))
 const next = (ws) => new Promise((resolve) => ws.once('message', (data, isBinary) => resolve({ data, isBinary })))
 
 // Starts an app with the given ws routes; returns the port and a stop function.
@@ -55,11 +60,25 @@ function frame(opcode, payload = Buffer.alloc(0), { fin = true, mask = true, rsv
   return Buffer.concat([Buffer.from(head), key, p.map((b, i) => b ^ key[i & 3])])
 }
 
+// The first complete server frame in `buf`: { frame: { fin, opcode, payload }, rest }, or null.
+function parseFrame(buf) {
+  if (buf.length < 2) return null
+  let len = buf[1] & 127
+  let at = 2
+  if (len === 126) [len, at] = [buf.length >= 4 ? buf.readUInt16BE(2) : -1, 4]
+  else if (len === 127) [len, at] = [buf.length >= 10 ? Number(buf.readBigUInt64BE(2)) : -1, 10]
+  if (len < 0 || buf.length < at + len) return null
+  const frame = { fin: !!(buf[0] & 0x80), opcode: buf[0] & 15, payload: buf.subarray(at, at + len) }
+  return { frame, rest: buf.subarray(at + len) }
+}
+
 async function raw(port, path = '/') {
   const socket = net.connect({ port, host: '127.0.0.1' })
   let buf = Buffer.alloc(0)
   const waiters = []
-  const wake = () => waiters.splice(0).forEach((w) => w())
+  const wake = () => {
+    for (const w of waiters.splice(0)) w()
+  }
   socket.on('data', (c) => {
     buf = Buffer.concat([buf, c])
     wake()
@@ -87,20 +106,13 @@ async function raw(port, path = '/') {
     head,
     socket,
     send: (...f) => socket.write(Buffer.concat(f)),
-    // The next server frame: { fin, opcode, payload }.
-    async frame() {
-      return until(() => {
-        if (buf.length < 2) return undefined
-        let len = buf[1] & 127
-        let at = 2
-        if (len === 126) [len, at] = [buf.length >= 4 ? buf.readUInt16BE(2) : -1, 4]
-        else if (len === 127) [len, at] = [buf.length >= 10 ? Number(buf.readBigUInt64BE(2)) : -1, 10]
-        if (len < 0 || buf.length < at + len) return undefined
-        const out = { fin: !!(buf[0] & 0x80), opcode: buf[0] & 15, payload: buf.subarray(at, at + len) }
-        buf = buf.subarray(at + len)
-        return out
-      })
-    },
+    frame: () =>
+      until(() => {
+        const got = parseFrame(buf)
+        if (!got) return undefined
+        buf = got.rest
+        return got.frame
+      }),
     ended: () => until(() => (socket.destroyed || socket.readableEnded ? true : undefined)),
   }
 }
@@ -151,20 +163,30 @@ test('AC-1: the handler gets text as a string and binary as a Buffer, with isBin
   await closed(ws)
   await s.stop()
   // ws@7 (express-ws) does not pass isBinary; express-rs passes it as a bonus.
-  assert.deepEqual(seen.map((x) => x.slice(0, 2)), [['string', false], ['object', true]])
+  assert.deepEqual(
+    seen.map((x) => x.slice(0, 2)),
+    [
+      ['string', false],
+      ['object', true],
+    ],
+  )
 })
 
 test('AC-1: a route chain runs middleware with (ws, req, next); a plain GET on the same path is a normal route', async () => {
   const order = []
   const s = await serve((app) => {
-    app.ws('/chain', (ws, req, nxt) => {
-      order.push('first')
-      req.tag = 'mw'
-      nxt()
-    }, (ws, req) => {
-      order.push(`second ${req.tag}`)
-      ws.send('ok')
-    })
+    app.ws(
+      '/chain',
+      (ws, req, nxt) => {
+        order.push('first')
+        req.tag = 'mw'
+        nxt()
+      },
+      (ws, req) => {
+        order.push(`second ${req.tag}`)
+        ws.send('ok')
+      },
+    )
     app.get('/chain', (req, res) => res.send('plain'))
   })
   const ws = new WebSocket(s.url('/chain'))
@@ -227,7 +249,10 @@ test('AC-2: ping gets a pong; ws.ping reaches the client; client close codes rea
   ws.close(4001, 'because')
   await closed(ws)
   await sleep(50)
-  assert.deepEqual(events, [['pong', 'srv'], ['close', 4001, 'because']])
+  assert.deepEqual(events, [
+    ['pong', 'srv'],
+    ['close', 4001, 'because'],
+  ])
   await s.stop()
 })
 
@@ -251,7 +276,12 @@ test('AC-2: ws.close(code, reason) from the server reaches the client; the serve
 test('AC-2: fragmented messages are joined, a ping between fragments is answered, text is checked as UTF-8', async () => {
   const got = []
   const s = await serve((app) => {
-    app.ws('/f', (ws) => ws.on('message', (m) => (got.push(m), ws.send(m))))
+    app.ws('/f', (ws) =>
+      ws.on('message', (m) => {
+        got.push(m)
+        ws.send(m)
+      }),
+    )
   })
   const c = await raw(s.port, '/f')
   assert.match(c.head, /^HTTP\/1\.1 101/)
@@ -279,7 +309,12 @@ test('AC-2: protocol errors close the connection with the right code', async () 
     'continuation with nothing to continue': [frame(0, 'x'), 1002],
     'a message over the size limit': [Buffer.from([0x82, 0xff, 0, 0, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4]), 1009],
   }
-  const s = await serve((app) => app.ws('/e', (ws) => (ws.on('error', () => {}), ws.on('message', () => ws.send('no')))))
+  const s = await serve((app) =>
+    app.ws('/e', (ws) => {
+      ws.on('error', () => {})
+      ws.on('message', () => ws.send('no'))
+    }),
+  )
   for (const [name, [bytes, code]] of Object.entries(cases)) {
     const c = await raw(s.port, '/e')
     c.send(bytes)
@@ -301,7 +336,10 @@ test('AC-2: a client that drops makes the server ws emit close with code 1006', 
   const s = await serve((app) =>
     app.ws('/d', (ws) => {
       ws.on('error', () => {})
-      ws.on('close', (code) => (codes.push(code), done()))
+      ws.on('close', (code) => {
+        codes.push(code)
+        done()
+      })
     }),
   )
   const ws = new WebSocket(s.url('/d'))
@@ -320,7 +358,10 @@ test('AC-3: 256 MiB sent to a reader that stalls keeps RSS growth under 64 MiB; 
     app.ws('/big', (ws) => {
       let sent = 0
       const pump = () => {
-        while (sent < frames && ws.bufferedAmount < 4 * MiB) (ws.send(block), sent++)
+        while (sent < frames && ws.bufferedAmount < 4 * MiB) {
+          ws.send(block)
+          sent++
+        }
         peakBuffered = Math.max(peakBuffered, ws.bufferedAmount)
         if (sent < frames) setTimeout(pump, 5)
         else ws.close()
@@ -361,7 +402,9 @@ test('AC-3: 256 MiB sent to a reader that stalls keeps RSS growth under 64 MiB; 
   socket.destroy()
   clearInterval(timer)
   const growth = peak - base
-  t.diagnostic(`peak RSS growth ${(growth / MiB).toFixed(1)} MiB, peak bufferedAmount ${(peakBuffered / MiB).toFixed(1)} MiB`)
+  t.diagnostic(
+    `peak RSS growth ${(growth / MiB).toFixed(1)} MiB, peak bufferedAmount ${(peakBuffered / MiB).toFixed(1)} MiB`,
+  )
   assert.ok(growth < 64 * MiB, `RSS grew ${(growth / MiB).toFixed(0)} MiB`)
   assert.ok(peakBuffered > 0, 'bufferedAmount reports the queued bytes')
   await s.stop()
@@ -403,4 +446,53 @@ test('AC-5: the open handler runs in the AsyncLocalStorage context active at lis
   await closed(ws)
   assert.deepEqual(seen, [42, 42])
   await closeServer(server)
+})
+
+test('two servers in one process each echo on their own ws route (connection ids overlap)', async () => {
+  const a = await serve((app) => app.ws('/a', (ws) => ws.on('message', (m) => ws.send(`a:${m}`))))
+  const b = await serve((app) => app.ws('/a', (ws) => ws.on('message', (m) => ws.send(`b:${m}`))))
+  const ca = [new WebSocket(a.url('/a')), new WebSocket(a.url('/a'))]
+  const cb = [new WebSocket(b.url('/a')), new WebSocket(b.url('/a'))]
+  await Promise.all([...ca, ...cb].map(opened))
+  for (const c of [...ca, ...cb]) c.send('x')
+  const got = await Promise.all([...ca, ...cb].map((c) => next(c)))
+  assert.deepEqual(
+    got.map((m) => `${m.data}`),
+    ['a:x', 'a:x', 'b:x', 'b:x'],
+  )
+  for (const c of [...ca, ...cb]) c.close()
+  await Promise.all([...ca, ...cb].map(closed))
+  await a.stop()
+  await b.stop()
+})
+
+test('a ws server inside a worker thread echoes while the main thread serves its own', async () => {
+  const lib = isExpress ? 'express' : new URL('../../lib/express.js', import.meta.url).pathname
+  const code = `
+    const { parentPort } = require('node:worker_threads')
+    const express = require(${JSON.stringify(lib)})
+    const app = express()
+    if (${isExpress}) require('express-ws')(app)
+    app.ws('/w', (ws) => ws.on('message', (m) => ws.send('worker:' + m)))
+    const server = app.listen(0, '127.0.0.1', () => parentPort.postMessage(server.address().port))
+    parentPort.on('message', () => server.closeAllConnections?.() ?? process.exit(0))
+  `
+  const { Worker } = await import('node:worker_threads')
+  const worker = new Worker(code, { eval: true })
+  const port = await new Promise((resolve, reject) => worker.once('message', resolve).once('error', reject))
+  const main = await serve((app) => app.ws('/w', (ws) => ws.on('message', (m) => ws.send(`main:${m}`))))
+  const [cw, cm] = [new WebSocket(`ws://127.0.0.1:${port}/w`), new WebSocket(main.url('/w'))]
+  await Promise.all([cw, cm].map(opened))
+  const replies = [next(cw), next(cm)] // both listeners first: the replies may come in either order
+  cw.send('x')
+  cm.send('x')
+  assert.deepEqual(
+    (await Promise.all(replies)).map((m) => `${m.data}`),
+    ['worker:x', 'main:x'],
+  )
+  cw.terminate()
+  cm.close()
+  await closed(cm)
+  await worker.terminate()
+  await main.stop()
 })

@@ -102,6 +102,12 @@ export declare class Request {
    * Null when the client has gone already.
    */
   upgrade(sink: ReadSink): RawSocket | null
+  /**
+   * RX-33: answers the WebSocket handshake in Rust and takes the connection over for the native framing. Returns
+   * the connection id (its events and frames use it), or null when the client has gone already. Throws
+   * `EBADHANDSHAKE` for a request that is not a valid handshake: the reply slot stays free for a 400.
+   */
+  upgradeWs(queue: WsQueue): number | null
   /** `socket.destroy()`: abort the connection without a response. */
   destroy(): void
 }
@@ -209,6 +215,19 @@ export declare class UvServer {
    * Applies to open connections too.
    */
   setTimeoutMs(name: string, ms: number): void
+}
+
+/**
+ * One server's WebSocket hub, as JS holds it: its own event queue and wake function (so each isolate's server wakes
+ * its own thread), the `take()` for the `setImmediate` pull loop of `lib/batch.js` `drive`, and the send side.
+ */
+export declare class WsQueue {
+  /** Every queued event, as one buffer (empty: JS is idle again and the next event wakes it). */
+  take(): Buffer
+  /** Frames for the peers: one buffer of records, written in order. Unknown connections are skipped. */
+  flush(records: Uint8Array): void
+  /** Bytes queued for the peer and not yet written to its socket. */
+  buffered(id: number): number
 }
 
 export declare function abortWatchCount(): number
@@ -325,3 +344,6 @@ export interface TlsSpec {
   ca?: string | Buffer
   requestCert?: boolean
 }
+
+/** Starts a WebSocket hub for one server; `handler` receives the event buffer. */
+export declare function wsInit(handler: (batch: Buffer) => void): WsQueue

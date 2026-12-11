@@ -11,3 +11,4 @@ mod upgrade;
 mod upload;
 #[cfg(unix)]
 mod uv;
+mod ws;
