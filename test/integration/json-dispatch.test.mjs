@@ -179,3 +179,52 @@ test('a JSON handler sees the listen context, including after a request from ano
     await s.close()
   }
 })
+
+test('dynamic GET preserves decoded params, repeated queries, conditional requests and errors', async () => {
+  const app = express()
+  let calls = 0
+  function read(id) {
+    calls++
+    if (id === 'oops') throw new Error('oops')
+    return id
+  }
+  app.get('/events/:name', (req, res) => res.json({ name: read(req.params.name), tags: req.query.tag }))
+  app.use((err, req, res, _next) => res.status(err.status || 409).send(err.message))
+  const s = await start(app)
+  try {
+    const before = native.replyFrameCount()
+    const url = `${s.base}/events/%E9%9B%AA?tag=a+b&tag=c`
+    const r = await fetch(url)
+    assert.deepEqual(await r.json(), { name: '雪', tags: ['a b', 'c'] })
+    if (!isExpress && process.env.LANE === 'uv') assert.equal(native.replyFrameCount(), before)
+    const cached = await fetch(url, { headers: { 'if-none-match': r.headers.get('etag'), 'cache-control': 'private' } })
+    assert.equal(cached.status, 304)
+    assert.equal((await fetch(`${s.base}/events/oops`)).status, 409)
+    assert.equal((await fetch(`${s.base}/events/%zz`)).status, 400)
+    assert.equal((await fetch(`${s.base}/other`)).status, 404)
+    assert.equal(calls, 3)
+  } finally {
+    await s.close()
+  }
+})
+
+test('GET switches to the router for a late param callback or query parser', async () => {
+  const app = express()
+  let calls = 0
+  app.get('/labels/:id', (req, res) => res.json({ id: req.params.id, tag: req.query.tag, n: ++calls }))
+  const s = await start(app)
+  try {
+    const read = async () => (await fetch(`${s.base}/labels/7?tag=x`)).json()
+    assert.deepEqual(await read(), { id: '7', tag: 'x', n: 1 })
+    app.set('query parser', () => ({ tag: 'custom' }))
+    assert.deepEqual(await read(), { id: '7', tag: 'custom', n: 2 })
+    app.set('query parser', 'simple')
+    app.param('id', (req, _res, next, id) => {
+      req.params.id = Number(id)
+      next()
+    })
+    assert.deepEqual(await read(), { id: 7, tag: 'x', n: 3 })
+  } finally {
+    await s.close()
+  }
+})

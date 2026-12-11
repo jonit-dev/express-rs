@@ -319,7 +319,7 @@ impl JsonRoute {
 
 impl Native {
   pub(crate) fn set_json_route(&mut self, method: String, path: String, limit: u32, source: String) -> bool {
-    if !crate::lower::analyzer::json::accepts(&source) {
+    if !crate::lower::analyzer::json::accepts(&source, method == "GET") {
       return false;
     }
     self.json = Some(JsonRoute { method, path, limit });

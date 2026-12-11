@@ -2,7 +2,7 @@
 //! request cannot escape, and that each exit is a single JSON reply with an ordinary status.
 use super::*;
 
-pub(crate) fn accepts(src: &str) -> bool {
+pub(crate) fn accepts(src: &str, get: bool) -> bool {
   let allocator = Allocator::default();
   let text = format!("(\n{src}\n)");
   let parsed = Parser::new(&allocator, &text, SourceType::script()).parse();
@@ -19,6 +19,7 @@ pub(crate) fn accepts(src: &str) -> bool {
     return false;
   };
   let mut c = Compiler::new(&[]);
+  c.json_get = get;
   if f.r#async || c.bind_params(&f.params).is_err() {
     return false;
   }
@@ -98,7 +99,15 @@ impl Compiler<'_> {
       }
       Expression::BinaryExpression(b) => self.json_value(&b.left) && self.json_value(&b.right),
       Expression::StaticMemberExpression(m) => {
-        (self.is_ident(&m.object, &self.req) && m.property.name == "body") || self.json_value(&m.object)
+        if self.is_ident(&m.object, &self.req) {
+          if self.json_get {
+            matches!(m.property.name.as_str(), "params" | "query")
+          } else {
+            m.property.name == "body"
+          }
+        } else {
+          self.json_value(&m.object)
+        }
       }
       Expression::CallExpression(c) => {
         self.json_value(&c.callee)
@@ -124,7 +133,11 @@ impl Compiler<'_> {
 #[cfg(test)]
 #[test]
 fn only_body_reads_and_terminal_json() {
-  assert!(accepts("(a,b)=>b.json({ value: a.body.x, n: ++counter })"));
+  assert!(accepts("(a,b)=>b.json({ value: a.body.x, n: ++counter })", false));
+  let get = "(a,b)=>b.json({ value: a.params.x, q: a.query.q })";
+  assert!(accepts(get, true));
+  assert!(!accepts(get, false));
+  assert!(!accepts("(a,b)=>b.json({ value: a.body })", true));
   for bad in [
     "a",
     "b",
@@ -134,6 +147,6 @@ fn only_body_reads_and_terminal_json() {
     "a.body.map(x => b)",
     "++a.x",
   ] {
-    assert!(!accepts(&format!("(a,b)=>b.json({{value:{bad}}})")), "{bad}");
+    assert!(!accepts(&format!("(a,b)=>b.json({{value:{bad}}})"), false), "{bad}");
   }
 }

@@ -231,7 +231,7 @@ impl Conn {
       queue: server.queue().clone(),
     });
     let conn = Box::into_raw(Box::new(Conn {
-      direct: Cell::new(server.native.json.is_some()),
+      direct: Cell::new(server.native.json.as_ref().is_some_and(|route| route.method != "GET")),
       tcp,
       io: io.clone(),
       fut: RefCell::new(Some(fut)),

@@ -1,0 +1,73 @@
+{
+  "suite": "workloads",
+  "date": "2026-12-11",
+  "recordedAt": "2026-12-11T21:06:48.034Z",
+  "commit": "73eb242",
+  "dirty": true,
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "load": 23.5,
+  "node": "v24.22.1",
+  "source": "bench/workloads.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 8,
+    "runs": 3,
+    "flags": "-c 100 -z 8s -w",
+    "aggregate": "median"
+  },
+  "lane": "auto",
+  "workloads": [],
+  "equalCore": {
+    "cores": 4,
+    "workers": 4,
+    "fulmineCluster": {
+      "rps": 159326.1416930862,
+      "p99Ms": 2.5172049999999997,
+      "rssMb": 397.890625,
+      "errors": 0
+    },
+    "expressRs": {
+      "rps": 306615.6558940872,
+      "p99Ms": 1.901519,
+      "rssMb": 160.85546875,
+      "errors": 0
+    },
+    "go": {
+      "rps": 125714.98226836526,
+      "p99Ms": 3.977756,
+      "rssMb": 18.72265625,
+      "errors": 0
+    },
+    "goRpsPerGib": 6875741.354424858,
+    "fulmineRpsPerGib": 410037.2284311053,
+    "expressRsRpsPerGib": 1951903.9922946065,
+    "pass": true
+  },
+  "equalCoreHello": {
+    "cores": 4,
+    "workers": 4,
+    "fulmineCluster": {
+      "rps": 263756.81317740196,
+      "p99Ms": 1.9338179999999998,
+      "rssMb": 394.58203125,
+      "errors": 0
+    },
+    "expressRs": {
+      "rps": 98772.85001492176,
+      "p99Ms": 2.800652,
+      "rssMb": 208.10546875,
+      "errors": 0
+    },
+    "go": {
+      "rps": 132233.46842321783,
+      "p99Ms": 4.637931,
+      "rssMb": 17.08203125,
+      "errors": 0
+    },
+    "goRpsPerGib": 7926871.791981709,
+    "fulmineRpsPerGib": 684488.7889041693,
+    "expressRsRpsPerGib": 486019.8966553102,
+    "pass": false
+  }
+}

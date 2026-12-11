@@ -9,7 +9,20 @@ impl Server {
     if self.bypass_tier0.get() {
       return None;
     }
-    let text = route.text(parts, body)?;
+    let text = if route.method == "GET" {
+      // Express evaluates freshness after the handler, so validators need the full reply path.
+      if self.native.lowered.len() != 0
+        || parts.method != hyper::Method::GET
+        || parts.uri.authority().is_some()
+        || parts.headers.contains_key(header::IF_NONE_MATCH)
+        || parts.headers.contains_key(header::IF_MODIFIED_SINCE)
+      {
+        return None;
+      }
+      parts.uri.path_and_query()?.as_str()
+    } else {
+      route.text(parts, body)?
+    };
     match self.json_frame(text) {
       Ok(Some(frame)) => self.json_response(frame),
       Ok(None) => return None,
