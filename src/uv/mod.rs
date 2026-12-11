@@ -63,7 +63,7 @@ use crate::{
   },
   panic,
   raw_stream::StreamHandoff,
-  request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
+  request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody, DISPATCH_STRIDE},
   server::{
     bind, build, build_parts, guarded, left, plain, run_stages, runtime, stream_or_handoff, ListenInfo, Native, Notify,
     ResBody, StreamFlags, JS_DISPATCHES,
@@ -268,15 +268,15 @@ impl Server {
     unsafe {
       let mut scope = ptr::null_mut();
       sys::napi_open_handle_scope(env, &mut scope);
-      let (mut arg, mut func, mut recv) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-      let ok = <Request as ToNapiValue>::to_napi_value(env, request)
-        .map(|v| arg = v)
-        .is_ok()
+      // RX-27: the method code, the url and the header-name bloom ride along as arguments (no getter calls).
+      // The upgrade entry (RX-18) takes the same arguments.
+      let (mut args, mut func, mut recv) = ([ptr::null_mut(); DISPATCH_STRIDE], ptr::null_mut(), ptr::null_mut());
+      let ok = request.into_dispatch_values(env).map(|v| args = v).is_ok()
         && sys::napi_get_reference_value(env, handler, &mut func) == sys::Status::napi_ok
         && sys::napi_get_global(env, &mut recv) == sys::Status::napi_ok;
       if ok {
         let mut out: napi_value = ptr::null_mut();
-        let st = sys::napi_make_callback(env, self.ctx, recv, func, 1, &arg, &mut out);
+        let st = sys::napi_make_callback(env, self.ctx, recv, func, DISPATCH_STRIDE, args.as_ptr(), &mut out);
         if st == sys::Status::napi_pending_exception {
           let mut err = ptr::null_mut();
           sys::napi_get_and_clear_last_exception(env, &mut err);
@@ -620,6 +620,8 @@ pub struct UvServer {
   /// Filled by `addCors` / `setTier0` before `listen()`, which hands it to the `Server`.
   tier0: Tier0,
   native: Native,
+  /// RX-25: see `RustServer::lowering`.
+  lowering: Arc<std::sync::atomic::AtomicBool>,
   timeouts: Arc<Timeouts>,
 }
 
@@ -633,6 +635,7 @@ impl UvServer {
       server: None,
       tier0: Tier0::default(),
       native: Native::default(),
+      lowering: Arc::new(std::sync::atomic::AtomicBool::new(true)),
       timeouts: Arc::default(),
     }
   }
@@ -731,6 +734,18 @@ impl UvServer {
     self.native.powered_by = on;
   }
 
+  /// RX-25: see `RustServer::set_lowered`.
+  #[napi(catch_unwind)]
+  pub fn set_lowered(&mut self, spec: crate::lower::LowerSpec) -> u32 {
+    self.native.set_lowered(&spec, self.lowering.clone())
+  }
+
+  /// RX-25: see `RustServer::set_lowering`.
+  #[napi(catch_unwind)]
+  pub fn set_lowering(&self, on: bool) {
+    self.lowering.store(on, std::sync::atomic::Ordering::Relaxed);
+  }
+
   /// Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).
   /// `paths`: the route paths when the app holds only simple routes, which enables the native 404.
   #[napi(catch_unwind)]
@@ -773,12 +788,12 @@ impl UvServer {
 
   /// Binds synchronously (like the Tokio lane) and adopts the socket into libuv.
   #[napi(catch_unwind)]
-  pub fn listen(&mut self, env: Env, port: u32, host: Option<String>) -> Result<ListenInfo> {
+  pub fn listen(&mut self, env: Env, port: u32, host: Option<String>, reuse_port: Option<bool>) -> Result<ListenInfo> {
     if self.server.is_some() || self.handler.is_null() {
       return Err(Error::from_reason("already listening or no handler"));
     }
     let port = u16::try_from(port).map_err(|_| Error::from_reason(format!("port out of range: {port}")))?;
-    let std_listener = bind(host.as_deref(), port)?;
+    let std_listener = bind(host.as_deref(), port, reuse_port.unwrap_or(false))?;
     let local = std_listener.local_addr()?;
     // The server gets its own reference to the dispatch and deletes it when it finishes.
     let mut value = ptr::null_mut();

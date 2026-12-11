@@ -15,7 +15,7 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
  * It is not a `RustServer` method: requests still in flight after `close()` must drain.
  */
 export declare class BatchQueue {
-  take(): Array<Request>
+  take(): any[]
 }
 
 /** The counter the JS layer owns. `addRateLimit` hands the same one to the server. */
@@ -68,6 +68,17 @@ export declare class Request {
    * A plain copy (napi_create_buffer_copy): no finalizer for V8 to track (RX-06).
    */
   takeBody(): Buffer | null
+  /**
+   * The buffered body as text, once, for `express.json()`'s default type: one FFI call in place of
+   * `header('content-type')` + `takeBody()` + `toString()`. None, with nothing consumed, when there is no buffered
+   * body, it is over `limit` bytes, it is not a plain utf-8 `application/json` body, or it is not valid utf-8.
+   */
+  takeJson(limit: number): string | null
+  /**
+   * True when the request carries `if-none-match` or `if-modified-since`: with neither, `req.fresh` is false and
+   * JS skips reading them one by one (RX-30).
+   */
+  get conditional(): boolean
   /** True when the request has no body left to read. */
   get bodyEmpty(): boolean
   /** Streams the body into `sink` chunk by chunk, then `null` (see `upload.rs`). */
@@ -108,6 +119,12 @@ export declare class Request {
   upgrade(sink: ReadSink): RawSocket | null
   /** RX-18, libuv lane: as `upgrade`, but `sink` is called on the loop thread by the lane itself (no thread hop). */
   upgradeLocal(sink: (arg?: unknown) => unknown): RawSocket | null
+  /**
+   * RX-33: answers the WebSocket handshake in Rust and takes the connection over for the native framing. Returns
+   * the connection id (its events and frames use it), or null when the client has gone already. Throws
+   * `EBADHANDSHAKE` for a request that is not a valid handshake: the reply slot stays free for a 400.
+   */
+  upgradeWs(queue: WsQueue): number | null
   /** `socket.destroy()`: abort the connection without a response. */
   destroy(): void
 }
@@ -133,7 +150,7 @@ export declare class RustServer {
   closeAllConnections(): void
   addRoute(method: string, path: string, handler: (batch: Request[]) => void): BatchQueue
   /** Handler for every request no route matched (the Express shim's single entry point). */
-  setFallback(handler: (batch: Request[]) => void): BatchQueue
+  setFallback(handler: (batch: any[]) => void): BatchQueue
   /** Registers the shared weak abort handler notified with the watched request id on disconnect. */
   setAbortHandler(handler: (id: number) => void): void
   /** RX-18: the JS entry for `Connection: upgrade` requests. Call it once the server listens. */
@@ -152,10 +169,14 @@ export declare class RustServer {
   addCache(cache: ResponseCache): void
   /** `ext\ttype` lines; native stages use them for Content-Type. */
   setMimeTypes(table: string): void
+  /** RX-25: the router's layers; routes the analyzer proves answer in Rust. Returns how many lowered. */
+  setLowered(spec: LowerSpec): number
+  /** RX-25: stops (false) or resumes lowered routes; JS calls it when an app setting they copied changes. */
+  setLowering(on: boolean): void
   /** Mirrors `app.enabled('x-powered-by')` on native responses. */
   setPoweredBy(on: boolean): void
   /** Binds synchronously and returns the bound address. */
-  listen(port: number, host?: string | undefined | null): ListenInfo
+  listen(port: number, host?: string | undefined | null, reusePort?: boolean | undefined | null): ListenInfo
   /** Validates TLS credentials, binds synchronously, and serves HTTPS / HTTP/2 via ALPN. */
   listenTls(port: number, host: string | undefined | null, tls: TlsSpec): ListenInfo
   /** `server.ref()` / `server.unref()`: whether the handlers keep the Node event loop alive. */
@@ -193,13 +214,17 @@ export declare class UvServer {
   setMimeTypes(table: string): void
   /** Mirrors `app.enabled('x-powered-by')` on native static responses. */
   setPoweredBy(on: boolean): void
+  /** RX-25: see `RustServer::set_lowered`. */
+  setLowered(spec: LowerSpec): number
+  /** RX-25: see `RustServer::set_lowering`. */
+  setLowering(on: boolean): void
   /**
    * Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).
    * `paths`: the route paths when the app holds only simple routes, which enables the native 404.
    */
   setTier0(router: object, settings: object, paths?: Array<string> | undefined | null): void
   /** Binds synchronously (like the Tokio lane) and adopts the socket into libuv. */
-  listen(port: number, host?: string | undefined | null): ListenInfo
+  listen(port: number, host?: string | undefined | null, reusePort?: boolean | undefined | null): ListenInfo
   /** `server.ref()` / `server.unref()`: whether the listener keeps the event loop alive. */
   setRef(on: boolean): void
   /** Stops accepting; idle connections close now, busy ones after their response. */
@@ -215,6 +240,21 @@ export declare class UvServer {
    * Applies to open connections too.
    */
   setTimeoutMs(name: string, ms: number): void
+}
+
+/**
+ * One server's WebSocket hub, as JS holds it: its own event queue and wake function (so each isolate's server wakes
+ * its own thread), the `take()` for the `setImmediate` pull loop of `lib/batch.js` `drive`, and the send side.
+ */
+export declare class WsQueue {
+  /** Every queued event, as one buffer (empty: JS is idle again and the next event wakes it). */
+  take(): Buffer
+  /** Frames for the peers: one buffer of records, written in order. Unknown connections are skipped. */
+  flush(records: Uint8Array): void
+  /** The server is closed: drops the wake function, which holds the JS hub that holds this queue (a cycle V8 cannot see). */
+  close(): void
+  /** Bytes queued for the peer and not yet written to its socket. */
+  buffered(id: number): number
 }
 
 export declare function abortWatchCount(): number
@@ -280,6 +320,16 @@ export declare function jsDispatchCount(): number
 
 export declare function jsEntryCount(): number
 
+/** One router layer as JS describes it at `listen()`. */
+export interface LayerSpec {
+  /** The route path when it is a plain string; None for a regexp, an array or a non-route layer. */
+  path?: string
+  /** Lower-case verbs the route handles; `*` for `all`. Empty for a non-route layer (middleware, mounted router). */
+  methods: Array<string>
+  /** `handler.toString()` when the route has exactly one plain function handler. */
+  source?: string
+}
+
 export interface ListenInfo {
   address: string
   family: string
@@ -287,6 +337,17 @@ export interface ListenInfo {
 }
 
 export declare function liveRequestCount(): number
+
+export declare function loweredCount(): number
+
+export declare function loweredDeoptCount(): number
+
+export interface LowerSpec {
+  /** `weak`, `strong` or `off`: the app's `etag` setting, when it is one of Express's own functions. */
+  etag: string
+  caseSensitive: boolean
+  layers: Array<LayerSpec>
+}
 
 export interface MultipartSpec {
   /** Directory for the files. JS has created it. */
@@ -300,6 +361,9 @@ export interface Parsed {
   fields: Array<Field>
   files: Array<StoredFile>
 }
+
+/** How many Tokio runtimes this process built: 0 before a lane needs one, then 1 however many isolates run (RX-28). */
+export declare function runtimeInitCount(): number
 
 export interface StaticSpec {
   /** Mount path without a trailing slash; "" for the root. */
@@ -331,3 +395,6 @@ export interface TlsSpec {
   ca?: string | Buffer
   requestCert?: boolean
 }
+
+/** Starts a WebSocket hub for one server; `handler` receives the event buffer. */
+export declare function wsInit(handler: (batch: Buffer) => void): WsQueue

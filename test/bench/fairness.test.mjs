@@ -19,7 +19,7 @@ const TLS_APP = path.join(ROOT, 'bench', 'tls-app.mjs')
 const GO_DIR = path.join(ROOT, 'bench', 'go-workloads')
 const PUBLIC_CSS = fs.readFileSync(path.join(ROOT, 'bench', 'public', 'app.css'))
 const TARGETS = ['express', 'express-rs', 'fulmine', 'go']
-const TLS_TARGETS = ['express', 'express-rs', 'go']
+const TLS_TARGETS = ['express', 'express-rs', 'fulmine', 'go']
 
 const children = new Set()
 let tmpDir = ''
@@ -157,6 +157,36 @@ async function testRoutes1000(target) {
   }
 }
 
+async function testHelloPure(target) {
+  const s = await boot(target, 'hello-pure')
+  try {
+    const a = await json(await fetch(`${s.base}/users/42?q=x`))
+    const b = await json(await fetch(`${s.base}/users/43?q=y`))
+    assert.deepEqual([a.status, b.status], [200, 200])
+    assert.deepEqual([a.body.id, a.body.q, b.body.id, b.body.q], ['42', 'x', '43', 'y'])
+    for (const { body } of [a, b]) assert.ok(body.n >= 0 && body.n < 1, `n is ${body.n}`)
+    assert.notEqual(a.body.n, b.body.n) // a random per-request value, not a counter or a cached body
+  } finally {
+    await s.stop()
+  }
+}
+
+async function testRoutesPure(target) {
+  const s = await boot(target, 'routes-pure')
+  try {
+    const first = await json(await fetch(`${s.base}/r0/1`))
+    const a = await json(await fetch(`${s.base}/r987/42`))
+    const b = await json(await fetch(`${s.base}/r987/42`))
+    const miss = await fetch(`${s.base}/r1000/1`)
+    assert.deepEqual([first.status, first.body.route, first.body.id], [200, 0, '1'])
+    assert.deepEqual([a.status, a.body.route, a.body.id], [200, 987, '42'])
+    assert.ok(a.body.n >= 0 && a.body.n < 1 && a.body.n !== b.body.n)
+    assert.equal(miss.status, 404)
+  } finally {
+    await s.stop()
+  }
+}
+
 async function testRealisticStack(target) {
   const s = await boot(target, 'realistic-stack')
   try {
@@ -242,10 +272,35 @@ async function testApi(target) {
   }
 }
 
+async function testDynamic(target, enc) {
+  const s = await boot(target, `dynamic-${enc}`)
+  try {
+    const get = async (id) => {
+      const r = await rawGet(s.port, `/dyn/${id}`, { 'accept-encoding': enc })
+      assert.equal(r.status, 200)
+      assert.equal(r.headers['content-encoding'], enc)
+      assert.match(String(r.headers.vary ?? ''), /accept-encoding/i)
+      const raw = enc === 'br' ? zlib.brotliDecompressSync(r.body) : zlib.gunzipSync(r.body)
+      assert.ok(raw.length >= 16 * 1024 && raw.length <= 32 * 1024, `${target} body is ${raw.length} bytes`)
+      return JSON.parse(raw.toString('utf8'))
+    }
+    const a = await get('7')
+    const b = await get('8')
+    assert.deepEqual([a.id, b.id], ['7', '8'])
+    assert.ok(b.n > a.n)
+    assert.equal(a.rows.length, 300)
+    assert.notEqual(a.rows[0].name, b.rows[0].name) // the rows carry :id and the hit counter
+  } finally {
+    await s.stop()
+  }
+}
+
 for (const target of TARGETS) {
   describe(`fairness: ${target}`, () => {
     test('hello: parses :id and ?q with strictly increasing n', () => testHello(target))
     test('routes-1000: serves 1000 parametrized routes and 404s miss', () => testRoutes1000(target))
+    test('hello-pure: parses :id and ?q with a random n', () => testHelloPure(target))
+    test('routes-pure: serves 1000 closure-free routes with a random n and 404s miss', () => testRoutesPure(target))
     test('realistic-stack: security headers, cors, cookie sid, 40 items, increasing n', () =>
       testRealisticStack(target))
     test('static-br: serves br matching bench/public/app.css byte-for-byte', () => testStaticCompressed(target, 'br'))
@@ -253,6 +308,8 @@ for (const target of TARGETS) {
       testStaticCompressed(target, 'gzip'))
     test('json-post: 201 valid + increasing id + 400 invalid schema', () => testJsonPost(target))
     test('api: cors + gzip + 40-item JSON', () => testApi(target))
+    test('dynamic-gzip: fresh 16-32 KB body per request, gzip', () => testDynamic(target, 'gzip'))
+    test('dynamic-br: fresh 16-32 KB body per request, br', () => testDynamic(target, 'br'))
   })
 }
 
@@ -333,6 +390,9 @@ async function testTls(target, proto) {
 for (const target of TLS_TARGETS) {
   describe(`fairness tls: ${target}`, () => {
     test('tls-h1: HTTPS/1.1 parses :id and ?q with strictly increasing n', () => testTls(target, 'h1'))
-    test('tls-h2: HTTP/2 ALPN parses :id and ?q with strictly increasing n', () => testTls(target, 'h2'))
+    // fulmine runs on uWebSockets.js, which has no HTTP/2.
+    test('tls-h2: HTTP/2 ALPN parses :id and ?q with strictly increasing n', { skip: target === 'fulmine' }, () =>
+      testTls(target, 'h2'),
+    )
   })
 }

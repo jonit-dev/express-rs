@@ -41,7 +41,7 @@ use crate::{
   },
   panic,
   raw_stream::{self, Prefixed, StreamHandoff},
-  request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
+  request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody, DISPATCH_STRIDE},
   stream::{self, ChanBody},
   tls::{self, TlsSpec},
   upgrade::{self, UpgradeFn},
@@ -64,13 +64,16 @@ pub(crate) type Notify = ThreadsafeFunction<(), (), (), Status, false>;
 struct Handler {
   js: BatchFn,
   queue: Arc<AsyncQueue<Request>>,
+  /// RX-27: the batch is a flat array (`DISPATCH_STRIDE` values per request) instead of an array of handles.
+  flat: bool,
 }
 
 impl Handler {
-  fn new(js: BatchFn) -> Self {
+  fn new(js: BatchFn, flat: bool) -> Self {
     Self {
       js,
       queue: Default::default(),
+      flat,
     }
   }
 
@@ -79,9 +82,10 @@ impl Handler {
     if !self.queue.push(request) {
       return Status::Ok;
     }
-    let status = self
-      .js
-      .call(Batch(self.queue.clone()), ThreadsafeFunctionCallMode::NonBlocking);
+    let status = self.js.call(
+      Batch(self.queue.clone(), self.flat),
+      ThreadsafeFunctionCallMode::NonBlocking,
+    );
     if status != Status::Ok {
       drop(self.queue.reset());
     }
@@ -90,11 +94,42 @@ impl Handler {
 }
 
 /// The queue as the JS entry sees it: taken when the TSFN callback converts the argument, on the V8 thread.
-pub struct Batch(Arc<AsyncQueue<Request>>);
+pub struct Batch(Arc<AsyncQueue<Request>>, bool);
 
 impl ToNapiValue for Batch {
   unsafe fn to_napi_value(env: sys::napi_env, batch: Self) -> Result<sys::napi_value> {
-    Vec::<Request>::to_napi_value(env, take_batch(&batch.0))
+    batch_value(env, take_batch(&batch.0), batch.1)
+  }
+}
+
+/// The JS value of a batch: an array of handles, or (`flat`) an array holding `DISPATCH_STRIDE` values per request.
+///
+/// # Safety
+/// `env` must be the live env of the V8 thread, inside a handle scope (a `ToNapiValue` call or a napi method).
+unsafe fn batch_value(env: sys::napi_env, requests: Vec<Request>, flat: bool) -> Result<sys::napi_value> {
+  if !flat {
+    return Vec::<Request>::to_napi_value(env, requests);
+  }
+  let mut array = std::ptr::null_mut();
+  if sys::napi_create_array_with_length(env, requests.len() * DISPATCH_STRIDE, &mut array) != sys::Status::napi_ok {
+    return Err(Error::from_reason("napi could not create the batch"));
+  }
+  for (i, request) in requests.into_iter().enumerate() {
+    for (j, value) in request.into_dispatch_values(env)?.into_iter().enumerate() {
+      if sys::napi_set_element(env, array, (i * DISPATCH_STRIDE + j) as u32, value) != sys::Status::napi_ok {
+        return Err(Error::from_reason("napi could not fill the batch"));
+      }
+    }
+  }
+  Ok(array)
+}
+
+/// What `BatchQueue.take` returns: the batch, converted to JS by `batch_value`.
+pub struct Taken(Vec<Request>, bool);
+
+impl ToNapiValue for Taken {
+  unsafe fn to_napi_value(env: sys::napi_env, taken: Self) -> Result<sys::napi_value> {
+    batch_value(env, taken.0, taken.1)
   }
 }
 
@@ -112,13 +147,14 @@ fn take_batch(queue: &AsyncQueue<Request>) -> Vec<Request> {
 #[napi]
 pub struct BatchQueue {
   queue: Arc<AsyncQueue<Request>>,
+  flat: bool,
 }
 
 #[napi]
 impl BatchQueue {
-  #[napi(catch_unwind)]
-  pub fn take(&self) -> Vec<Request> {
-    take_batch(&self.queue)
+  #[napi(catch_unwind, ts_return_type = "any[]")]
+  pub fn take(&self) -> Taken {
+    Taken(take_batch(&self.queue), self.flat)
   }
 }
 
@@ -131,21 +167,37 @@ pub struct ListenInfo {
 
 /// Node's default (no host): dual-stack `::`, or `0.0.0.0` where IPv6 is unavailable.
 /// Windows sockets default to IPv6-only, so the flag is set explicitly.
-pub(crate) fn bind(host: Option<&str>, port: u16) -> io::Result<std::net::TcpListener> {
-  if let Some(host) = host.filter(|h| *h != "::") {
-    return std::net::TcpListener::bind((host, port));
-  }
-  let dual = || -> io::Result<std::net::TcpListener> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    let sock = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
-    sock.set_only_v6(false)?;
+/// `reuse_port` (RX-28 workers) sets `SO_REUSEPORT`, so every isolate binds the same port and the kernel spreads
+/// the accepts. Windows has no such option; the JS side never asks for it there.
+pub(crate) fn bind(host: Option<&str>, port: u16, reuse_port: bool) -> io::Result<std::net::TcpListener> {
+  use socket2::{Domain, Protocol, Socket, Type};
+  let open = |addr: SocketAddr, dual: bool| -> io::Result<std::net::TcpListener> {
+    let sock = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    if dual {
+      sock.set_only_v6(false)?;
+    }
     #[cfg(unix)]
-    sock.set_reuse_address(true)?;
-    sock.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+    {
+      sock.set_reuse_address(true)?;
+      if reuse_port {
+        sock.set_reuse_port(true)?;
+      }
+    }
+    sock.bind(&addr.into())?;
     sock.listen(511)?;
     Ok(sock.into())
   };
-  dual().or_else(|_| std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)))
+  if let Some(host) = host.filter(|h| *h != "::") {
+    if !reuse_port {
+      return std::net::TcpListener::bind((host, port));
+    }
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))?
+      .next()
+      .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "host resolves to no address"))?;
+    return open(addr, false);
+  }
+  open(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)), true)
+    .or_else(|_| open(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)), false))
 }
 
 /// Requests handed to JS (test probe for "0 JS calls" acceptance criteria).
@@ -164,10 +216,19 @@ pub fn js_entry_count() -> i64 {
   JS_ENTRIES.load(std::sync::atomic::Ordering::Relaxed) as i64
 }
 
+static RUNTIME_INITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How many Tokio runtimes this process built: 0 before a lane needs one, then 1 however many isolates run (RX-28).
+#[napi(catch_unwind)]
+pub fn runtime_init_count() -> u32 {
+  RUNTIME_INITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// One Tokio runtime per process, shared by every server (test suites open thousands).
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
   static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
   RT.get_or_init(|| {
+    RUNTIME_INITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     tokio::runtime::Builder::new_multi_thread()
       .worker_threads(std::thread::available_parallelism().map_or(8, |p| p.get().min(8)))
       .enable_all()
@@ -186,6 +247,8 @@ pub(crate) struct Native {
   /// Extension (no dot, lower case) to Content-Type, built from send's mime-types in JS.
   pub(crate) mime: HashMap<String, HeaderValue>,
   pub(crate) powered_by: bool,
+  /// RX-25: handlers that run in Rust with no V8 call.
+  pub(crate) lowered: crate::lower::Lowered,
 }
 
 impl Native {
@@ -238,6 +301,8 @@ pub struct RustServer {
   handlers: Vec<Handler>,
   fallback: Option<usize>,
   native: Native,
+  /// RX-25: cleared by JS to stop lowered routes from answering (see `lib/lower.js`).
+  lowering: Arc<std::sync::atomic::AtomicBool>,
   abort_notify: Option<Arc<AbortNotify>>,
   timeout: Option<Duration>,
   timeouts: Arc<Timeouts>,
@@ -257,6 +322,7 @@ impl RustServer {
       handlers: Vec::new(),
       fallback: None,
       native: Native::default(),
+      lowering: Arc::new(std::sync::atomic::AtomicBool::new(true)),
       abort_notify: None,
       timeout: timeout_ms.map(|ms| Duration::from_millis(ms as u64)),
       timeouts: Default::default(),
@@ -310,24 +376,24 @@ impl RustServer {
       .or_default()
       .insert(to_matchit(&path), idx)
       .map_err(|e| Error::from_reason(e.to_string()))?;
-    Ok(self.push_handler(handler))
+    Ok(self.push_handler(handler, false))
   }
 
   /// Handler for every request no route matched (the Express shim's single entry point).
-  #[napi(catch_unwind, ts_args_type = "handler: (batch: Request[]) => void")]
+  #[napi(catch_unwind, ts_args_type = "handler: (batch: any[]) => void")]
   pub fn set_fallback(&mut self, handler: BatchFn) -> Result<BatchQueue> {
     if self.shared.is_some() {
       return Err(Error::from_reason("setFallback after listen"));
     }
     self.fallback = Some(self.handlers.len());
-    Ok(self.push_handler(handler))
+    Ok(self.push_handler(handler, true))
   }
 
-  fn push_handler(&mut self, js: BatchFn) -> BatchQueue {
-    let handler = Handler::new(js);
+  fn push_handler(&mut self, js: BatchFn, flat: bool) -> BatchQueue {
+    let handler = Handler::new(js, flat);
     let queue = handler.queue.clone();
     self.handlers.push(handler);
-    BatchQueue { queue }
+    BatchQueue { queue, flat }
   }
 
   /// Registers the shared weak abort handler notified with the watched request id on disconnect.
@@ -390,6 +456,18 @@ impl RustServer {
     self.native.set_mime_types(&table);
   }
 
+  /// RX-25: the router's layers; routes the analyzer proves answer in Rust. Returns how many lowered.
+  #[napi(catch_unwind)]
+  pub fn set_lowered(&mut self, spec: crate::lower::LowerSpec) -> u32 {
+    self.native.set_lowered(&spec, self.lowering.clone())
+  }
+
+  /// RX-25: stops (false) or resumes lowered routes; JS calls it when an app setting they copied changes.
+  #[napi(catch_unwind)]
+  pub fn set_lowering(&self, on: bool) {
+    self.lowering.store(on, std::sync::atomic::Ordering::Relaxed);
+  }
+
   /// Mirrors `app.enabled('x-powered-by')` on native responses.
   #[napi(catch_unwind)]
   pub fn set_powered_by(&mut self, on: bool) {
@@ -398,8 +476,8 @@ impl RustServer {
 
   /// Binds synchronously and returns the bound address.
   #[napi(catch_unwind)]
-  pub fn listen(&mut self, port: u32, host: Option<String>) -> Result<ListenInfo> {
-    self.bind_and_serve(port, host, None)
+  pub fn listen(&mut self, port: u32, host: Option<String>, reuse_port: Option<bool>) -> Result<ListenInfo> {
+    self.bind_and_serve(port, host, reuse_port.unwrap_or(false), None)
   }
 
   /// Validates TLS credentials, binds synchronously, and serves HTTPS / HTTP/2 via ALPN.
@@ -409,15 +487,21 @@ impl RustServer {
       return Err(Error::from_reason("already listening"));
     }
     let acceptor = tls::build_acceptor(&tls).map_err(Error::from_reason)?;
-    self.bind_and_serve(port, host, Some(acceptor))
+    self.bind_and_serve(port, host, false, Some(acceptor))
   }
 
-  fn bind_and_serve(&mut self, port: u32, host: Option<String>, acceptor: Option<TlsAcceptor>) -> Result<ListenInfo> {
+  fn bind_and_serve(
+    &mut self,
+    port: u32,
+    host: Option<String>,
+    reuse_port: bool,
+    acceptor: Option<TlsAcceptor>,
+  ) -> Result<ListenInfo> {
     if self.shared.is_some() {
       return Err(Error::from_reason("already listening"));
     }
     let port = u16::try_from(port).map_err(|_| Error::from_reason(format!("port out of range: {port}")))?;
-    let std_listener = bind(host.as_deref(), port)?;
+    let std_listener = bind(host.as_deref(), port, reuse_port)?;
     std_listener.set_nonblocking(true)?;
     let local = std_listener.local_addr()?;
     let info = ListenInfo {

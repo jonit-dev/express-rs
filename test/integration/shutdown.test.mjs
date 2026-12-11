@@ -43,10 +43,14 @@ function refused(port) {
   })
 }
 
+// The drain lasts DRAIN ms. close() must return in under half of that: a close() that waits for the drain takes
+// all of it, and a busy host adds scheduler noise of tens of ms, not hundreds.
+const DRAIN = 800
+
 test('AC-1/AC-2: close() returns at once, refuses new connections, drains the in-flight request, then calls back', async () => {
   const app = express()
   app.get('/slow', async (req, res) => {
-    await sleep(300)
+    await sleep(DRAIN)
     res.send('done')
   })
   const server = await listen(app)
@@ -59,12 +63,11 @@ test('AC-1/AC-2: close() returns at once, refuses new connections, drains the in
     closedAt = performance.now()
   })
   const took = performance.now() - t0
-  // The drain here lasts 300 ms, so 100 ms still proves close() does not wait for it; shared runners add noise.
-  assert.ok(took < (process.env.CI ? 100 : 5), `close() blocked ${took.toFixed(2)} ms`)
+  assert.ok(took < DRAIN / 2, `close() blocked ${took.toFixed(2)} ms`)
   assert.equal(await refused(port), true, 'a new connection is refused')
   const r = await inflight
   assert.deepEqual([r.status, r.body], [200, 'done'])
-  await sleep(100)
+  for (let i = 0; i < 500 && !closedAt; i++) await sleep(10)
   assert.ok(closedAt >= r.at - 5, 'close callback ran after the in-flight response')
 })
 

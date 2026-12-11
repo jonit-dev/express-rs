@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import { express, isExpress, start } from '../integration/_target.mjs'
+import { express, isExpress, onUv, start } from '../integration/_target.mjs'
 
 const streams = isExpress ? () => 0 : createRequire(import.meta.url)('../../index.js').bodyStreamCount
 
@@ -92,5 +92,100 @@ test('AC-7: urlencoded keeps body-parser depth and parameterLimit (CVE-2024-4559
     if (!isExpress) assert.equal(streams() - before, 0)
   } finally {
     await s.close()
+  }
+})
+
+test('json(): BOM, empty, charset, array and a bad body each end as body-parser ends them', async () => {
+  const s = await start(makeApp())
+  try {
+    const cases = [
+      ['﻿{"a":1}', 'application/json', { body: { a: 1 } }],
+      ['', 'application/json', { body: {} }],
+      ['[1,2]', 'application/json; charset=UTF-8', { body: [1, 2] }],
+      ['{"a":1}', 'application/vnd.api+json', { body: null }], // another type: json() skips it
+      ['"str"', 'application/json', { type: 'entity.parse.failed' }], // strict: objects and arrays only
+      ['{"a":', 'application/json', { type: 'entity.parse.failed' }],
+    ]
+    for (const [body, type, want] of cases) {
+      const r = await post(s.base, body, type)
+      assert.deepEqual(await r.json(), want, `${JSON.stringify(body)} as ${type}`)
+    }
+    // A content-encoded body is not utf-8 JSON text: json() inflates it (here: an encoding it does not know).
+    const r = await post(s.base, '{"a":1}', 'application/json', { 'content-encoding': 'x-unknown' })
+    assert.equal(r.status, 415)
+  } finally {
+    await s.close()
+  }
+})
+
+// Rust checks the type while handing over the body: json() reads no request header of its own. The libuv lane
+// buffers every small body; the Tokio lane only for a json() that leads the stack, and the spy below must come first.
+test('json() on a Rust-buffered body reads no content-type header', { skip: isExpress || !onUv }, async () => {
+  const reads = []
+  const app = express()
+  app.use((req, res, next) => {
+    const header = req._handle.header.bind(req._handle)
+    req._handle.header = (name) => {
+      reads.push(name)
+      return header(name)
+    }
+    next()
+  })
+  app.use(express.json())
+  app.post('/echo', (req, res) => res.end(JSON.stringify(req.body)))
+  const s = await start(app)
+  try {
+    const r = await post(s.base, '{"a":1}', 'application/json')
+    assert.equal(await r.text(), '{"a":1}')
+    assert.ok(!reads.includes('content-type'), `read headers: ${reads}`)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a request json() consumed reads as not readable; Rust-backed ones build no stream state for it', async () => {
+  const seen = {}
+  const app = express()
+  app.use(express.json())
+  app.post('/echo', (req, res) => {
+    seen.readable = req.readable
+    seen.state = Object.hasOwn(req, '_readableState') && !isExpress ? 'built' : 'none'
+    res.end('ok')
+  })
+  const s = await start(app)
+  try {
+    await post(s.base, '{"a":1}', 'application/json')
+    assert.equal(seen.readable, false)
+    if (onUv) assert.equal(seen.state, 'none')
+  } finally {
+    await s.close()
+  }
+})
+
+test('json() honors a content-type or content-encoding that JS rewrote on req.headers', async () => {
+  for (const [name, value, status] of [
+    ['content-type', 'text/plain', 200],
+    ['content-encoding', 'gzip', 400],
+  ]) {
+    const app = express()
+    app.use('/api', express.json())
+    app.use((req, res, next) => {
+      req.headers[name] = value
+      next()
+    })
+    app.post('/other', express.json(), (req, res) => res.json({ body: req.body ?? null }))
+    app.use((err, req, res, next) => res.status(err.status).json({ type: err.type }))
+    const s = await start(app)
+    try {
+      const r = await fetch(`${s.base}/other`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"x":1}',
+      })
+      assert.equal(r.status, status, name)
+      if (status === 200) assert.deepEqual(await r.json(), { body: null }, name)
+    } finally {
+      await s.close()
+    }
   }
 })

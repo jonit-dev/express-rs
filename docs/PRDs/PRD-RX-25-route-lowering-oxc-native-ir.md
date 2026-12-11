@@ -1,6 +1,6 @@
 # PRD-RX-25 — Selective Route Lowering: Oxc Analyzer & Native Rust IR (Tier 0b)
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS (Phase 1 of 4 merged, review PROCEED in `.afk/review-rx25-final2.txt`; see Execution Phases)
 **Priority:** P3 — Wave 7 post-launch epic ([EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)); targets beating Go `net/http` CPU-per-request on simple-to-medium JS routes without touching user code. Does not block Waves 1–6 or RX-05.
 **Complexity:** 9 (HIGH) — 6–10 files (+2), new compiler/IR module (+2), JS-semantics soundness and pre-commit `DEOPT` state across Rust and V8 (+2), new pinned crates (`oxc_parser`, `serde_json` or `sonic-rs`) (+1), Go `net/http` benchmark across a build boundary (+1), Express compat regression risk (+1); risk override: semantic-correctness boundary, because a miscompiled route silently serves wrong HTTP responses.
 **Owner:** Agent
@@ -39,6 +39,37 @@ Rather than jumping straight to `unsafe` native JIT codegen, Stage 1 lowers veri
 - [ ] AC-4 [local]: Equal-core benchmark vs Go `net/http` (`bench/go-http/main.go`) on `hello`, `json-post`, and `validate-shape` records RPS, p99, CPU µs/req, and IR-interpreter dispatch share in `docs/performance-log.md` (go/no-go input for RX-26). proof: `npm run bench -- hello json-post validate-shape` — Evidence: pending.
 - [ ] AC-5 [local]: Full lint, build, unit/integration suite passes and release `.node` size delta is recorded under `## Decisions`. proof: `npm run check` — Evidence: pending.
 
+## Phase 1 design: what lowers, and why the reply is identical
+
+A route lowers only when `lib/lower.js` (what JS can see) and `src/lower/` (what the source text proves) both agree.
+
+**Handler shapes (analyzer, `src/lower/analyzer.rs`).** A synchronous `(req, res) => ...` or `function (req, res) {...}` with two plain identifier params, zero or more `const` locals, then one final reply: `res.json(E)` or `res.send(E)`, optionally behind `res.status(N)` (N is an integer literal 200 to 599 except 204, 205, 304, with a reason phrase). The reply is the arrow body, a `return`, or the last expression statement.
+
+| Expression `E` | Why it matches Express |
+|---|---|
+| `null`, `true`, `false`, number, string literal, template literal, array and object literal | Evaluated per request by the VM, not folded. Number text uses Rust shortest-digit output only inside 1e-6 to 1e21, where it equals `Number::toString`; outside, the handler stays in V8. Object keys: identifier or string, no integer-like key (JSON.stringify reorders them), no `__proto__`, no repeat. `undefined` fields are skipped and `undefined` array items print `null`, as `JSON.stringify`. |
+| `req.params.x`, `req['params']['x']` | `x` must be a name in the route pattern. Percent-decoded as `decodeURIComponent`; Express decodes every param before the handler, so a bad escape deopts to V8 (its 400). |
+| `req.query.x` | `querystring.parse` (the `simple` parser, checked by identity at `listen()`): `+` is a space, escapes decode, a repeated key or a bad escape in the read key deopts, more than 1000 pairs deopts. An absent key is `undefined`; `` `${undefined}` `` is `"undefined"`. |
+| `a + b`, `` `...${e}...` `` | JS `+` and `ToString` over primitives; arrays and objects deopt. |
+| `Date.now()`, `Math.random()` | Read per request: the wall clock in ms, and a fresh uniform double in [0, 1). `listen()` checks both are still native functions. |
+| local `const` | Slot load and store. `let`, destructuring, reassignment: reject. |
+
+Everything else is rejected at `listen()`: any free identifier (closure variable, `Math`, `JSON`, `console`), `this`, `arguments`, `async`, generators, a third `next` param, `res.set/cookie/type/...`, headers, body, conditionals. The route stays on V8 with no runtime cost.
+
+**Reply (`src/lower/mod.rs`).** Status, `X-Powered-By` (the server flag), `Content-Type` (`application/json; charset=utf-8` for `json`, `text/html; charset=utf-8` for `send`), `Content-Length`, and `ETag` from the app's `etag` setting (`weak`, `strong`, `off` when `etag fn` is Express's own function; a custom function keeps every route in V8). The ETag is SHA-1 and base64 of the fresh body, as the `etag` package.
+
+**Which requests reach the table (`Lowered::answer`).** Exact method match (GET, POST, PUT, DELETE, PATCH; HEAD and OPTIONS go to V8), a path of bytes `parseurl` leaves alone, no `//`, one optional trailing slash, ASCII case-insensitive literals (exact when `case sensitive routing`), no body, no `If-None-Match` or `If-Modified-Since` (`req.fresh` would answer 304). Anything else is a deopt: the request goes to V8 before a byte was written.
+
+**Which routes lower (`Lowered::build`).** Layers are walked in router order. The first layer that is not a route (middleware, mounted router, native stage) ends lowering: it could answer or change any later request. A route is lowered only when no earlier route can match the same path with a shared method (a literal-or-param segment overlap test; `all`, regexp, splat and optional paths count as matching everything). `app.param` callbacks, `strict routing`, `json replacer/spaces/escape`, a non-`simple` query parser, a custom `etag`, patched `req`/`res` methods (every Express own property compared by identity), a patched `http.Server.prototype.emit` (OpenTelemetry), and subscribers on the `http.server.*` and `express.router.request` channels all disable lowering for the app at `listen()`. A later `app.set(name, value)` or `app.param()` stops the app's lowered routes at once (`setLowering(false)`).
+
+**Known limits (recorded, not hidden).** Lowering checks the app once, at `listen()`. `app.set`, `app.param` and a new `'request'` listener after `listen()` stop it. These are not observed after `listen()`:
+- A change to an Express `req`/`res` prototype method, `res.json`, `Math.random`, `Date.now` or `JSON.stringify`, and a `diagnostics_channel` subscription. A lowered route then keeps using the real clock, the real random and the real serializer. One test documents the `Math.random` case.
+- A direct write `app.settings[x] = v`, which skips the `app.set` hook.
+- An enclosing-scope binding named `Math`, `Date` or `undefined`: `Function.prototype.toString` cannot show it.
+- `Object.prototype.toJSON` and `Array.prototype.toJSON`: the prototype snapshot stops before `Object.prototype`.
+- Performance limit, not a correctness limit: one helper added to `app.response` or `app.request` (for example `app.response.ok = ...`) changes the snapshot and keeps the whole app in V8.
+Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also one installed before express-rs loads, such as a test-runner preload) keeps every route in V8.
+
 ## Integration Ledger
 
 | Capability | Reachable consumer/trigger | Replaces / disposition | Evidence |
@@ -50,6 +81,16 @@ Rather than jumping straight to `unsafe` native JIT codegen, Stage 1 lowers veri
 ## Decisions
 
 - 2026-12-09 (epic): Two-stage lowering starts with `oxc_parser` → pure-Rust IR before Cranelift so `unsafe` JIT memory and ~3 MiB cdylib bloat wait for a measured profile signal.
+- 2026-12-10 (phasing): the work ships in three phases, each merged when green. Phase 1 is Tier 0b over the smallest useful subset: params, query, literals, `Date.now()`, `res.status().json()/send()`, no control flow (the "flat IR" is a postfix stack program without jumps). Phase 2 adds `if`/`else`, comparisons, early return, `req.get`/`req.headers`, `res.set`/`res.type`, and `req.body` over the native `express.json()` and `cors()` layers. Phase 3 is the Go baseline and the RX-26 go/no-go profile.
+- 2026-12-10 (crate pins): `oxc_allocator`, `oxc_ast`, `oxc_parser`, `oxc_span` at `=0.152.0`. Version 0.162.0 (latest) needs rustc 1.98; 0.152.0 is the newest release whose MSRV is 1.96, the pinned toolchain. `ring` `=0.17.14` (default features off) is now a direct dependency for SHA-1 in the ETag; it was already in `Cargo.lock` through `rustls`, so it adds no new code to the build. `serde_json` / `sonic-rs` are not needed in Phase 1 (no request body); the choice moves to Phase 2.
+- 2026-12-10 (binary size): release `.node` before (main at `91eb926`) 4,847,584 bytes; with Phase 1 on that base 5,567,128 bytes (+719,544, +14.8%). Release build time 55.7 s before, 79 s after (24 cores, `nice`). Under the 3 MiB budget in the EPIC, so no Cargo feature gate. After the rebase on main (`2eb410f`) the figures are in AC-5.
+- 2026-12-10 (closure state is not lowerable): `handler.toString()` hides closure variables, so `n: ++hits` (a module-level counter) cannot be proven unobserved by other code: another route may read `hits`, and a lowered increment would never show. Those handlers stay in V8 by design. Main already holds the closure-free twins `hello-pure` and `routes-pure` in `bench/workloads-app.mjs` (value from `Math.random()`, route number as a literal in the handler text); Phase 1 measures those. The rows `hello`, `routes-1000`, `realistic-stack` and `json-post` keep `++hits` and are RX-27 / beatfulmine territory (V8 path).
+- 2026-12-10 (Math.random in the IR): the pure workloads use `Math.random()`, so the IR reads it (`Op::Random`, xorshift64* per thread, seeded by `RandomState`, uniform double in [0, 1), like V8 not for secrets). `Math` is a reserved name like `Date`, and `listen()` lowers only while `Date.now` and `Math.random` are still native functions.
+- 2026-12-10 (A/B method): the baseline is the same release build with lowering off (a snapshot whose `lib/lower.js` returns before registering), so only RX-25 differs between the two targets. Interleaved with `bench/ab.sh`, 5 rounds of 5 s, 100 connections, under `flock` on the shared bench lock. The desktop ran at load 25 to 60 from other lanes during these runs: read the ratios, not the absolute numbers.
+- 2026-12-10 (test override): `app[Symbol.for('express-rs.noLower')] = true` keeps every route in V8. It is an internal test switch like `express-rs.lane`, not a user option. `test/integration/batch.test.mjs`, `lane.test.mjs` and `uv-tier0.test.mjs` set it because they count JS entries to test other machinery, and a lowered route legitimately makes zero.
+- 2026-12-10 (compat runs outside a dot directory): `node scripts/compat-report.mjs` inside `.claude/worktrees/...` reports 800/808 for both main and this branch, because `send` refuses paths that hold a dot directory (`res.download`) and `req.ip` tests lose the socket; the suite stops after an `afterEach` timeout. AC-3 was measured on a copy under a plain path (see AC-3).
+- 2026-12-10 (review fixes, Opus 5.5 xhigh FIX then PROCEED, `.afk/review-rx25-final.txt`, `.afk/review-rx25-final2.txt`): (1) `lower.init` runs after the RX-32 overrides (lean `res.json`, `fresh`), and the `intact()` comparisons against `require('express')` are gone: express-rs copies Express's descriptors at load, so the snapshot comparison alone sees every app and prototype patch. (2) `globalsIntact()` requires `Function.prototype.toString` to print `function <name>() { [native code] }` (bound functions and Proxies fail) for `Math.random`, `Date.now` and `JSON.stringify`, the same identity as at load, and `globalThis.Math/Date/JSON` unchanged. (3) A `'request'` listener (socket.io, engine.io) calls `setLowering(false)`, as Tier 0 already stepped aside. (4) `lib/json.js` (RX-32 lean `res.json`) now runs Express's `json()` when `res.set` or `res.setHeader` is patched, because the parity case `res.setHeader patched` showed the V8 path had drifted from Express. Known limit: the lean path still skips a patched `res.get`; the bytes differ only when that patch returns a value, and `json-reply.test.mjs` uses `res.get` as its lean-path probe.
+- 2026-12-10 (environment): `light-my-request` (a declared devDependency since RX-17) is missing from the shared `node_modules` of the main checkout, so `test/integration/inject.test.mjs` and `types.test.mjs` fail before and after this branch. The lane worktree links every package of the main `node_modules` and adds `light-my-request@7.0.2` from a scratch install; no file of the main checkout changed.
 
 ## Execution Phases
 

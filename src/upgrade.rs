@@ -39,6 +39,7 @@ use crate::{
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Request, RequestBody},
   stream,
   uv::sink::LocalTarget,
+  ws::WsRead,
 };
 
 /// JS side of the read direction: `(err, n)`: `n` bytes of input wait in the socket's inbox (`RawSocket::read_into`
@@ -222,29 +223,43 @@ impl DirectSlot {
 pub struct Reader {
   pub gate: Arc<Gate>,
   pub direct: Arc<DirectSlot>,
-  sink: Sink,
+  /// None for a WebSocket route (RX-33): `ws` takes the bytes instead.
+  sink: Option<Sink>,
   eof_sent: bool,
   failed: bool,
+  ws: Option<Box<WsRead>>,
 }
 
 impl Reader {
   pub fn data(&mut self, bytes: Vec<u8>) {
+    if let Some(ws) = &mut self.ws {
+      return ws.data(bytes);
+    }
     let n = bytes.len() as u32;
     panic::lock(&self.gate.inbox).push_back(bytes);
-    self.sink.send(Event::Data(n));
+    self.send(Event::Data(n));
   }
 
   pub fn eof(&mut self) {
     if !self.eof_sent && !self.failed {
       self.eof_sent = true;
-      self.sink.send(Event::End);
+      match &mut self.ws {
+        Some(ws) => ws.lost(),
+        None => self.send(Event::End),
+      }
+    }
+  }
+
+  fn send(&mut self, event: Event) {
+    if let Some(sink) = &mut self.sink {
+      sink.send(event);
     }
   }
 
   /// The libuv lane: the events queued since the last call, with the JS callback to deliver them to.
   pub fn take_events(&mut self) -> Option<(Arc<LocalTarget>, Vec<Event>)> {
     match &mut self.sink {
-      Sink::Local { target, pending } if !pending.is_empty() => Some((target.clone(), std::mem::take(pending))),
+      Some(Sink::Local { target, pending }) if !pending.is_empty() => Some((target.clone(), std::mem::take(pending))),
       _ => None,
     }
   }
@@ -253,7 +268,10 @@ impl Reader {
   /// `eof`: the socket is half-open then, and this tells JS the connection is gone for good.
   pub fn fail(&mut self, reason: &str) {
     if !std::mem::replace(&mut self.failed, true) {
-      self.sink.send(Event::Fail(reason.to_owned()));
+      match &mut self.ws {
+        Some(ws) => ws.lost(),
+        None => self.send(Event::Fail(reason.to_owned())),
+      }
     }
   }
 
@@ -277,6 +295,23 @@ impl Drop for Reader {
 pub struct Taken {
   pub rx: stream::Receiver,
   pub reader: Reader,
+}
+
+impl Taken {
+  /// A WebSocket route's connection: the reader runs the codec and feeds the hub.
+  pub fn ws(rx: stream::Receiver, gate: Arc<Gate>, read: WsRead) -> Self {
+    Self {
+      rx,
+      reader: Reader {
+        gate,
+        direct: Arc::new(DirectSlot::default()),
+        sink: None,
+        eof_sent: false,
+        failed: false,
+        ws: Some(Box::new(read)),
+      },
+    }
+  }
 }
 
 /// The JS handle of an upgraded connection (`lib/socket.js` wraps it in a `Duplex`).
@@ -306,9 +341,10 @@ fn open(sink: Sink) -> (RawSocket, Taken) {
   let reader = Reader {
     gate: gate.clone(),
     direct: direct.clone(),
-    sink,
+    sink: Some(sink),
     eof_sent: false,
     failed: false,
+    ws: None,
   };
   (
     RawSocket {
@@ -468,8 +504,10 @@ pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, clo
     _ = close_all.changed() => {}
     _ = both => {}
   }
+  // The reader drops first, once the connection is over in both directions: JS hears of it (`closed`) even after an
+  // `eof`, and before the guard lets `server.close()` finish.
+  drop(reader);
   drop(guard);
-  // `reader` drops here, once the connection is over in both directions: JS hears of it (`closed`) even after an `eof`.
 }
 
 /// Reads one chunk ahead of JS, so a reset or an end of input is seen while JS has no credit (it may be paused or

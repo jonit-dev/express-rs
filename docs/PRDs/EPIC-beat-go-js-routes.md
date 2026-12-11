@@ -41,7 +41,7 @@ flowchart LR
 
 | PRD | Goal | Zero user code changes? | Complexity | Depends on | Exit gate |
 |---|---|---|---|---|---|
-| [RX-25](PRD-RX-25-route-lowering-oxc-native-ir.md) | `oxc_parser` subset analyzer + flat native Rust IR + `DEOPT` + Go baseline | Yes | 9 (HIGH) | RX-13, RX-15, RX-22 | Differential parity + 0 V8 calls on lowered routes + 1259/1261 compat + Go CPU/req profile |
+| [RX-25](PRD-RX-25-route-lowering-oxc-native-ir.md) | `oxc_parser` subset analyzer + flat native Rust IR + `DEOPT` + Go baseline | Yes | 9 (HIGH) | RX-13, RX-15, RX-22 | Differential parity + 0 V8 calls on lowered routes + 1261/1261 compat + Go CPU/req profile |
 | [RX-26](PRD-RX-26-cranelift-route-jit.md) | Conditional `cranelift-jit` x86_64/aarch64 backend over RX-25 IR | Yes | 10 (HIGH) | RX-25 (go decision) | Beat Go `net/http` CPU/req + `PROT_EXEC` graceful fallback + CI matrix + size audit |
 | [RX-27](PRD-RX-27-flat-binary-abi.md) | `ArrayBuffer` / `SharedArrayBuffer` flat binary ABI for V8-bound routes | Yes | 7 (HIGH) | RX-20, RX-22, RX-23 | ≥10% V8-route RPS gain (or floor recorded) + Rule 2 lazy FFI + lifetime isolation |
 | [RX-28](PRD-RX-28-multi-isolate-worker-pool.md) | Multi-isolate `worker_threads` + `SO_REUSEPORT` sharing one Tokio pool | **No (opt-in)** | 7 (HIGH) | RX-09, RX-22, RX-23 | Multi-core worker spread + single shared Tokio pool + cross-worker shutdown drain |
@@ -51,7 +51,7 @@ flowchart LR
 ## Risks & invariants
 
 - **`fn.toString()` closure blindness:** static scope analysis must reject every free identifier not bound as a parameter, local `const`/`let`, or whitelisted safe built-in; zero false positives on closure capture.
-- **Express 5 compatibility invariant:** enabling route lowering globally must keep the vendored Express 5 suite at `1259/1261` (`node scripts/compat-report.mjs`) and keep every integration test identical between `express-rs` and `TARGET=express`.
+- **Express 5 compatibility invariant:** enabling route lowering globally must keep the vendored Express 5 suite at `1261/1261` (`node scripts/compat-report.mjs`) and keep every integration test identical between `express-rs` and `TARGET=express`.
 - **JIT memory policy (`PROT_EXEC` / `MAP_JIT` / SELinux):** Cranelift executable pages must obey W^X (`RW` -> `RX`) and fall back transparently to RX-25's Rust IR (never aborting startup or requests) if the OS refuses `PROT_EXEC`.
 - **Binary size budget:** `express-rs` ships prebuilt `.node` artifacts (~3 MB baseline). Keep `oxc_parser` lean and measure Cranelift cdylib growth; gate behind a Cargo feature (`route-jit`) if cdylib bloat exceeds 3 MiB.
 - **Benchmark honesty (`AGENTS.md` Rule 3):** unlike constant-handler pre-baking, general-purpose route lowering genuinely parses `:id`/query/JSON, evaluates validation/conditionals, computes ETag/headers, and serializes a fresh JSON payload per request. Every published comparison against Go `net/http` must disclose which routes executed via Tier 0b lowering vs V8 and run equal-core processes with identical inputs.

@@ -1,5 +1,6 @@
 // One workload app. argv: <workload>. Env: PORT, TARGET (express | express-rs | fulmine), EXPRESS_RS_DIR
-// (a snapshot of lib/ + the .node, set by bench/workloads.sh), CLUSTER (fulmine only), LANE (uv | tokio forces
+// (a snapshot of lib/ + the .node, set by bench/workloads.sh), CLUSTER (fulmine only), WORKERS (express-rs only:
+// app.listen(port, host, { workers }), RX-28; only the equal-core rows set it), LANE (uv | tokio forces
 // that lane; unset or auto lets lib/lane.js pickLane choose).
 // The import picks the package; every route parses its input and builds a fresh body per request.
 // express-rs uses its native cors/compression/json/static where they exist, express and fulmine the npm
@@ -15,6 +16,7 @@ const native = target !== 'express' // express-rs and fulmine ship these themsel
 const cors = target === 'express-rs' ? express.cors : require('cors')
 const compression = native ? express.compression : require('compression')
 const clusterSize = process.env.CLUSTER ? Number(process.env.CLUSTER) : undefined
+const workers = target === 'express-rs' && process.env.WORKERS ? Number(process.env.WORKERS) : undefined
 
 const app = target === 'fulmine' && clusterSize ? express({ cluster: clusterSize }) : express()
 if (target === 'express-rs' && (process.env.LANE === 'uv' || process.env.LANE === 'tokio')) {
@@ -36,10 +38,38 @@ function invalid(b) {
   return null
 }
 
+function dynamic() {
+  app.use(compression())
+  app.get('/dyn/:id', (req, res) => {
+    const n = ++hits
+    const rows = Array.from({ length: 300 }, (_, i) => ({
+      id: i,
+      name: `row-${req.params.id}-${n}-${i}`,
+      score: (i * 7 + n) % 1000,
+      tags: ['alpha', 'beta', `t${(i + n) % 17}`],
+    }))
+    res.json({ id: req.params.id, n, rows })
+  })
+}
+
 const routes = {
   // GET /users/:id?q=x
   hello() {
     app.get('/users/:id', (req, res) => res.json({ id: req.params.id, q: req.query.q, n: ++hits }))
+  },
+  // Closure-free twin of hello: no captured state, so express-rs route lowering can apply. The per-request value is
+  // Math.random() (unique per request; Date.now() repeats within 1 ms at 300k RPS).
+  'hello-pure'() {
+    app.get('/users/:id', (req, res) => res.json({ id: req.params.id, q: req.query.q, n: Math.random() }))
+  },
+  // 1,000 closure-free routes: each handler is built from source text, so its route number is a literal, not a capture.
+  'routes-pure'() {
+    for (let i = 0; i < 1000; i++) {
+      app.get(
+        `/r${i}/:id`,
+        new Function(`return (req, res) => res.json({ route: ${i}, id: req.params.id, n: Math.random() })`)(),
+      )
+    }
   },
   // 1,000 routes, a param in each; the suite requests a late one.
   'routes-1000'() {
@@ -80,6 +110,10 @@ const routes = {
     app.use(express.json())
     app.post('/echo', (req, res) => res.json(req.body))
   },
+  // Dynamic compression (fair-row): a fresh ~22 KB JSON body per request (300 rows keyed by :id and the hit counter),
+  // so nothing can be cached or precomputed; the client's accept-encoding picks gzip (dynamic-gzip) or br (dynamic-br).
+  'dynamic-gzip': dynamic,
+  'dynamic-br': dynamic,
   // CORS + compression + JSON (RX-23 AC-3).
   api() {
     app.use(cors())
@@ -90,4 +124,5 @@ const routes = {
 
 if (!routes[workload]) throw new Error(`unknown workload ${workload}`)
 routes[workload]()
-app.listen(Number(process.env.PORT), '127.0.0.1', () => console.log('ready'))
+// With workers, every worker thread re-runs this file (routes included) and listens too; each prints ready.
+app.listen(Number(process.env.PORT), '127.0.0.1', ...(workers ? [{ workers }] : []), () => console.log('ready'))

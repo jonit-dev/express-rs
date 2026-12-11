@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BASELINE_LABELS, fmtX, speedupVs } from './data.js'
+import { BASELINE_LABELS, fmtX, hostOf, speedupVs } from './data.js'
 
 const H = 320
 const M = { l: 44, r: 44, t: 16, b: 52 }
@@ -7,12 +7,16 @@ const M = { l: 44, r: 44, t: 16, b: 52 }
 const SERIES_ORDER = [
   'hello',
   'routes-1000',
+  'hello-pure',
+  'routes-pure',
   'realistic-stack',
   'static-br',
   'static-gzip',
   'json-post@1c',
   'json-post@4c',
   'api',
+  'dynamic-gzip',
+  'dynamic-br',
   'static',
   'json',
   'bridge',
@@ -21,12 +25,16 @@ const SERIES_ORDER = [
 const SERIES_META = {
   hello: { name: 'hello', color: 'var(--s-hello)' },
   'routes-1000': { name: 'routes-1000', color: 'var(--s-routes)' },
+  'hello-pure': { name: 'hello-pure', color: 'var(--s-hello)' },
+  'routes-pure': { name: 'routes-pure', color: 'var(--s-routes)' },
   'realistic-stack': { name: 'realistic-stack', color: 'var(--s-stack)' },
   'static-br': { name: 'static-br', color: 'var(--s-br)' },
   'static-gzip': { name: 'static-gzip', color: 'var(--s-gzip)' },
   'json-post@1c': { name: 'json-post@1c', color: 'var(--s-post1)' },
   'json-post@4c': { name: 'json-post@4c', color: 'var(--s-post4)' },
   api: { name: 'CORS + gzip + JSON', color: 'var(--s-api)' },
+  'dynamic-gzip': { name: 'Dynamic gzip (no cache)', color: 'var(--s-gzip)' },
+  'dynamic-br': { name: 'Dynamic br (no cache)', color: 'var(--s-br)' },
   static: { name: 'Static asset (legacy)', color: 'var(--s-static)' },
   json: { name: 'JSON POST (legacy)', color: 'var(--s-json)' },
   bridge: { name: 'Bare bridge (legacy)', color: 'var(--s-bridge)' },
@@ -37,7 +45,7 @@ const metaOf = (k, idx) => SERIES_META[k] ?? { name: k, color: FALLBACK_COLORS[i
 
 function useWidth() {
   const ref = useRef(null)
-  const [w, setW] = useState(720)
+  const [w, setW] = useState(280)
   useEffect(() => {
     if (!ref.current) return undefined
     const ro = new ResizeObserver(([e]) => setW(Math.max(280, e.contentRect.width)))
@@ -103,16 +111,29 @@ function Axes({ x, y, yMax, runs, width }) {
   )
 }
 
+// A line between two runs from different hosts is dashed: ratios compare across hosts, but the step may hide a host effect.
 function Series({ k, color, runs, baseline, x, y, dy }) {
   const pts = runs.map((r, j) => [j, speedAt(r, k, baseline)]).filter(([, v]) => v != null)
   if (!pts.length) return null
-  const d = pts.map(([j, v], n) => `${n ? 'L' : 'M'}${x(j)},${y(v)}`).join('')
   const [lj, lv] = pts.at(-1)
   return (
     <g className="series" style={{ color }}>
-      {pts.length > 1 && (
-        <path d={d} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-      )}
+      {pts.slice(1).map(([j, v], n) => {
+        const [pj, pv] = pts[n]
+        const cross = hostOf(runs[pj]) !== hostOf(runs[j])
+        return (
+          <path
+            key={j}
+            d={`M${x(pj)},${y(pv)}L${x(j)},${y(v)}`}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeDasharray={cross ? '2 5' : undefined}
+            opacity={cross ? 0.7 : 1}
+          />
+        )
+      })}
       {pts.map(([j, v]) => (
         <circle key={j} cx={x(j)} cy={y(v)} r="4" fill="currentColor" stroke="var(--surface)" strokeWidth="2" />
       ))}
@@ -121,6 +142,23 @@ function Series({ k, color, runs, baseline, x, y, dy }) {
       </text>
     </g>
   )
+}
+
+// A vertical divider where the bench host changes, named after the new host.
+function HostBreaks({ runs, x, width }) {
+  return runs.map((r, i) => {
+    if (i === 0 || hostOf(r) === hostOf(runs[i - 1])) return null
+    const at = (x(i - 1) + x(i)) / 2
+    const flip = at > width - 150
+    return (
+      <g key={r.recordedAt} className="host-break">
+        <line x1={at} x2={at} y1={M.t} y2={H - 2} />
+        <text x={at + (flip ? -6 : 6)} y={H - 2} textAnchor={flip ? 'end' : 'start'}>
+          {flip ? `${hostOf(r)} ◂ new host` : `new host ▸ ${hostOf(r)}`}
+        </text>
+      </g>
+    )
+  })
 }
 
 function Tip({ run, keys, baseline, at, width }) {
@@ -141,7 +179,9 @@ function Tip({ run, keys, baseline, at, width }) {
           </p>
         )
       })}
-      <p className="tip-foot">{run.load != null ? `load ${run.load}/${run.threads}` : 'load n/r'}</p>
+      <p className="tip-foot">
+        {hostOf(run)} · {run.load != null ? `load ${run.load}/${run.threads}` : 'load n/r'}
+      </p>
     </div>
   )
 }
@@ -198,6 +238,7 @@ export function HistoryChart({ runs, baseline = 'express' }) {
       >
         <rect className="danger-zone" x={M.l} y={y(1)} width={width - M.l - M.r} height={y(0) - y(1)} />
         <Axes x={x} y={y} yMax={yMax} runs={activeRuns} width={width} />
+        <HostBreaks runs={activeRuns} x={x} width={width} />
         <line className="floor" x1={M.l} x2={width - M.r} y1={y(1)} y2={y(1)} />
         <text className="floor-label" x={M.l + 6} y={y(1) - 6}>
           1.0x: slower than {BASELINE_LABELS[baseline]} below this line

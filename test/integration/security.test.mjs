@@ -21,7 +21,14 @@ test('/:a-:b: dash-heavy paths answer fast (no ReDoS) and match express', async 
   const mk = (factory) => {
     const app = factory()
     app.get('/:a-:b', (req, res) => res.json(req.params))
+    app.get('/c/:x', (req, res) => res.json(req.params))
     return app
+  }
+  const medianMs = async (base, path) => {
+    await timed(base, path) // warm up
+    const times = []
+    for (let i = 0; i < 5; i++) times.push((await timed(base, path)).ms)
+    return median(times)
   }
   const s = await start(mk(express))
   const o = await start(mk(realExpress))
@@ -34,10 +41,14 @@ test('/:a-:b: dash-heavy paths answer fast (no ReDoS) and match express', async 
       assert.equal(got.text.split('\r\n\r\n')[1], want.text.split('\r\n\r\n')[1], path.slice(0, 20))
     }
     for (const path of [`/${'-'.repeat(50_000)}`, `/${'a-'.repeat(25_000)}b`, `/${'-'.repeat(25_000)}!`]) {
-      await timed(s.base, path) // warm up
-      const times = []
-      for (let i = 0; i < 5; i++) times.push((await timed(s.base, path)).ms)
-      assert.ok(median(times) < 10, `median ${median(times).toFixed(1)} ms for ${path.slice(0, 12)}`)
+      // The bound is 5x a plain 50,000-char request measured in the same run (2 ms floor, so 10 ms on an idle
+      // host). A busy host slows both alike, while a ReDoS path takes seconds.
+      const control = await medianMs(s.base, `/c/${'a'.repeat(50_000)}`)
+      const ms = await medianMs(s.base, path)
+      assert.ok(
+        ms < 5 * Math.max(control, 2),
+        `median ${ms.toFixed(1)} ms for ${path.slice(0, 12)} (control ${control.toFixed(1)} ms)`,
+      )
     }
   } finally {
     await s.close()

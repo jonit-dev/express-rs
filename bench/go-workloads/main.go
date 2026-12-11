@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -133,6 +134,21 @@ func buildWorkload(name string) (http.Handler, bool) {
 	case "hello":
 		mux.HandleFunc("GET /users/{id}", handleHello)
 		return mux, true
+	case "hello-pure":
+		mux.HandleFunc("GET /users/{id}", handleHelloPure)
+		return mux, true
+	case "routes-pure":
+		for i := range 1000 {
+			route := i
+			mux.HandleFunc("GET /r"+strconv.Itoa(route)+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, http.StatusOK, struct {
+					Route int     `json:"route"`
+					ID    string  `json:"id"`
+					N     float64 `json:"n"`
+				}{Route: route, ID: r.PathValue("id"), N: rand.Float64()})
+			})
+		}
+		return mux, true
 	case "routes-1000":
 		for i := range 1000 {
 			route := i
@@ -161,6 +177,9 @@ func buildWorkload(name string) (http.Handler, bool) {
 	case "api":
 		mux.HandleFunc("GET /api/items/{id}", handleAPI)
 		return corsMiddleware(compressMiddleware(mux)), true
+	case "dynamic-gzip", "dynamic-br":
+		mux.HandleFunc("GET /dyn/{id}", handleDynamic)
+		return compressMiddleware(mux), true
 	default:
 		return nil, false
 	}
@@ -196,6 +215,20 @@ func handleHello(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleHelloPure is hello with rand.Float64() as the per-request value, like the JS Math.random() route.
+func handleHelloPure(w http.ResponseWriter, r *http.Request) {
+	var qPtr *string
+	if q := r.URL.Query(); q.Has("q") {
+		val := q.Get("q")
+		qPtr = &val
+	}
+	writeJSON(w, http.StatusOK, struct {
+		ID string  `json:"id"`
+		Q  *string `json:"q,omitempty"`
+		N  float64 `json:"n"`
+	}{ID: r.PathValue("id"), Q: qPtr, N: rand.Float64()})
+}
+
 func handleRealistic(w http.ResponseWriter, r *http.Request) {
 	var sid string
 	if c, err := r.Cookie("sid"); err == nil {
@@ -222,6 +255,33 @@ func handleAPI(w http.ResponseWriter, r *http.Request) {
 		ID:    r.PathValue("id"),
 		Items: defaultItems,
 	})
+}
+
+type dynamicRow struct {
+	ID    int      `json:"id"`
+	Name  string   `json:"name"`
+	Score int64    `json:"score"`
+	Tags  []string `json:"tags"`
+}
+
+// handleDynamic builds the same fresh ~22 KB body per request as the JS dynamic route.
+func handleDynamic(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	n := hits.Add(1)
+	rows := make([]dynamicRow, 300)
+	for i := range rows {
+		rows[i] = dynamicRow{
+			ID:    i,
+			Name:  "row-" + id + "-" + strconv.FormatInt(n, 10) + "-" + strconv.Itoa(i),
+			Score: (int64(i)*7 + n) % 1000,
+			Tags:  []string{"alpha", "beta", "t" + strconv.FormatInt((int64(i)+n)%17, 10)},
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		ID   string       `json:"id"`
+		N    int64        `json:"n"`
+		Rows []dynamicRow `json:"rows"`
+	}{ID: id, N: n, Rows: rows})
 }
 
 type orderRequest struct {

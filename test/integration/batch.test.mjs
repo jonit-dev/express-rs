@@ -10,6 +10,7 @@ const { jsDispatchCount, jsEntryCount } = createRequire(import.meta.url)('../../
 
 function makeApp() {
   const app = express()
+  app[Symbol.for('express-rs.noLower')] = true // these tests count JS entries; RX-25 would answer this route in Rust
   app.get('/users/:id', (req, res) => res.json({ id: req.params.id, q: req.query.q }))
   return app
 }

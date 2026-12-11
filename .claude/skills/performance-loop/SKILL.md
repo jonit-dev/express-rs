@@ -24,7 +24,7 @@ This skill is the express-rs version. Rules that never bend:
 
 1. Smallest change that tests the hypothesis. Touch no unrelated code.
 2. `source ~/.nvm/nvm.sh && nvm use 24 && npm run check` must exit 0 (Biome, rustfmt, clippy, cargo tests, node tests).
-3. Compat must not drop: `node scripts/compat-report.mjs` prints 1259/1261 (the baseline of real Express too).
+3. Compat must not drop: `node scripts/compat-report.mjs` prints 1261/1261 (the baseline of real Express too).
 4. **Trap:** `npm run check` leaves a DEBUG binary (`build:debug`). A debug binary measures nothing. Always do step 2.1 before timing.
 
 ## 2. Measure
@@ -59,7 +59,7 @@ node bench/profile-top.mjs $P/*.cpuprofile 25   # top self-time, idle excluded
    - RPS gain beyond the noise floor (at least 3x it, and at least 3%) on the targeted workload.
    - No workload under 1.0x versus Express, in the dashboard hero tile.
    - p99 is no worse on any workload. Errors stay 0. GC pause does not rise.
-   - `npm run check` is green and compat is still 1259/1261.
+   - `npm run check` is green and compat is still 1261/1261.
 3. **Keep:** commit the code and the kept `bench/results/*.json` together. Message: hypothesis, before and after RPS and p99, load. Delete result files of discarded runs.
 4. **Revert:** `git checkout -- <files>` (or `git revert`). Keep the failed run's numbers in the log, not in `bench/results/`.
 5. **Log every iteration** (keep or revert) by appending to `docs/performance-log.md`:

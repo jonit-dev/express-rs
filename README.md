@@ -37,6 +37,25 @@ const server = app.listen(0, async () => {
 A Rust server (`hyper` + `tokio`, bridged to V8 with `napi` v3) owns the sockets and HTTP parsing.
 Your routes, middleware and error handlers run unchanged on Express 5's own router and helpers.
 
+## Multi-core: opt-in worker isolates
+
+`app.listen(port, { workers: 4 })` (or `workers: 'auto'`, one per available core) serves one port from several V8 isolates in
+one process. The main thread is one isolate; the others are `worker_threads` that run your entry file again. Each isolate binds
+the port with `SO_REUSEPORT`, so the kernel spreads new connections over them. All isolates share one Rust Tokio pool, so memory
+stays below one process per core (`node:cluster`).
+
+```javascript
+// server.js: runs in every isolate, so keep it stateless.
+const server = app.listen(3000, { workers: 4 }, () => console.log('listening')) // the callback runs in each isolate
+process.on('SIGTERM', () => server.close()) // main thread: every worker stops accepting, drains, then exits
+```
+
+- The app must hold no state that needs to be shared: sessions in memory, counters and database pools exist once per isolate.
+- Default `app.listen(port)` is unchanged: one isolate.
+- `server.close()` on the main thread closes all isolates; the process exits by itself after the drain.
+- A worker that crashes makes the main server emit `'error'`.
+- Not supported yet: TLS with `workers` (throws). Windows has no `SO_REUSEPORT`: it warns and serves from one isolate.
+
 ## What runs in Rust and what runs as real Express
 
 | Part                                                       | Where it runs                                                                                                     |
@@ -112,9 +131,9 @@ const server = app.listen(0, async () => {
 
 ## Compatibility
 
-- **Express test suite:** the vendored Express 5.3.0 suite passes **1259 of 1261** (99.8%) with `node scripts/compat-report.mjs`.
-  Real Express under the same harness also scores 1259: the 2 misses are `req.ip` tests that read a client socket address
-  that `supertest` exposes only for its own servers. Evidence: [PRD-RX-04](docs/PRDs/done/PRD-RX-04-express-test-suite-grind.md).
+- **Express test suite:** the vendored Express 5.3.0 suite passes **1261 of 1261** (100%) with `node scripts/compat-report.mjs`, on the default lane and with `LANE=uv`.
+  Real Express passes 1261 under the same harness (`TARGET=express`). Two `req.ip` tests read `test._server.address()`; the harness
+  now exposes it. Evidence: [PRD-RX-36](docs/PRDs/PRD-RX-36-express-compat-req-ip.md).
 - **Known differences from Node and Express** (each is recorded in a PRD decision):
   - hyper never sends `Content-Length: 0` on a `204` response (RFC 9110 section 8.6). Node and Express do.
   - On `headersTimeout`, and on `requestTimeout` for a body that JS streams, the connection drops. Node first writes `408`.
@@ -163,6 +182,8 @@ Other rows from the same run:
 - **10,000 held SSE streams, RSS:** `express` 251 MiB, express-rs 374 MiB, `fulmine.js` 112 MiB.
 - **Alpine install** (`node:22-alpine`, offline warm cache): express-rs `npm i` takes 1,146 ms and serves a request.
   `fulmine.js` needs `git` to install and cannot serve on musl.
+
+**100,000 held idle SSE streams, RSS** (own runs, not the run above: 15 s heartbeats, 60 s hold, `ulimit -n 1048576`, 4 loopback source addresses, AMD Ryzen 9 5900X 24 threads, Node v24.22.1, go1.26.3, release build, load 6–28): Go `net/http` 2,146 MiB, `express` 1,661 MiB, `fulmine.js` 432 MiB, express-rs 608–621 MiB on the default lane (Tokio on 24 threads) and 469–471 MiB with the `uv` lane forced (`LANE=uv`, a separate run). Go is measured at `87d19af`, express-rs at `87d19af` and again at `2f0a87f`. Method and per-stream numbers: [`PRD-RX-24`](docs/PRDs/PRD-RX-24-stream-ram-beat-go.md).
 
 On routes that your JS handles, expect 1.09x to 5.71x `express` and 0.34x to 0.63x of `fulmine.js` today (up to 1.42x on CORS + gzip + JSON, and 3.18x–4.39x on native static files).
 Order of work: [`docs/PRDs/ROADMAP.md`](docs/PRDs/ROADMAP.md).

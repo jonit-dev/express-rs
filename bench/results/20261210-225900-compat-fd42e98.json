@@ -1,0 +1,22 @@
+{
+  "suite": "compat",
+  "date": "2026-12-10",
+  "recordedAt": "2026-12-10T22:59:00-07:00",
+  "commit": "fd42e98",
+  "dirty": false,
+  "cpu": null,
+  "threads": null,
+  "load": null,
+  "source": "docs/PRDs/PRD-RX-36-express-compat-req-ip.md",
+  "note": "Vendored Express 5.3.0 test suite, run on a clean snapshot of main from a path without a dot-directory, release build. Also 1261/1261 with LANE=uv. The 2 earlier misses were req.ip tests that read test._server.address(): the supertest shim did not expose it (harness gap, same on real Express). Commands: node scripts/compat-report.mjs, LANE=uv node scripts/compat-report.mjs and TARGET=express node scripts/compat-report.mjs.",
+  "compat": {
+    "express": {
+      "passed": 1261,
+      "total": 1261
+    },
+    "expressRs": {
+      "passed": 1261,
+      "total": 1261
+    }
+  }
+}

@@ -17,6 +17,7 @@ import {
   worstVs,
 } from './data.js'
 import { Meter, Prov, Status } from './parts.jsx'
+import { relevanceOf } from './relevance.js'
 
 const Pair = ({ label, a, b }) => (
   <div className="pair">
@@ -113,7 +114,10 @@ export function SpeedTile({ w, run }) {
   return (
     <article className={`card tile ${cardClass(ok, beats)}`}>
       <div>
-        <h3>{friendlyName(w)}</h3>
+        <h3>
+          {friendlyName(w)}
+          {relevanceOf(w.key).tier === 3 && <span className="tag tag--synth">synthetic</span>}
+        </h3>
         <p className="card-sub">{concurrencyLabel(w.key)}</p>
       </div>
       <p className="value">{fmtX(x)}</p>
@@ -150,7 +154,7 @@ export function SseTile({ run }) {
       <h3>SSE {fmtInt(sse.streams)} idle streams</h3>
       <p className="value">{fmtMb(rs?.heldRssMb)}</p>
       <Status level={sse.pass ? 'ok' : 'bad'}>
-        {fmtX(ve)} vs Express · {sse.pass ? 'within <=0.40x goal' : 'above <=0.40x goal'}
+        {fmtX(ve)} RSS vs Express · {sse.pass ? 'within <=0.40x goal' : 'above <=0.40x goal'}
       </Status>
       <BeatsFulmine beats={vf != null && vf <= 1} ratio={vf} word="the RSS" />
       <dl>
@@ -159,9 +163,9 @@ export function SseTile({ run }) {
         <StatRow label="fulmine.js" val={ssePair(rows.fulmine)} muted={!rows.fulmine} />
         <StatRow label="Go net/http" val={ssePair(rows.go)} muted={!rows.go} />
         <WinnerRows criteria={sseCriteria(sse)} />
-        <StatRow label="vs express" val={fmtX(ve)} muted={ve == null} />
-        <StatRow label="vs fulmine" val={fmtX(vf)} muted={vf == null} />
-        <StatRow label="vs Go" val={fmtX(vg)} muted={vg == null} />
+        <StatRow label="RSS vs express (lower is better)" val={fmtX(ve)} muted={ve == null} />
+        <StatRow label="RSS vs fulmine (lower is better)" val={fmtX(vf)} muted={vf == null} />
+        <StatRow label="RSS vs Go (lower is better)" val={fmtX(vg)} muted={vg == null} />
       </dl>
       <Prov run={run} />
     </article>
@@ -190,6 +194,7 @@ export function TlsTile({ w, run }) {
         <Pair label="RSS" a={fmtMb(rssOf(e))} b={fmtMb(rssOf(r))} />
         <Pair label="errors" a={fmtInt(e?.errors)} b={fmtInt(r?.errors)} />
         <WinnerRows criteria={workloadCriteria(w)} />
+        <BaselineSummary label="vs fulmine" ratio={speedupVs(w, 'fulmine')} target={w.fulmine} />
         <BaselineSummary label="vs Go" ratio={speedupVs(w, 'go')} target={w.go} />
       </dl>
       <Prov run={run} />
@@ -201,7 +206,7 @@ export function TlsSection({ run }) {
   if (!run?.workloads?.length) return null
   return (
     <section aria-labelledby="h-tls">
-      <h2 id="h-tls">TLS &amp; HTTP/2: express vs express-rs vs Go</h2>
+      <h2 id="h-tls">TLS &amp; HTTP/2: express vs express-rs · fulmine.js · Go</h2>
       <div className="grid kpis">
         {run.workloads.map((w) => (
           <TlsTile key={w.key} w={w} run={run} />
@@ -321,7 +326,14 @@ export function NotesTile({ runs }) {
       </p>
       <p>
         On <code>static-br</code> and <code>static-gzip</code>, express-rs uses its built-in mtime-validated encoded
-        static cache; Express, fulmine.js, and Go use their standard static + dynamic compression stacks.
+        static cache; Express, fulmine.js, and Go use their standard static + dynamic compression stacks. The uncached
+        comparison is <code>dynamic-gzip</code> and <code>dynamic-br</code>: a fresh ~22 KB body per request, compressed
+        per request on every target.
+      </p>
+      <p>
+        <code>hello-pure</code> and <code>routes-pure</code> repeat <code>hello</code> and <code>routes-1000</code> with
+        closure-free handlers and <code>Math.random()</code> as the per-request value, so express-rs route lowering can
+        apply. The original rows keep their closure counter and stay in V8.
       </p>
       <p>
         {loaded} of {runs.length} runs were taken on a loaded machine (1-minute load at least half the thread count).

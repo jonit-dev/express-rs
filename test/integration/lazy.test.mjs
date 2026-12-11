@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { express, isExpress, start } from './_target.mjs'
@@ -18,6 +19,43 @@ test('AC-5: a route that never reads headers materializes no headers across the 
     assert.equal(await (await fetch(`${s.base}/all`)).json(), true)
     assert.equal(headerFfiCalls() - before, 1, 'the counter sees a full materialization')
   } finally {
+    await s.close()
+  }
+})
+
+// RX-27: Rust sends a bloom of the request's header names with the dispatch. A name that is not in it needs no FFI call.
+test('RX-27: an absent header costs no FFI call, and a present header is never missed', {
+  skip: isExpress && 'express-rs only',
+}, async () => {
+  const { Request } = createRequire(import.meta.url)('../../index.js')
+  const original = Request.prototype.header
+  let calls = 0
+  Request.prototype.header = function header(name) {
+    calls++
+    return original.call(this, name)
+  }
+  const names = Array.from({ length: 60 }, (_, i) => `x-probe-${i}`)
+  const app = express()
+  app.get('/absent', (req, res) => res.json([req.headers['if-none-match'], req.get('origin'), req.headers.cookie]))
+  app.get('/probe', (req, res) => res.json(names.map((n) => req.headers[n])))
+  const s = await start(app)
+  try {
+    const none = await fetch(`${s.base}/absent`)
+    assert.deepEqual(await none.json(), [null, null, null])
+    assert.equal(calls, 0, 'absent headers cross the FFI zero times')
+    // The bloom has false positives (a call that finds nothing) but no false negatives.
+    const sent = Object.fromEntries(names.map((n, i) => [n, `v${i}`]))
+    const some = await fetch(`${s.base}/probe`, { headers: sent })
+    assert.deepEqual(
+      await some.json(),
+      names.map((n) => sent[n]),
+    )
+    assert.ok(calls >= names.length, 'every present header is read (a full bloom adds false positives)')
+    calls = 0
+    await (await fetch(`${s.base}/absent`, { headers: { origin: 'https://a.example' } })).json()
+    assert.equal(calls, 1, 'only the one present header crosses the FFI')
+  } finally {
+    Request.prototype.header = original
     await s.close()
   }
 })
@@ -108,3 +146,42 @@ test('reading a Readable property on app.request does not share stream state bet
 function IncomingProto(app) {
   return Object.getPrototypeOf(app.request)
 }
+
+// node:http, not fetch: fetch turns a 304 into the cached 200.
+const status = (base, headers) =>
+  new Promise((resolve, reject) =>
+    http
+      .get(base, { headers }, (res) => {
+        res.resume()
+        res.on('end', () => resolve({ code: res.statusCode, etag: res.headers.etag }))
+      })
+      .on('error', reject),
+  )
+
+// RX-30: with no validator header on the request, res.json() on a GET reads no request header across the FFI.
+test('a GET reply without if-none-match or if-modified-since reads no header', { skip: isExpress }, async () => {
+  const reads = []
+  const app = express()
+  app.use((req, res, next) => {
+    const header = req._handle.header.bind(req._handle)
+    req._handle.header = (name) => {
+      reads.push(name)
+      return header(name)
+    }
+    next()
+  })
+  app.get('/j', (req, res) => res.json({ ok: true }))
+  const s = await start(app)
+  try {
+    const plain = await status(`${s.base}/j`)
+    assert.equal(plain.code, 200)
+    assert.deepEqual(reads, [])
+    const match = await status(`${s.base}/j`, { 'if-none-match': plain.etag })
+    assert.equal(match.code, 304)
+    assert.ok(reads.includes('if-none-match'), 'a request with a validator still reads it')
+    const other = await status(`${s.base}/j`, { 'if-none-match': '"x"' })
+    assert.equal(other.code, 200)
+  } finally {
+    await s.close()
+  }
+})

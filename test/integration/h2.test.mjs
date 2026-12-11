@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
 import { createTestCerts } from './_certs.mjs'
+import { hostLag } from './_lag.mjs'
 import { express, isExpress } from './_target.mjs'
 
 const c = createTestCerts()
@@ -242,7 +243,7 @@ test('AC-4: server.close() sends GOAWAY, rejects new streams, and lets in-flight
   app.get('/slow', async (req, res) => {
     res.setHeader('content-type', 'text/plain')
     res.write('first-')
-    await sleep(250)
+    await sleep(800) // close() must return in under half of this: a close() that waits for the drain takes all of it
     res.end('second')
   })
   const server = await startH2(app)
@@ -262,8 +263,8 @@ test('AC-4: server.close() sends GOAWAY, rejects new streams, and lets in-flight
         resolve()
       }),
     )
-    assert.ok(performance.now() - t0 < 10, 'close() does not block')
-    await sleep(50)
+    assert.ok(performance.now() - t0 < 400, 'close() does not block')
+    for (let i = 0; i < 500 && !goawaySeen; i++) await sleep(10)
     assert.equal(goawaySeen, true, 'client received HTTP/2 GOAWAY')
     await assert.rejects(h2Request(client, { ':path': '/slow' }))
     const res = await inflight
@@ -357,6 +358,7 @@ test('keepAliveTimeout sends GOAWAY and closes idle HTTP/2 session cleanly', { s
   const server = await startH2(app)
   server.keepAliveTimeout = 250
   server.keepAliveTimeoutBuffer = 0
+  const lag = await hostLag()
   const client = await connectH2(server.address().port)
   let goaway = false
   client.on('goaway', () => {
@@ -369,8 +371,14 @@ test('keepAliveTimeout sends GOAWAY and closes idle HTTP/2 session cleanly', { s
     await new Promise((resolve) => client.once('close', resolve))
     const ms = performance.now() - t0
     assert.equal(goaway, true)
-    assert.ok(ms >= 150 && ms <= 500, `idle h2 session closed after ${ms.toFixed(0)} ms`)
+    // The timeout is 250 ms: never early, and late only by the scheduler pause seen in the same window.
+    const pause = lag.gap(performance.timeOrigin + t0, performance.timeOrigin + performance.now())
+    assert.ok(
+      ms >= 150 && ms <= 500 + 2 * pause,
+      `idle h2 session closed after ${ms.toFixed(0)} ms (host pause ${pause.toFixed(0)} ms)`,
+    )
   } finally {
+    lag.stop()
     client.close()
     await new Promise((r) => server.close(r))
   }
