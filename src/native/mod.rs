@@ -37,13 +37,27 @@ impl Inline {
 }
 
 impl crate::server::Native {
+  /// RX-25: lowers the routes of `spec` that the analyzer proves; returns how many.
+  pub(crate) fn set_lowered(
+    &mut self,
+    spec: &crate::lower::LowerSpec,
+    on: std::sync::Arc<std::sync::atomic::AtomicBool>,
+  ) -> u32 {
+    self.lowered = crate::lower::Lowered::build(spec, on);
+    self.lowered.len() as u32
+  }
+
   /// The first inline stage that answers this request.
   pub(crate) fn answer_inline(
     &self,
     parts: &hyper::http::request::Parts,
     ip: std::net::IpAddr,
   ) -> Option<hyper::Response<http_body_util::Full<hyper::body::Bytes>>> {
-    self.inline.iter().find_map(|s| s.answer(parts, ip, self.powered_by))
+    self
+      .inline
+      .iter()
+      .find_map(|s| s.answer(parts, ip, self.powered_by))
+      .or_else(|| self.lowered.answer(parts, self.powered_by))
   }
 
   pub(crate) fn add_rate_limit(

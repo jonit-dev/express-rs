@@ -1,0 +1,325 @@
+//! Executes a `Program` for one request (RX-25). Every op is exact JS semantics for the values it accepts;
+//! a value or input it does not model returns `None`, and the caller hands the untouched request to V8 (deopt).
+use std::borrow::Cow;
+
+use super::ir::{Op, Program, Value};
+
+/// What a request gives the program. `params` are already percent-decoded.
+pub struct Input<'a> {
+  pub params: &'a [Cow<'a, str>],
+  pub query: Option<&'a str>,
+}
+
+/// More pairs than this and `querystring.parse` may drop keys (maxKeys 1000): V8 decides.
+const MAX_QUERY_PAIRS: usize = 1000;
+
+pub fn run(program: &Program, input: &Input) -> Option<Value> {
+  let mut stack: Vec<Value> = Vec::with_capacity(8);
+  let mut locals = vec![Value::Undefined; program.locals as usize];
+  for op in &program.ops {
+    step(op, input, &mut stack, &mut locals)?;
+  }
+  stack.pop()
+}
+
+fn step(op: &Op, input: &Input, stack: &mut Vec<Value>, locals: &mut [Value]) -> Option<()> {
+  match op {
+    Op::Const(v) => stack.push(v.clone()),
+    Op::Param(i) => stack.push(Value::Str(input.params.get(*i as usize)?.to_string())),
+    Op::Query(name) => stack.push(query_value(input.query, name)?),
+    Op::DateNow => stack.push(Value::Num(now_ms())),
+    Op::Random => stack.push(Value::Num(random())),
+    Op::Load(i) => stack.push(locals.get(*i as usize)?.clone()),
+    Op::Store(i) => *locals.get_mut(*i as usize)? = stack.pop()?,
+    Op::Add => {
+      let b = stack.pop()?;
+      let a = stack.pop()?;
+      stack.push(add(a, b)?);
+    }
+    Op::Concat(n) => {
+      let parts = stack.split_off(stack.len().checked_sub(*n as usize)?);
+      stack.push(Value::Str(concat(&parts)?));
+    }
+    Op::MakeObj(keys) => {
+      let values = stack.split_off(stack.len().checked_sub(keys.len())?);
+      stack.push(Value::Obj(keys.iter().cloned().zip(values).collect()));
+    }
+    Op::MakeArr(n) => {
+      let items = stack.split_off(stack.len().checked_sub(*n as usize)?);
+      stack.push(Value::Arr(items));
+    }
+  }
+  Some(())
+}
+
+/// `Math.random()`: xorshift64* per thread, seeded from the OS through `RandomState`. Not for secrets, like V8's.
+fn random() -> f64 {
+  use std::{
+    cell::Cell,
+    collections::hash_map::RandomState,
+    hash::{BuildHasher, Hasher},
+  };
+  thread_local! {
+    static STATE: Cell<u64> = Cell::new(RandomState::new().build_hasher().finish() | 1);
+  }
+  STATE.with(|s| {
+    let mut x = s.get();
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    s.set(x);
+    (x.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
+  })
+}
+
+fn now_ms() -> f64 {
+  std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map_or(0.0, |d| d.as_millis() as f64)
+}
+
+/// `a + b` for primitives: a string on either side concatenates, otherwise both convert to numbers.
+fn add(a: Value, b: Value) -> Option<Value> {
+  if matches!(a, Value::Str(_)) || matches!(b, Value::Str(_)) {
+    return Some(Value::Str(to_str(&a)? + &to_str(&b)?));
+  }
+  Some(Value::Num(to_num(&a)? + to_num(&b)?))
+}
+
+/// JS `ToNumber` for the non-string primitives.
+fn to_num(v: &Value) -> Option<f64> {
+  match v {
+    Value::Undefined => Some(f64::NAN),
+    Value::Null => Some(0.0),
+    Value::Bool(b) => Some(f64::from(u8::from(*b))),
+    Value::Num(n) => Some(*n),
+    Value::Str(_) | Value::Arr(_) | Value::Obj(_) => None,
+  }
+}
+
+fn concat(parts: &[Value]) -> Option<String> {
+  let mut out = String::new();
+  for p in parts {
+    out.push_str(&to_str(p)?);
+  }
+  Some(out)
+}
+
+/// JS `ToString` for the primitives; objects and arrays go to V8.
+fn to_str(v: &Value) -> Option<String> {
+  Some(match v {
+    Value::Undefined => "undefined".into(),
+    Value::Null => "null".into(),
+    Value::Bool(b) => b.to_string(),
+    Value::Num(n) => number(*n)?,
+    Value::Str(s) => s.clone(),
+    Value::Arr(_) | Value::Obj(_) => return None,
+  })
+}
+
+/// `Number::toString(10)` for the range where Rust's shortest-digit `Display` prints the same text.
+pub fn number(n: f64) -> Option<String> {
+  if n.is_nan() {
+    return Some("NaN".into());
+  }
+  if n == 0.0 {
+    return Some("0".into());
+  }
+  if n.is_infinite() {
+    return Some(if n > 0.0 { "Infinity" } else { "-Infinity" }.into());
+  }
+  let a = n.abs();
+  (1e-6..1e21).contains(&a).then(|| n.to_string())
+}
+
+/// `decodeURIComponent`: None on a malformed escape or invalid UTF-8 (JS throws, Express answers 400).
+pub fn decode(s: &str) -> Option<Cow<'_, str>> {
+  if !s.contains('%') {
+    return Some(Cow::Borrowed(s));
+  }
+  let b = s.as_bytes();
+  let mut out = Vec::with_capacity(b.len());
+  let mut i = 0;
+  while i < b.len() {
+    if b[i] == b'%' {
+      let hi = hex(*b.get(i + 1)?)?;
+      let lo = hex(*b.get(i + 2)?)?;
+      out.push(hi << 4 | lo);
+      i += 3;
+    } else {
+      out.push(b[i]);
+      i += 1;
+    }
+  }
+  String::from_utf8(out).ok().map(Cow::Owned)
+}
+
+fn hex(b: u8) -> Option<u8> {
+  (b as char).to_digit(16).map(|d| d as u8)
+}
+
+/// `querystring.parse(raw)[name]`: the string, undefined, or None for what V8 must decide
+/// (a repeated key makes an array; a bad escape or a huge query changes the result).
+fn query_value(raw: Option<&str>, name: &str) -> Option<Value> {
+  let Some(raw) = raw else { return Some(Value::Undefined) };
+  let mut found = None;
+  for (n, pair) in raw.split('&').enumerate() {
+    if n >= MAX_QUERY_PAIRS {
+      return None;
+    }
+    if pair.is_empty() {
+      continue; // `a=1&&b=2`: querystring skips an empty segment
+    }
+    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+    if unescape(k)? != name {
+      continue;
+    }
+    if found.is_some() {
+      return None;
+    }
+    found = Some(unescape(v)?);
+  }
+  Some(found.map_or(Value::Undefined, |s| Value::Str(s.into_owned())))
+}
+
+/// `querystring.unescape` after `+` becomes a space.
+fn unescape(s: &str) -> Option<Cow<'_, str>> {
+  if s.contains('+') {
+    decode(&s.replace('+', " ")).map(|c| Cow::Owned(c.into_owned()))
+  } else {
+    decode(s)
+  }
+}
+
+/// `JSON.stringify(value)` into `out`. None: a top-level undefined (no body) or a number outside the exact range.
+pub fn json(v: &Value, out: &mut Vec<u8>) -> Option<()> {
+  match v {
+    Value::Undefined => return None,
+    Value::Null => out.extend_from_slice(b"null"),
+    Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+    Value::Num(n) if !n.is_finite() => out.extend_from_slice(b"null"),
+    Value::Num(n) => out.extend_from_slice(number(*n)?.as_bytes()),
+    Value::Str(s) => json_str(s, out),
+    Value::Arr(items) => json_arr(items, out)?,
+    Value::Obj(fields) => json_obj(fields, out)?,
+  }
+  Some(())
+}
+
+fn json_arr(items: &[Value], out: &mut Vec<u8>) -> Option<()> {
+  out.push(b'[');
+  for (i, item) in items.iter().enumerate() {
+    if i > 0 {
+      out.push(b',');
+    }
+    // An undefined element serializes as null.
+    json(if *item == Value::Undefined { &Value::Null } else { item }, out)?;
+  }
+  out.push(b']');
+  Some(())
+}
+
+fn json_obj(fields: &[(Box<str>, Value)], out: &mut Vec<u8>) -> Option<()> {
+  out.push(b'{');
+  let mut first = true;
+  for (k, v) in fields.iter().filter(|(_, v)| *v != Value::Undefined) {
+    if !first {
+      out.push(b',');
+    }
+    first = false;
+    json_str(k, out);
+    out.push(b':');
+    json(v, out)?;
+  }
+  out.push(b'}');
+  Some(())
+}
+
+fn json_str(s: &str, out: &mut Vec<u8>) {
+  out.push(b'"');
+  for c in s.chars() {
+    match c {
+      '"' => out.extend_from_slice(b"\\\""),
+      '\\' => out.extend_from_slice(b"\\\\"),
+      '\u{8}' => out.extend_from_slice(b"\\b"),
+      '\u{c}' => out.extend_from_slice(b"\\f"),
+      '\n' => out.extend_from_slice(b"\\n"),
+      '\r' => out.extend_from_slice(b"\\r"),
+      '\t' => out.extend_from_slice(b"\\t"),
+      c if c < ' ' => out.extend_from_slice(format!("\\u{:04x}", c as u32).as_bytes()),
+      c => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+    }
+  }
+  out.push(b'"');
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn body(v: &Value) -> String {
+    let mut out = Vec::new();
+    json(v, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+  }
+
+  #[test]
+  fn json_matches_json_stringify() {
+    let v = Value::Obj(vec![
+      ("a".into(), Value::Str("x\"\\\n\u{1}é😀".into())),
+      ("gone".into(), Value::Undefined),
+      ("n".into(), Value::Num(-0.0)),
+      ("f".into(), Value::Num(3.5)),
+      (
+        "arr".into(),
+        Value::Arr(vec![Value::Undefined, Value::Null, Value::Bool(true)]),
+      ),
+    ]);
+    assert_eq!(
+      body(&v),
+      r#"{"a":"x\"\\\n\u0001é😀","n":0,"f":3.5,"arr":[null,null,true]}"#
+    );
+  }
+
+  #[test]
+  fn random_is_uniform_in_the_unit_interval() {
+    let xs: Vec<f64> = (0..20_000).map(|_| random()).collect();
+    assert!(xs.iter().all(|x| (0.0..1.0).contains(x)));
+    let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+    assert!((mean - 0.5).abs() < 0.02, "mean {mean}");
+    let distinct: std::collections::HashSet<u64> = xs.iter().map(|x| x.to_bits()).collect();
+    assert!(distinct.len() > 19_990);
+  }
+
+  #[test]
+  fn numbers_use_js_text_or_deopt() {
+    assert_eq!(number(1e20).as_deref(), Some("100000000000000000000"));
+    assert_eq!(number(1e21), None);
+    assert_eq!(number(1e-7), None);
+    assert_eq!(number(0.000001).as_deref(), Some("0.000001"));
+    assert_eq!(number(f64::NAN).as_deref(), Some("NaN"));
+  }
+
+  #[test]
+  fn decode_follows_decode_uri_component() {
+    assert_eq!(decode("a%20b%C3%A9").as_deref(), Some("a bé"));
+    assert_eq!(decode("%E0%A4%A"), None);
+    assert_eq!(decode("%C3"), None);
+    assert_eq!(decode("%zz"), None);
+  }
+
+  #[test]
+  fn query_follows_querystring_parse() {
+    let q = |raw, k| query_value(Some(raw), k);
+    assert_eq!(q("q=a+b%21&x=1", "q"), Some(Value::Str("a b!".into())));
+    assert_eq!(q("x=1", "q"), Some(Value::Undefined));
+    assert_eq!(q("q", "q"), Some(Value::Str(String::new())));
+    assert_eq!(q("q=a&q=b", "q"), None);
+    assert_eq!(q("q=%zz", "q"), None);
+    assert_eq!(q("%71=k", "q"), Some(Value::Str("k".into())));
+    assert_eq!(query_value(None, "q"), Some(Value::Undefined));
+    assert_eq!(q("", ""), Some(Value::Undefined)); // `/p?` and `a=1&&b=2` have no empty key
+    assert_eq!(q("a=1&&b=2", ""), Some(Value::Undefined));
+    assert_eq!(q("=x", ""), Some(Value::Str("x".into())));
+  }
+}

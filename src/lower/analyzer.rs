@@ -1,0 +1,461 @@
+//! Static analysis of a handler's source (RX-25). `lower` accepts only the subset whose every effect it can
+//! reproduce exactly; anything else is `Err(reason)` and the route stays on V8 with no runtime cost.
+//!
+//! Accepted handler shape: `(req, res) => ...` or `function (req, res) { ... }`, sync, two plain identifier
+//! params, `const` locals, and one final `res.json(E)` / `res.send(E)` (optionally `res.status(N).` first), either
+//! as the arrow body or as a `return` / expression statement. `E` is built from literals, template literals,
+//! `+`, array and object literals, `req.params.x`, `req.query.x`, locals, and `Date.now()`. Any other identifier
+//! (a closure variable, a global, `this`, `arguments`) is a free variable and rejects the handler.
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{
+  Argument, ArrayExpressionElement, ArrowFunctionBody, BinaryOperator, BindingPattern, CallExpression, Expression,
+  FormalParameters, FunctionBody, MemberExpression, ObjectPropertyKind, PropertyKey, Statement, UnaryOperator,
+  VariableDeclarationKind,
+};
+use oxc_parser::{ParseOptions, Parser};
+use oxc_span::SourceType;
+
+use super::{
+  ir::{Op, Program, Value},
+  vm,
+};
+
+pub type Reject = &'static str;
+type Res<T = ()> = Result<T, Reject>;
+
+/// Compiles `src` (the text of `handler.toString()`), for a route whose pattern names `route_params`.
+pub fn lower(src: &str, route_params: &[&str]) -> Res<Program> {
+  let allocator = Allocator::default();
+  let text = format!("(\n{src}\n)");
+  let options = ParseOptions {
+    preserve_parens: false,
+    ..ParseOptions::default()
+  };
+  let parsed = Parser::new(&allocator, &text, SourceType::script())
+    .with_options(options)
+    .parse();
+  if parsed.diagnostics.has_errors() {
+    return Err("does not parse as a function expression");
+  }
+  let [Statement::ExpressionStatement(stmt)] = &parsed.program.body[..] else {
+    return Err("not a single function expression");
+  };
+  let mut c = Compiler::new(route_params);
+  match &stmt.expression {
+    Expression::ArrowFunctionExpression(f) if !f.r#async => {
+      c.bind_params(&f.params)?;
+      match &f.body {
+        ArrowFunctionBody::FunctionBody(b) => c.block_body(b)?,
+        other => c.respond(other.as_expression().ok_or("arrow body")?)?,
+      }
+    }
+    Expression::FunctionExpression(f) if !f.r#async && !f.generator => {
+      // The function's own name is a binding inside it too: `function Date(req, res)` would shadow the global.
+      if f.id.as_ref().is_some_and(|id| reserved(id.name.as_str())) {
+        return Err("function named like a global the IR reads");
+      }
+      c.bind_params(&f.params)?;
+      c.block_body(f.body.as_deref().ok_or("function without body")?)?;
+    }
+    _ => return Err("not a plain synchronous function"),
+  }
+  c.finish()
+}
+
+struct Compiler<'r> {
+  route_params: &'r [&'r str],
+  req: String,
+  res: String,
+  locals: Vec<String>,
+  ops: Vec<Op>,
+  /// The reply, once the final `res.json` / `res.send` call is compiled.
+  reply: Option<(u16, bool)>,
+}
+
+impl<'r> Compiler<'r> {
+  fn new(route_params: &'r [&'r str]) -> Self {
+    Self {
+      route_params,
+      req: String::new(),
+      res: String::new(),
+      locals: Vec::new(),
+      ops: Vec::new(),
+      reply: None,
+    }
+  }
+
+  fn finish(self) -> Res<Program> {
+    let (status, json) = self.reply.ok_or("no res.json or res.send reply")?;
+    Ok(Program {
+      ops: self.ops,
+      locals: self.locals.len() as u8,
+      status,
+      json,
+    })
+  }
+
+  fn bind_params(&mut self, params: &FormalParameters) -> Res {
+    let [req, res] = &params.items[..] else {
+      return Err("handler does not take exactly (req, res)");
+    };
+    if params.rest.is_some() || req.initializer.is_some() || res.initializer.is_some() {
+      return Err("default or rest parameter");
+    }
+    let (BindingPattern::BindingIdentifier(req), BindingPattern::BindingIdentifier(res)) = (&req.pattern, &res.pattern)
+    else {
+      return Err("destructured parameter");
+    };
+    if req.name == res.name || [&req.name, &res.name].iter().any(|n| reserved(n.as_str())) {
+      return Err("duplicate or reserved parameter name");
+    }
+    self.req = req.name.to_string();
+    self.res = res.name.to_string();
+    Ok(())
+  }
+
+  fn block_body(&mut self, body: &FunctionBody) -> Res {
+    let Some((last, decls)) = body.statements.split_last() else {
+      return Err("empty body");
+    };
+    for stmt in decls {
+      self.declaration(stmt)?;
+    }
+    match last {
+      Statement::ReturnStatement(r) => self.respond(r.argument.as_ref().ok_or("bare return")?),
+      Statement::ExpressionStatement(e) => self.respond(&e.expression),
+      _ => Err("last statement is not a reply"),
+    }
+  }
+
+  fn declaration(&mut self, stmt: &Statement) -> Res {
+    let Statement::VariableDeclaration(decl) = stmt else {
+      return Err("unsupported statement before the reply");
+    };
+    if decl.kind != VariableDeclarationKind::Const {
+      return Err("only const declarations");
+    }
+    for d in &decl.declarations {
+      let BindingPattern::BindingIdentifier(id) = &d.id else {
+        return Err("destructuring declaration");
+      };
+      let init = d.init.as_ref().ok_or("const without value")?;
+      self.expr(init)?; // before the name exists: `const a = a` stays a free variable
+      self.declare(id.name.as_str())?;
+    }
+    Ok(())
+  }
+
+  fn declare(&mut self, name: &str) -> Res {
+    let taken = name == self.req || name == self.res || self.locals.iter().any(|l| l == name);
+    if taken || reserved(name) || self.locals.len() >= 200 {
+      return Err("local name clashes or too many locals");
+    }
+    self.ops.push(Op::Store(self.locals.len() as u8));
+    self.locals.push(name.to_owned());
+    Ok(())
+  }
+
+  /// `res.json(E)`, `res.send(E)`, each optionally behind `res.status(N)`.
+  fn respond(&mut self, e: &Expression) -> Res {
+    let Expression::CallExpression(call) = e else {
+      return Err("reply is not a call");
+    };
+    let (object, method) = static_member(&call.callee).ok_or("reply is not res.json or res.send")?;
+    let json = match method {
+      "json" => true,
+      "send" => false,
+      _ => return Err("reply is not res.json or res.send"),
+    };
+    let status = self.status_of(object)?;
+    let [arg] = &call.arguments[..] else {
+      return Err("reply takes one argument");
+    };
+    self.expr(arg_expression(arg)?)?;
+    self.reply = Some((status, json));
+    Ok(())
+  }
+
+  fn status_of(&self, object: &Expression) -> Res<u16> {
+    if self.is_ident(object, &self.res) {
+      return Ok(200);
+    }
+    let Expression::CallExpression(call) = object else {
+      return Err("reply is not on res");
+    };
+    let (target, method) = static_member(&call.callee).ok_or("reply is not on res")?;
+    if method != "status" || !self.is_ident(target, &self.res) {
+      return Err("reply is not on res");
+    }
+    let [Argument::NumericLiteral(n)] = &call.arguments[..] else {
+      return Err("status is not a number literal");
+    };
+    status_code(n.value)
+  }
+
+  fn is_ident(&self, e: &Expression, name: &str) -> bool {
+    matches!(e, Expression::Identifier(i) if i.name == name)
+  }
+
+  fn expr(&mut self, e: &Expression) -> Res {
+    match e {
+      Expression::BooleanLiteral(b) => self.ops.push(Op::Const(Value::Bool(b.value))),
+      Expression::NullLiteral(_) => self.ops.push(Op::Const(Value::Null)),
+      Expression::NumericLiteral(n) => self.number(n.value)?,
+      Expression::UnaryExpression(u) if u.operator == UnaryOperator::UnaryNegation => match &u.argument {
+        Expression::NumericLiteral(n) => self.number(-n.value)?,
+        _ => return Err("unsupported unary expression"),
+      },
+      Expression::StringLiteral(s) => self.string(plain(s.lone_surrogates, s.value.as_str()))?,
+      Expression::TemplateLiteral(t) => self.template(t)?,
+      Expression::Identifier(i) => self.identifier(i.name.as_str())?,
+      Expression::BinaryExpression(b) if b.operator == BinaryOperator::Addition => {
+        self.expr(&b.left)?;
+        self.expr(&b.right)?;
+        self.ops.push(Op::Add);
+      }
+      Expression::ObjectExpression(o) => self.object(&o.properties)?,
+      Expression::ArrayExpression(a) => self.array(&a.elements)?,
+      Expression::CallExpression(c) => self.call(c)?,
+      _ if e.as_member_expression().is_some() => self.request_field(e)?,
+      _ => return Err("unsupported expression"),
+    }
+    Ok(())
+  }
+
+  fn number(&mut self, n: f64) -> Res {
+    vm::number(n).ok_or("number literal outside the exact text range")?;
+    self.ops.push(Op::Const(Value::Num(n)));
+    Ok(())
+  }
+
+  fn string(&mut self, s: Option<&str>) -> Res {
+    self.ops.push(Op::Const(Value::Str(
+      s.ok_or("string with a lone surrogate")?.to_owned(),
+    )));
+    Ok(())
+  }
+
+  fn template(&mut self, t: &oxc_ast::ast::TemplateLiteral) -> Res {
+    let mut parts = 0usize;
+    for (i, quasi) in t.quasis.iter().enumerate() {
+      if quasi.lone_surrogates {
+        return Err("template text with a lone surrogate");
+      }
+      let text = quasi.value.cooked.ok_or("template text")?.as_str();
+      if !text.is_empty() {
+        self.string(Some(text))?;
+        parts += 1;
+      }
+      if let Some(e) = t.expressions.get(i) {
+        self.expr(e)?;
+        parts += 1;
+      }
+    }
+    self
+      .ops
+      .push(Op::Concat(u8::try_from(parts).map_err(|_| "template too long")?));
+    Ok(())
+  }
+
+  fn identifier(&mut self, name: &str) -> Res {
+    if name == "undefined" {
+      self.ops.push(Op::Const(Value::Undefined));
+    } else if let Some(slot) = self.locals.iter().position(|l| l == name) {
+      self.ops.push(Op::Load(slot as u8));
+    } else {
+      return Err("free variable");
+    }
+    Ok(())
+  }
+
+  fn object(&mut self, props: &[ObjectPropertyKind]) -> Res {
+    let mut keys: Vec<Box<str>> = Vec::with_capacity(props.len());
+    for p in props {
+      let ObjectPropertyKind::ObjectProperty(p) = p else {
+        return Err("method, getter or spread in an object literal");
+      };
+      let key = match &p.key {
+        PropertyKey::StaticIdentifier(k) => k.name.as_str(),
+        PropertyKey::StringLiteral(k) => {
+          plain(k.lone_surrogates, k.value.as_str()).ok_or("key with a lone surrogate")?
+        }
+        _ => return Err("computed or numeric object key"),
+      };
+      // Integer-like keys reorder in JSON.stringify; __proto__ changes the prototype; a repeat keeps its first slot.
+      if key == "__proto__" || key.bytes().all(|b| b.is_ascii_digit()) || keys.iter().any(|k| &**k == key) {
+        return Err("object key the IR does not model");
+      }
+      self.expr(&p.value)?;
+      keys.push(key.into());
+    }
+    self.ops.push(Op::MakeObj(keys.into()));
+    Ok(())
+  }
+
+  fn array(&mut self, items: &[ArrayExpressionElement]) -> Res {
+    for item in items {
+      match item {
+        ArrayExpressionElement::SpreadElement(_) | ArrayExpressionElement::Elision(_) => {
+          return Err("spread or hole in an array literal")
+        }
+        other => self.expr(other.as_expression().ok_or("array element")?)?,
+      }
+    }
+    self
+      .ops
+      .push(Op::MakeArr(u8::try_from(items.len()).map_err(|_| "array too long")?));
+    Ok(())
+  }
+
+  fn call(&mut self, c: &CallExpression) -> Res {
+    let (object, method) = static_member(&c.callee).ok_or("unsupported call")?;
+    let known = |global: &str, name: &str| method == name && self.is_ident(object, global);
+    if !c.arguments.is_empty() || c.optional {
+      return Err("unsupported call");
+    }
+    if known("Date", "now") {
+      self.ops.push(Op::DateNow);
+    } else if known("Math", "random") {
+      self.ops.push(Op::Random);
+    } else {
+      return Err("unsupported call");
+    }
+    Ok(())
+  }
+
+  /// `req.params.x` and `req.query.x` (dot or string-literal bracket access).
+  fn request_field(&mut self, e: &Expression) -> Res {
+    let (inner, name) = member_parts(e).ok_or("unsupported member access")?;
+    let (base, group) = member_parts(inner).ok_or("unsupported member access")?;
+    if !self.is_ident(base, &self.req) || name == "__proto__" {
+      return Err("unsupported member access");
+    }
+    match group {
+      "params" => {
+        let i = self.route_params.iter().position(|p| *p == name);
+        self
+          .ops
+          .push(Op::Param(i.ok_or("req.params field is not in the route pattern")? as u8));
+      }
+      "query" => self.ops.push(Op::Query(name.into())),
+      _ => return Err("unsupported member access"),
+    }
+    Ok(())
+  }
+}
+
+/// Names the IR reads as globals: a binding with one of them would change what the handler means.
+fn reserved(name: &str) -> bool {
+  matches!(name, "undefined" | "Date" | "Math")
+}
+
+/// The text of a string literal, unless it holds a lone surrogate (Rust strings cannot).
+fn plain(lone_surrogates: bool, s: &str) -> Option<&str> {
+  (!lone_surrogates).then_some(s)
+}
+
+fn arg_expression<'a, 'b>(arg: &'b Argument<'a>) -> Res<&'b Expression<'a>> {
+  arg.as_expression().ok_or("spread argument")
+}
+
+/// `object.name` or `object["name"]` (no optional chaining).
+fn member_parts<'a, 'b>(e: &'b Expression<'a>) -> Option<(&'b Expression<'a>, &'b str)> {
+  match e.as_member_expression()? {
+    MemberExpression::StaticMemberExpression(m) if !m.optional => Some((&m.object, m.property.name.as_str())),
+    MemberExpression::ComputedMemberExpression(m) if !m.optional => match &m.expression {
+      Expression::StringLiteral(s) => Some((&m.object, plain(s.lone_surrogates, s.value.as_str())?)),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+fn static_member<'a, 'b>(e: &'b Expression<'a>) -> Option<(&'b Expression<'a>, &'b str)> {
+  member_parts(e)
+}
+
+/// Status codes whose reply has no special body handling in `res.send`: not 1xx, 204, 205, 304.
+fn status_code(n: f64) -> Res<u16> {
+  let ok = n.fract() == 0.0 && (200.0..=599.0).contains(&n) && ![204.0, 205.0, 304.0].contains(&n);
+  let code = n as u16;
+  if ok && hyper::StatusCode::from_u16(code).is_ok_and(|s| s.canonical_reason().is_some()) {
+    Ok(code)
+  } else {
+    Err("status code with special reply handling or no reason phrase")
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::lower::vm::{run, Input};
+  use std::borrow::Cow;
+
+  fn reply(src: &str, params: &[&str], values: &[&str], query: Option<&str>) -> Option<Value> {
+    let program = lower(src, params).expect("lowers");
+    let decoded: Vec<Cow<str>> = values.iter().map(|v| Cow::Borrowed(*v)).collect();
+    run(
+      &program,
+      &Input {
+        params: &decoded,
+        query,
+      },
+    )
+  }
+
+  #[test]
+  fn lowers_the_supported_shapes() {
+    let shapes = [
+      "(req, res) => res.json({ id: req.params.id, q: req.query.q, n: Date.now() })",
+      "(req, res) => res.json({ n: Math.random() })",
+      "function (req, res) { return res.status(201).json([1, 'a', null]) }",
+      "(a, b) => { const x = a.params['id']; b.send(`id=${x}`) }",
+      "(req, res) => res.send('a' + req.params.id)",
+    ];
+    for s in shapes {
+      assert!(lower(s, &["id"]).is_ok(), "{s}");
+    }
+  }
+
+  #[test]
+  fn evaluates_inputs_per_request() {
+    let src = "(req, res) => res.json({ id: req.params.id, q: req.query.q, t: `v${req.query.q}` })";
+    let a = reply(src, &["id"], &["7"], Some("q=a+b"));
+    let b = reply(src, &["id"], &["8"], None);
+    assert_ne!(a, b);
+    let mut out = Vec::new();
+    vm::json(&b.unwrap(), &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), r#"{"id":"8","t":"vundefined"}"#);
+  }
+
+  #[test]
+  fn rejects_what_it_cannot_prove() {
+    let bad = [
+      "(req, res) => res.json({ n: ++hits })",
+      "(req, res) => res.json({ id: counter })",
+      "(req, res) => res.json({ x: this.x })",
+      "async (req, res) => res.json({})",
+      "(req, res, next) => res.json({})",
+      "(req, res) => { res.set('a', 'b'); res.json({}) }",
+      "(req, res) => res.json({ x: req.params.nope })",
+      "(req, res) => res.json({ x: req.headers.a })",
+      "(req, res) => res.json({ ...req.query })",
+      "(req, res) => res.json({ 1: 1 })",
+      "(req, res) => res.status(204).json({})",
+      "(req, res) => res.status(code).json({})",
+      "(req, res) => { const a = a; res.json({ a }) }",
+      "(req, res) => { let a = 1; res.json({ a }) }",
+      "foo(req, res) { res.json({}) }",
+      "function () { [native code] }",
+      "(Date, res) => res.json({ n: Date.now() })",
+      "(req, undefined) => undefined.send('x')",
+      "(Math, res) => res.json({ n: Math.random() })",
+      "(req, res) => res.json({ n: Math.floor(1.5) })",
+      "function Date(req, res) { return res.json({ n: Date.now() }) }",
+      "function undefined(req, res) { return res.send('' + undefined) }",
+    ];
+    for s in bad {
+      assert!(lower(s, &["id"]).is_err(), "{s}");
+    }
+  }
+}

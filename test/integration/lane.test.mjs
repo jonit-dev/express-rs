@@ -19,6 +19,7 @@ const kLane = Symbol.for('express-rs.lane')
 async function laneOf(override, layer = null) {
   const rs = require('../../lib/express.js')
   const app = rs()
+  app[Symbol.for('express-rs.noLower')] = true // the counter below needs the request to reach JS (RX-25 would lower it)
   if (override !== undefined) app[kLane] = override
   if (layer === 'static') app.use(rs.static(fileURLToPath(new URL('../native/fixtures/public', import.meta.url))))
   if (layer === 'compression') app.use(rs.compression())
