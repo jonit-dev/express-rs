@@ -582,3 +582,50 @@ test('a middleware reply refuses the handshake with its status, once, and a serv
   assert.equal(await status, 401)
   await s.stop()
 })
+
+test('a sub-app mounted with app.use serves its ws route', async () => {
+  const s = await serve((app) => {
+    const sub = makeApp()
+    if (isExpress) app.wsInstance.applyTo(sub)
+    sub.ws('/echo', (ws) => ws.on('message', (m) => ws.send(`sub:${m}`)))
+    app.use('/sub', sub)
+  })
+  const ws = new WebSocket(s.url('/sub/echo'))
+  await opened(ws)
+  ws.send('x')
+  assert.equal(`${(await next(ws)).data}`, 'sub:x')
+  ws.close()
+  await closed(ws)
+  await s.stop()
+})
+
+// express-rs only: internals and refusal rules.
+test('a refused handshake answers once even if the middleware goes on; a request that watched close is not kept', {
+  skip: isExpress,
+}, async () => {
+  const s = await serve((app) => {
+    app.use((req, res, nxt) => {
+      res.on('close', () => {}) // watches the disconnect, as morgan or on-finished do
+      if (req.url.startsWith('/deny')) {
+        res.status(403).end()
+        nxt()
+      } else nxt()
+    })
+    app.ws('/ok', (ws) => ws.on('message', (m) => ws.send(m)))
+  })
+  const denied = new WebSocket(s.url('/deny/.websocket'))
+  const status = new Promise((resolve) => denied.on('unexpected-response', (_r, res) => resolve(res.statusCode)))
+  denied.on('error', () => {})
+  assert.equal(await status, 403)
+  for (let i = 0; i < 5; i++) {
+    const ws = new WebSocket(s.url('/ok'))
+    await opened(ws)
+    ws.send('x')
+    await next(ws)
+    ws.close()
+    await closed(ws)
+  }
+  await sleep(50)
+  assert.equal(s.server._aborts.size, 0)
+  await s.stop()
+})

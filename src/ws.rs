@@ -361,9 +361,21 @@ pub struct WsConn {
 impl WsConn {
   /// Queues bytes for the peer. A peer more than `MAX_BUFFERED` behind is cut off.
   fn write(&self, bytes: Vec<u8>) {
+    self.queue(bytes, false);
+  }
+
+  /// `close`: these bytes are our Close frame. The check against `close_sent` happens under the channel lock, so a frame
+  /// from another thread cannot land behind our Close frame.
+  fn queue(&self, bytes: Vec<u8>, close: bool) {
     let over = {
       let tx = panic::lock(&self.tx);
       let Some(tx) = tx.as_ref() else { return };
+      if self.close_sent.load(Ordering::Acquire) {
+        return; // a second Close frame, or a frame after the Close frame
+      }
+      if close {
+        self.close_sent.store(true, Ordering::Release);
+      }
       tx.write(Bytes::from(bytes));
       tx.queued() > MAX_BUFFERED
     };
@@ -380,9 +392,9 @@ impl WsConn {
 
   /// Sends our Close frame once; data and pings after it are dropped.
   fn send_close(&self, payload: &[u8]) {
-    if !self.close_sent.swap(true, Ordering::AcqRel) {
-      self.write_frame(OP_CLOSE, payload);
-    }
+    let mut f = Vec::with_capacity(payload.len() + 10);
+    frame_into(&mut f, OP_CLOSE, payload);
+    self.queue(f, true);
   }
 
   /// The queued bytes go out, then the connection closes (FIN, and no more reads).

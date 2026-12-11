@@ -333,8 +333,10 @@ pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, clo
     _ = close_all.changed() => {}
     _ = both => {}
   }
+  // The reader drops first, once the connection is over in both directions: JS hears of it (`closed`) even after an
+  // `eof`, and before the guard lets `server.close()` finish.
+  drop(reader);
   drop(guard);
-  // `reader` drops here, once the connection is over in both directions: JS hears of it (`closed`) even after an `eof`.
 }
 
 /// Reads one chunk ahead of JS, so a reset or an end of input is seen while JS is not pulling (it may be paused or
