@@ -77,3 +77,11 @@ The desktop is shared with every lane (load 40-85 during this work), so A/B ran 
 - The first pre-commit check missed the Brotli latency threshold (19.20 ms vs 8.62 ms idle). The complete tracked-tree check passed with taskset -c 1-4. Rust 47 passed, Node 426 passed with 10 skipped, uv 164 passed with 1 skipped, Express 268 passed with 164 skipped. The release uv fairness test recorded a 19 ms maximum gap.
 
 - Decision. Skip the redundant JS scope on libuv only. On i7-1360P, oha -c 100 -z 5s, this won 1.044× over five pairs at load 5.29 and 1.042× over seven at 6.40. Keep the Tokio scope because removing it loses the listen store. Reject a date and header formatting experiment at 1.005× across five pairs at load 6.18.
+
+### 2026-12-11 — RX-32 handoff verification
+
+- [d5c500e](../../bench/results/20261211-205026-workloads-d5c500e.json) on Ryzen 9 5900X, load 24.0, Node 24.22.1, oha -c 100 -z 8s -w, three interleaved runs. The desktop passed both JSON rows with zero errors. One core reached 1.87× Fulmine, 6.68× Express and 2.50× Go, p99 2.4 ms vs Express 13.2. Four cores reached 2.70× Fulmine, 9.51× Express and 0.90× Go. At 60% one-core load, adding -q 53627, median p99 was 2.987 ms (load 20.25–21).
+- Keep the 2× one-core goal open. On the i7-1360P the paired one- and four-core ratios were 1.675× and 1.477× Fulmine, oha -c 100 -z 5s, five rotating rounds, loads 5.54 and 4.34. [Performance log](../performance-log.md#2026-12-11--rx-32-final-json-measurements) includes this cross-check and the older floors missed on the loaded desktop. [RX-37](PRD-RX-37-equal-core-go-throughput.md) measures worker scaling separately.
+- Pre-commit tracked snapshot, taskset -c 1-4 npm run check including npm test. Rust 47 passed, Node 427 passed with 10 skipped, uv 164 with 1 skipped, Express 269 with 164 skipped. Release checks passed on both lanes and real Express (six JSON cases each), standalone TARGET=express integration 202 passed with 93 skipped, LANE=uv npm run test:uv 164 passed with 1 skipped, compatibility 1261/1261, fairness maxGap 9 ms.
+
+The bridge repeat passed AC-4/5/6. Ryzen 9 5900X, load 15.9, oha -c 500 -z 30s -w, three runs, 119,518 req/s, 6.26× Express, zero errors and -0.5% RSS drift. The prior run at load 17.0 missed AC-5 with a 13.7% drop.

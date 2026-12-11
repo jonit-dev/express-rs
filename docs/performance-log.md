@@ -406,3 +406,30 @@ Paired eb48c14 versus 60a6189, i7-1360P, Tokio free, client CPUs 8–11, oha -c 
 i7-1360P, pinned libuv, oha -c 100 -z 5s, five pairs vs eb48c14. Writing headers in pieces with a shared HTTP date gained only 1.005× (load 6.18), so discard it. Reusing the native async scope measured 1.044× (load 5.29).
 
 Seven further pairs at the same settings (load 6.40) gave 1.042×, 200,718 → 209,924 req/s and p99 0.96 → 0.92 ms. Keep the native scope for libuv only. Removing the JS scope on Tokio lost the listen store in the new test. The default Node 24 async context passed on both lanes and Express. A separate probe with the legacy --no-async-context-frame option showed enterWith persisting into the next request both before and after this change.
+
+## 2026-12-11 — RX-32 final JSON measurements
+
+[Dashboard run](../bench/results/20261211-205026-workloads-d5c500e.json) at d5c500e. AMD Ryzen 9 5900X, load 24.0, Node 24.22.1, auto, oha -c 100 -z 8s -w, three interleaved runs per server after -c 50 -z 2s warm-up. The server used CPU 0 or 0–3 and the client 4–7. Both JSON rows passed with zero reported errors.
+
+| Cores | Express req/s | express-rs req/s | Fulmine req/s | Go req/s | vs Express | vs Fulmine | vs Go | p99 ms (rs / Express) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 13,390 | 89,378 | 47,747 | 35,764 | 6.68× | 1.87× | 2.50× | 2.4 / 13.2 |
+| 4 | 13,642 | 129,695 | 48,029 | 144,392 | 9.51× | 2.70× | 0.90× | 2.3 / 16.1 |
+
+The one-core gap to 2× is 6,116 req/s. At 60% of one-core throughput with -q 53627 added, load 21.00, 20.68 and 20.25, the three runs achieved 53,609, 53,603 and 53,607 req/s. P99 was 2.860, 3.007 and 2.987 ms, all 201 with no socket errors. On the same desktop run four workers delivered 133,980 vs Fulmine cluster's 179,848 req/s, 1.69× throughput per GiB.
+
+The i7-1360P cross-check with the same workload flags at load 14.4 returned 90,268 and 68,108 req/s (1.67× and 1.08× Fulmine, 2.23× and 0.79× Go). On the quieter i7-1360P repeat with five rotating A/B rounds, oha -c 100 -z 5s, client CPUs 8–11 and a temporary copy of bench/ab.sh with a Fulmine target, throughput improved on the same machine but the desktop ratios did not transfer.
+
+| CPU mask | Load | 60a6189 req/s | d5c500e req/s | Fulmine req/s | Paired vs Fulmine before → after | p99 ms before → after |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| 0 | 5.54 | 76,000 | 212,964 | 126,228 | 0.602× → 1.675× | 2.44 → 0.91 |
+| 0–3 | 4.34 | 104,171 | 184,750 | 125,611 | 0.839× → 1.477× | 1.84 → 1.33 |
+
+[Other desktop workloads](../bench/results/20261211-204131-workloads-eb48c14.json), Ryzen 9 5900X, load 29.2, oha -c 100 -z 8s -w, one smoke run. The suite snapshotted eb48c14 before the JS scope edit, so the end-of-run dirty flag reflects ongoing edits. A low-priority rebuild was on CPU 10 for part of this run. Hello-pure 3.67×, routes-pure 6.31×, static-br 19.22×, static-gzip 16.49× and API 1.88× Fulmine. Hello, Brotli and API missed the historical floors. Compare the interleaved tests before attributing a change to the implementation.
+
+The first bridge attempt reused the experimental native build through a shared Cargo target. Replacing its loaded binary interrupted the server. Discard that run. Rebuilding the release from the tracked source produced the same SHA-256 as the original JSON benchmark snapshot.
+
+Latest i7-1360P smoke comparison of d5c500e with 60a6189, oha -c 100 -z 4s, five rotating rounds including Fulmine, free mode, client CPUs 8–11. API 0.990× baseline (load 5.58), static-br 0.990× (12.17), gzip 0.993× (11.35). The middle two rows were interrupted during collection. The earlier three-pair run above covers both.
+
+Release checks passed on d5c500e. Loop fairness maxGap 9 ms. Compatibility 1261/1261. The first completed bridge test on Ryzen 9 5900X, load 17.0, oha -c 500 -z 30s -w, three runs, had zero errors and reached 6.15× Express. RSS fell 94 → 81 MiB (-13.7%), outside the symmetric 10% gate. Repeat without changing the threshold.
+The bridge repeat passed AC-4/5/6. Ryzen 9 5900X, load 15.9, oha -c 500 -z 30s -w, three runs, 119,518 req/s, 6.26× Express, zero errors and -0.5% RSS drift. The prior run at load 17.0 missed AC-5 with a 13.7% drop.
