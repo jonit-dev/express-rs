@@ -70,6 +70,11 @@ export declare class Request {
    * body, it is over `limit` bytes, it is not a plain utf-8 `application/json` body, or it is not valid utf-8.
    */
   takeJson(limit: number): string | null
+  /**
+   * True when the request carries `if-none-match` or `if-modified-since`: with neither, `req.fresh` is false and
+   * JS skips reading them one by one (RX-30).
+   */
+  get conditional(): boolean
   /** True when the request has no body left to read. */
   get bodyEmpty(): boolean
   /** Streams the body into `sink` chunk by chunk, then `null` (see `upload.rs`). */
