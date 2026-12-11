@@ -139,6 +139,8 @@ export declare class UvServer {
   setAbortHandler(handler: (id: number) => void): void
   /** RX-18: the JS entry for `Connection: upgrade` requests. Call it once the server listens. */
   setUpgrade(handler: (arg?: unknown) => unknown): void
+  /** Another listener took the server's `'request'` event: JS must see every request (no Tier 0 answers). */
+  bypassTier0(): void
   /** A leading `cors()` layer: its preflight is answered without JS. */
   addCors(spec: CorsSpec): void
   /** Appends a native `express.static` stage (RX-23: its file reads run on the Tokio pool). */
