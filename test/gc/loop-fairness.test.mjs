@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
+import { runqueueWaitMs } from '../integration/_lag.mjs'
 import { express, isExpress, start } from '../integration/_target.mjs'
 
 const CLIENTS = Number(process.env.CLIENTS ?? 4)
@@ -41,11 +42,14 @@ function load(url, conns, ms) {
 }
 
 test('keep-alive load from another process: timers advance, live requests and RSS stay bounded', async (t) => {
-  const stats = { hits: 0, maxGap: 0, maxLive: 0, rss0: process.memoryUsage.rss(), maxRss: 0, last: 0 }
+  const stats = { hits: 0, maxGap: 0, maxLive: 0, rss0: process.memoryUsage.rss(), maxRss: 0, last: 0, lastWait: 0 }
   const timer = setInterval(() => {
     const now = performance.now()
-    if (stats.hits > 0) stats.maxGap = Math.max(stats.maxGap, now - stats.last)
+    const wait = runqueueWaitMs()
+    // Only the part of a gap the thread did not spend waiting for a CPU counts: the host load stays out of it.
+    if (stats.hits > 0) stats.maxGap = Math.max(stats.maxGap, now - stats.last - (wait - stats.lastWait))
     stats.last = now
+    stats.lastWait = wait
   }, 5)
   const app = express()
   app.get('/hit', (_req, res) => {
@@ -58,8 +62,12 @@ test('keep-alive load from another process: timers advance, live requests and RS
   })
   const s = await start(app)
   try {
-    const runs = await Promise.all(Array.from({ length: CLIENTS }, () => load(`${s.base}/hit`, 50, 2000)))
-    const done = runs.reduce((a, b) => a + b, 0)
+    // A busy host slows the clients: repeat the 2 s round (up to 5 times) until the load is big enough to judge.
+    let done = 0
+    for (let round = 0; round < 5 && stats.hits < 3000; round++) {
+      const runs = await Promise.all(Array.from({ length: CLIENTS }, () => load(`${s.base}/hit`, 50, 2000)))
+      done += runs.reduce((a, b) => a + b, 0)
+    }
     const growthMiB = (stats.maxRss - stats.rss0) / 2 ** 20
     const info = `done=${done} hits=${stats.hits} maxGap=${stats.maxGap.toFixed(0)}ms maxLive=${stats.maxLive} rss+${growthMiB.toFixed(0)}MiB`
     t.diagnostic(info)
