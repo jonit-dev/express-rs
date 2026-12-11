@@ -314,6 +314,92 @@ test('input sent with the peer FIN is read in full by a slow reader after the ap
   await closeServer(server)
 })
 
+test('many small writes cross several read windows in order, also across a pause', async () => {
+  const server = await listen(express())
+  const total = 3000
+  const size = 100
+  const got = new Promise((resolve) =>
+    server.on('upgrade', (req, socket) => {
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n')
+      socket.on('end', () => socket.end())
+      const check = counter(socket, size, total, resolve)
+      socket.on('data', check)
+    }),
+  )
+  const { port } = server.address()
+  const client = net.connect({ port, host: '127.0.0.1' })
+  client.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+  await new Promise((resolve) => client.once('data', resolve))
+  for (let i = 0; i < total; i++) {
+    client.write(Buffer.alloc(size, i % 251))
+    if (i % 500 === 499) await sleep(5)
+  }
+  assert.equal(await Promise.race([got, sleep(5000).then(() => 'stuck')]), true)
+  client.destroy()
+  await closeServer(server)
+})
+
+// A data listener that checks the stream is `size`-byte records filled with their index mod 251, and pauses once.
+function counter(socket, size, total, done) {
+  let seen = 0
+  let paused = false
+  let ordered = true
+  return (chunk) => {
+    for (const byte of chunk) {
+      if (byte !== Math.floor(seen / size) % 251) ordered = false
+      seen++
+    }
+    if (!paused && seen > 100_000) {
+      paused = true
+      socket.pause()
+      setTimeout(() => socket.resume(), 200)
+    }
+    if (seen === total * size) done(ordered)
+  }
+}
+
+test('writes of odd sizes keep their order when the peer reads late (direct write, then queue)', async () => {
+  const server = await listen(express())
+  const chunks = 1500
+  const size = 5003
+  server.on('upgrade', (req, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n')
+    socket.on('error', () => {})
+    let n = 0
+    const next = () => {
+      while (n < chunks) {
+        const chunk = Buffer.alloc(size)
+        for (let i = 0; i < size; i++) chunk[i] = (n * size + i) % 251
+        n++
+        if (!socket.write(chunk)) return void socket.once('drain', next)
+      }
+      socket.end()
+    }
+    next()
+  })
+  const { port } = server.address()
+  const client = net.connect({ port, host: '127.0.0.1' })
+  client.pause() // the peer reads nothing for a while: the send buffers fill and writes queue up
+  client.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+  await sleep(400)
+  const head = Buffer.from('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n')
+  let seen = -head.length
+  let ordered = true
+  client.on('data', (chunk) => {
+    for (const byte of chunk) {
+      if (seen >= 0 && byte !== seen % 251) ordered = false
+      seen++
+    }
+  })
+  const ended = new Promise((resolve) => client.once('end', resolve))
+  client.resume()
+  await Promise.race([ended, sleep(5000)])
+  assert.equal(seen, chunks * size)
+  assert.ok(ordered, 'bytes arrived out of order')
+  client.destroy()
+  await closeServer(server)
+})
+
 test('a client reset closes a socket nobody reads from', async () => {
   const server = await listen(express())
   const closed = new Promise((resolve) =>

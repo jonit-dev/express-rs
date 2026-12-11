@@ -10,6 +10,7 @@
 //! static file reads and compression run on the Tokio pool (RX-23, `offload_static` and `compress_reply`).
 mod conn;
 mod ffi;
+pub(crate) mod sink;
 mod stream;
 mod tier0;
 

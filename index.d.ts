@@ -102,6 +102,8 @@ export declare class Request {
    * Null when the client has gone already.
    */
   upgrade(sink: ReadSink): RawSocket | null
+  /** RX-18, libuv lane: as `upgrade`, but `sink` is called on the loop thread by the lane itself (no thread hop). */
+  upgradeLocal(sink: (arg?: unknown) => unknown): RawSocket | null
   /** `socket.destroy()`: abort the connection without a response. */
   destroy(): void
 }

@@ -213,6 +213,13 @@ pub struct Tracked {
   st: Arc<ConnState>,
 }
 
+impl Tracked {
+  /// A second descriptor of the same socket (RX-18: upgraded sockets take direct writes from the V8 thread).
+  pub fn dup_std(&self) -> io::Result<std::net::TcpStream> {
+    Ok(std::os::fd::AsFd::as_fd(&self.io).try_clone_to_owned()?.into())
+  }
+}
+
 impl AsyncRead for Tracked {
   fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
     let before = buf.filled().len();

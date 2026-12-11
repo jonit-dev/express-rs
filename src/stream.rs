@@ -202,6 +202,11 @@ impl Sender {
     queued < HIGH_WATER
   }
 
+  /// Nothing is queued: every earlier byte has left the queue (RX-18: a direct write may go ahead of the queue).
+  pub fn is_idle(&self) -> bool {
+    self.shared.queued.load(Ordering::Acquire) == 0
+  }
+
   /// Calls `cb` each time the queue falls under the high-water mark (at once if it already has).
   pub fn on_drain(&self, cb: DrainFn) {
     let mut slot = panic::lock(&self.shared.drain);

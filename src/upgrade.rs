@@ -6,9 +6,9 @@
 //! Both lanes run this module's state: the Tokio lane through `drive_tokio`, the libuv lane through `uv/conn.rs`
 //! (which polls `Gate` and the write channel from libuv callbacks).
 use std::{
-  io,
+  io::{self, Write},
   sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex,
   },
   task::{Context, Poll, Waker},
@@ -38,6 +38,7 @@ use crate::{
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Request, RequestBody},
   stream,
   upload::BodySink,
+  uv::sink::LocalTarget,
 };
 
 /// JS side of the read direction: `(err, chunk)`, `chunk` null at the end of the input. Weak, as the body sinks are.
@@ -46,8 +47,11 @@ pub type ReadSink = BodySink;
 /// JS entry for upgrade requests (the Tokio lane; the libuv lane keeps its own reference to the same kind of function).
 pub type UpgradeFn = ThreadsafeFunction<Request, (), Request, Status, false, true>;
 
-/// Largest chunk one pull hands to JS.
+/// Largest chunk one read hands to JS.
 pub const CHUNK: usize = 64 * 1024;
+
+/// Bytes a pull lets through before Rust waits for the next one (the read credit).
+pub const WINDOW: usize = 64 * 1024;
 
 /// A request that asks to switch protocols, as Node's parser reports it (`parser.upgrade`).
 pub fn is_upgrade(parts: &Parts) -> bool {
@@ -59,11 +63,12 @@ pub fn is_upgrade(parts: &Parts) -> bool {
     })
 }
 
-/// The read credit of an upgraded socket. JS pulls one chunk at a time (`_read`), so a reader that stalls stops the
-/// socket reads and TCP flow control slows the sender. Poll-based, so both lanes can wait on it.
+/// The read credit of an upgraded socket. A pull gives `WINDOW` bytes of credit and every chunk spends its size, so a
+/// stream of small messages costs one pull per window, not one per message. A reader that stalls stops the socket
+/// reads when the credit is gone, and TCP flow control slows the sender. Poll-based, so both lanes can wait on it.
 #[derive(Default)]
 pub struct Gate {
-  want: AtomicBool,
+  credit: AtomicUsize,
   closed: AtomicBool,
   waker: Mutex<Option<Waker>>,
 }
@@ -76,9 +81,25 @@ impl Gate {
     }
   }
 
+  /// Keeps the waker of the task that polls: a `pull` or `close` wakes it. The same task polls again and again, so
+  /// the stored waker is usually still the right one.
+  fn register(&self, cx: &Context<'_>) {
+    let mut slot = panic::lock(&self.waker);
+    if !slot.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+      *slot = Some(cx.waker().clone());
+    }
+  }
+
   pub fn pull(&self) {
-    self.want.store(true, Ordering::Release);
+    self.credit.store(WINDOW, Ordering::Release);
     self.wake();
+  }
+
+  /// A chunk of `n` bytes went to JS.
+  pub fn spend(&self, n: usize) {
+    let _ = self
+      .credit
+      .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| Some(c.saturating_sub(n)));
   }
 
   /// JS has no more use for the input (it destroyed the socket, or lost it).
@@ -95,16 +116,16 @@ impl Gate {
     if self.closed.load(Ordering::Acquire) {
       Some(false)
     } else {
-      self.want.swap(false, Ordering::AcqRel).then_some(true)
+      (self.credit.load(Ordering::Acquire) > 0).then_some(true)
     }
   }
 
-  /// `Ready(true)`: one chunk may go to JS. `Ready(false)`: closed. The stored waker serves one waiter.
+  /// `Ready(true)`: there is credit for a chunk (spend it with `spend`). `Ready(false)`: closed. The stored waker serves one waiter.
   pub fn poll_take(&self, cx: &Context<'_>) -> Poll<bool> {
     if let Some(r) = self.check() {
       return Poll::Ready(r);
     }
-    *panic::lock(&self.waker) = Some(cx.waker().clone());
+    self.register(cx);
     self.check().map_or(Poll::Pending, Poll::Ready) // a pull between the two checks
   }
 
@@ -113,7 +134,7 @@ impl Gate {
     if self.closed.load(Ordering::Acquire) {
       return Poll::Ready(());
     }
-    *panic::lock(&self.waker) = Some(cx.waker().clone());
+    self.register(cx);
     if self.closed.load(Ordering::Acquire) {
       Poll::Ready(())
     } else {
@@ -122,25 +143,102 @@ impl Gate {
   }
 }
 
+/// What the read half tells JS.
+pub enum Event {
+  Data(Vec<u8>),
+  /// The peer closed its side.
+  End,
+  /// The connection is over: an errno name, or `closed`.
+  Fail(String),
+}
+
+/// Where the read half's events go. The Tokio lane hops to the V8 thread through a threadsafe function. The libuv
+/// lane already runs there: it queues the events and its drive loop calls JS between passes (`uv/sink.rs`).
+enum Sink {
+  Tsfn(ReadSink),
+  Local {
+    target: Arc<LocalTarget>,
+    pending: Vec<Event>,
+  },
+}
+
+impl Sink {
+  fn send(&mut self, event: Event) {
+    match self {
+      Self::Tsfn(sink) => {
+        let item = match event {
+          Event::Data(bytes) => Ok(Some(Buffer::from(bytes))),
+          Event::End => Ok(None),
+          Event::Fail(reason) => Err(Error::from_reason(reason)),
+        };
+        sink.call(item, ThreadsafeFunctionCallMode::NonBlocking);
+      }
+      Self::Local { pending, .. } => pending.push(event),
+    }
+  }
+}
+
+/// What a direct write did.
+pub enum Direct {
+  /// Every byte is on its way to the peer.
+  Done,
+  /// The first `n` bytes are; the rest must be queued.
+  Partial(usize),
+  /// Nothing was written: queue it all.
+  No,
+}
+
+type Writer = Box<dyn FnMut(&[u8]) -> Direct + Send>;
+
+/// A way for `RawSocket::write` to hand bytes to the socket from the V8 thread at once, as `net.Socket` does, when
+/// nothing is queued ahead of them. It saves the queue, the wake of the lane and the lane's pass over the queue for
+/// each small write (an echo of a small message is one of those). The lane installs the writer and the end of the
+/// connection removes it (`Reader::drop`).
+#[derive(Default)]
+pub struct DirectSlot {
+  writer: Mutex<Option<Writer>>,
+}
+
+impl DirectSlot {
+  pub fn install(&self, writer: impl FnMut(&[u8]) -> Direct + Send + 'static) {
+    *panic::lock(&self.writer) = Some(Box::new(writer));
+  }
+
+  pub fn clear(&self) {
+    *panic::lock(&self.writer) = None;
+  }
+
+  fn write(&self, chunk: &[u8]) -> Direct {
+    panic::lock(&self.writer).as_mut().map_or(Direct::No, |w| w(chunk))
+  }
+}
+
 /// The read half the lane drives. Dropping it tells JS the input is over, so no end of a connection goes unreported.
 pub struct Reader {
   pub gate: Arc<Gate>,
-  sink: ReadSink,
+  pub direct: Arc<DirectSlot>,
+  sink: Sink,
   eof_sent: bool,
   failed: bool,
 }
 
 impl Reader {
-  pub fn data(&self, bytes: Vec<u8>) {
-    self
-      .sink
-      .call(Ok(Some(Buffer::from(bytes))), ThreadsafeFunctionCallMode::NonBlocking);
+  pub fn data(&mut self, bytes: Vec<u8>) {
+    self.sink.send(Event::Data(bytes));
   }
 
   pub fn eof(&mut self) {
     if !self.eof_sent && !self.failed {
       self.eof_sent = true;
-      self.sink.call(Ok(None), ThreadsafeFunctionCallMode::NonBlocking);
+      self.sink.send(Event::End);
+    }
+  }
+
+  /// The libuv lane: the events queued since the last call, with the JS callback to deliver them to.
+  pub fn take_events(&mut self) -> Option<(Arc<LocalTarget>, Vec<Event>)> {
+    match &mut self.sink {
+      Sink::Local { target, pending } if !pending.is_empty() => Some((target.clone(), std::mem::take(pending))),
+      _ => None,
     }
   }
 
@@ -148,9 +246,7 @@ impl Reader {
   /// `eof`: the socket is half-open then, and this tells JS the connection is gone for good.
   pub fn fail(&mut self, reason: &str) {
     if !std::mem::replace(&mut self.failed, true) {
-      self
-        .sink
-        .call(Err(Error::from_reason(reason)), ThreadsafeFunctionCallMode::NonBlocking);
+      self.sink.send(Event::Fail(reason.to_owned()));
     }
   }
 
@@ -165,6 +261,7 @@ impl Reader {
 
 impl Drop for Reader {
   fn drop(&mut self) {
+    self.direct.clear();
     self.fail("closed");
   }
 }
@@ -180,18 +277,40 @@ pub struct Taken {
 pub struct RawSocket {
   tx: Option<stream::Sender>,
   gate: Arc<Gate>,
+  direct: Arc<DirectSlot>,
 }
 
-pub fn open(sink: ReadSink) -> (RawSocket, Taken) {
+pub fn open_tsfn(sink: ReadSink) -> (RawSocket, Taken) {
+  open(Sink::Tsfn(sink))
+}
+
+/// The libuv lane: events for `target` are delivered by the lane's drive loop (`uv/sink.rs`).
+pub fn open_local(target: LocalTarget) -> (RawSocket, Taken) {
+  open(Sink::Local {
+    target: Arc::new(target),
+    pending: Vec::new(),
+  })
+}
+
+fn open(sink: Sink) -> (RawSocket, Taken) {
   let (tx, rx) = stream::channel();
   let gate = Arc::new(Gate::default());
+  let direct = Arc::new(DirectSlot::default());
   let reader = Reader {
     gate: gate.clone(),
+    direct: direct.clone(),
     sink,
     eof_sent: false,
     failed: false,
   };
-  (RawSocket { tx: Some(tx), gate }, Taken { rx, reader })
+  (
+    RawSocket {
+      tx: Some(tx),
+      gate,
+      direct,
+    },
+    Taken { rx, reader },
+  )
 }
 
 #[napi]
@@ -199,10 +318,18 @@ impl RawSocket {
   /// Queues bytes for the peer. False once the queue reaches the high-water mark (wait for `onDrain`).
   #[napi(catch_unwind)]
   pub fn write(&self, chunk: &[u8]) -> bool {
-    self
-      .tx
-      .as_ref()
-      .is_some_and(|tx| tx.write(Bytes::copy_from_slice(chunk)))
+    let Some(tx) = &self.tx else { return false };
+    // Straight to the socket when nothing waits ahead of these bytes: order stays, and the queue is for the rest.
+    let rest = if tx.is_idle() {
+      match self.direct.write(chunk) {
+        Direct::Done => return true,
+        Direct::Partial(n) => &chunk[n..],
+        Direct::No => chunk,
+      }
+    } else {
+      chunk
+    };
+    tx.write(Bytes::copy_from_slice(rest))
   }
 
   /// Calls `cb` when the write queue falls under the high-water mark.
@@ -293,6 +420,14 @@ pub fn handoff(
 pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, close_all: &mut watch::Receiver<u64>) {
   let StreamHandoff { rx, upgrade, guard, .. } = handoff;
   let Some(mut reader) = upgrade else { return };
+  if let Ok(dup) = io.dup_std() {
+    // A copy of the descriptor, closed with the reader: JS writes through it from the V8 thread (`Direct`).
+    reader.direct.install(move |chunk| match (&dup).write(chunk) {
+      Ok(n) if n == chunk.len() => Direct::Done,
+      Ok(n) => Direct::Partial(n),
+      Err(_) => Direct::No,
+    });
+  }
   let (rd, wr) = tokio::io::split(io);
   let both = async { tokio::try_join!(read_half(rd, prefix, &mut reader), write_half(wr, rx)) };
   tokio::select! {
@@ -304,8 +439,8 @@ pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, clo
   // `reader` drops here, once the connection is over in both directions: JS hears of it (`closed`) even after an `eof`.
 }
 
-/// Reads one chunk ahead of JS, so a reset or an end of input is seen while JS is not pulling (it may be paused or
-/// write-only). A pull hands that chunk over; no more than one chunk is held, so a slow reader still stalls the peer.
+/// Reads one chunk ahead of JS, so a reset or an end of input is seen while JS has no credit (it may be paused or
+/// write-only). Credit hands that chunk over; no more than one chunk is held, so a slow reader still stalls the peer.
 async fn read_half(mut rd: tokio::io::ReadHalf<Tracked>, mut prefix: Bytes, reader: &mut Reader) -> Result<(), ()> {
   let gate = reader.gate.clone();
   let mut buf = vec![0u8; CHUNK];
@@ -332,7 +467,9 @@ async fn read_half(mut rd: tokio::io::ReadHalf<Tracked>, mut prefix: Bytes, read
     if !prefix.is_empty() {
       let n = prefix.len().min(CHUNK);
       reader.data(prefix.split_to(n).to_vec());
+      gate.spend(n);
     } else if let Some(chunk) = held.take() {
+      gate.spend(chunk.len());
       reader.data(chunk);
     } else {
       reader.eof();
@@ -391,17 +528,20 @@ mod tests {
   }
 
   #[test]
-  fn gate_hands_out_one_chunk_per_pull_and_ends_on_close() {
+  fn gate_lets_one_window_through_per_pull_and_ends_on_close() {
     let gate = Gate::default();
     let cx = Context::from_waker(Waker::noop());
     assert_eq!(gate.poll_take(&cx), Poll::Pending, "no pull, no chunk");
     gate.pull();
     gate.pull();
     assert_eq!(gate.poll_take(&cx), Poll::Ready(true));
+    gate.spend(WINDOW - 1);
+    assert_eq!(gate.poll_take(&cx), Poll::Ready(true), "small chunks need no new pull");
+    gate.spend(1);
     assert_eq!(
       gate.poll_take(&cx),
       Poll::Pending,
-      "two pulls before a read still make one chunk"
+      "two pulls before a read still make one window"
     );
     assert_eq!(gate.poll_closed(&cx), Poll::Pending);
     gate.close();

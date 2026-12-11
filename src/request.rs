@@ -545,11 +545,24 @@ impl Request {
   /// Null when the client has gone already.
   #[napi(catch_unwind)]
   pub fn upgrade(&mut self, sink: crate::upgrade::ReadSink) -> Result<Option<crate::upgrade::RawSocket>> {
+    self.take_over(crate::upgrade::open_tsfn(sink))
+  }
+
+  /// RX-18, libuv lane: as `upgrade`, but `sink` is called on the loop thread by the lane itself (no thread hop).
+  #[napi(catch_unwind)]
+  pub fn upgrade_local(&mut self, env: Env, sink: Function<'_>) -> Result<Option<crate::upgrade::RawSocket>> {
+    let target = crate::uv::sink::LocalTarget::new(env, sink)?;
+    self.take_over(crate::upgrade::open_local(target))
+  }
+
+  fn take_over(
+    &mut self,
+    (socket, taken): (crate::upgrade::RawSocket, crate::upgrade::Taken),
+  ) -> Result<Option<crate::upgrade::RawSocket>> {
     let tx = self
       .reply
       .take()
       .ok_or_else(|| Error::from_reason("response already sent"))?;
-    let (socket, taken) = crate::upgrade::open(sink);
     // The upgraded connection is never reported as aborted: a later close/aborted listener must not register a watch.
     AbortSlot::finish(&self.abort);
     // None: the client left before JS ran (the connection is gone).
