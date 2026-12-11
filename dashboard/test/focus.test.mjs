@@ -1,0 +1,69 @@
+// Run: cd dashboard && node --test test/focus.test.mjs. Vite loads the model so import.meta.glob in data.js works.
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+import { createServer } from 'vite'
+
+let server
+let focus
+before(async () => {
+  server = await createServer({
+    configFile: './vite.config.js',
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  })
+  focus = await server.ssrLoadModule('/src/focus.js')
+})
+after(() => server.close())
+
+const side = (rps, p99Ms = 5, rssMb = 100) => ({ rps, p99Ms, rssMb, errors: 0 })
+const run = {
+  commit: 'abc',
+  date: '2026-12-10',
+  cpu: 'AMD Ryzen 9 5900X 12-Core Processor',
+  workloads: [
+    { key: 'json-post@1c', express: side(10), expressRs: side(34), fulmine: side(100), go: side(80) },
+    { key: 'api', express: side(10), expressRs: side(138), fulmine: side(100) },
+    { key: 'brand-new-row', express: side(10), expressRs: side(20), fulmine: side(10) },
+    { key: 'hello', express: side(100), expressRs: side(90), fulmine: side(10) },
+  ],
+}
+
+test('loss to fulmine goes to Fix next, win to Already winning, synthetic rows stay out of both', () => {
+  const f = focus.buildFocus({ run })
+  assert.equal(f.fix[0].key, 'json-post@1c')
+  assert.equal(focus.gapText(f.fix[0], 'fulmine'), '0.34x of fulmine.js RPS')
+  assert.ok(f.winning.some((r) => r.key === 'api'))
+  assert.ok(![...f.fix, ...f.winning].some((r) => r.key === 'hello' || r.key === 'brand-new-row'))
+})
+
+test('a row below Express RPS is a gate failure and ranks first', () => {
+  const f = focus.buildFocus({
+    run: {
+      ...run,
+      workloads: [
+        ...run.workloads,
+        { key: 'realistic-stack', express: side(100), expressRs: side(90), fulmine: side(100) },
+      ],
+    },
+  })
+  assert.equal(f.fix[0].key, 'realistic-stack')
+  assert.ok(f.fix[0].badGate)
+})
+
+test('unknown key is unrated tier 3; unrecorded known row is missing, not an error', () => {
+  const f = focus.buildFocus({ run })
+  const unknown = f.rows.find((r) => r.key === 'brand-new-row')
+  assert.equal(unknown.rel.tier, 3)
+  assert.ok(unknown.rel.unrated)
+  assert.equal(f.rows.find((r) => r.key === 'hello-pure').state, 'missing')
+  assert.doesNotThrow(() => focus.buildFocus({ run: { workloads: [] } }))
+})
+
+test('low-is-better metrics show the plain gap', () => {
+  const f = focus.buildFocus({
+    run: { ...run, sse: { rows: { 'express-rs': { heldRssMb: 149 }, fulmine: { heldRssMb: 115 } } } },
+  })
+  const sse = f.rows.find((r) => r.key === 'sse-10k')
+  assert.equal(focus.gapText(sse, 'fulmine'), '+34 MiB RSS vs fulmine.js')
+})

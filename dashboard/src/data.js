@@ -74,7 +74,10 @@ export const fmtInt = (n) => (n == null ? 'n/r' : Math.round(n).toLocaleString('
 export const fmtMs = (n) => (n == null ? 'n/r' : `${n.toFixed(1)} ms`)
 export const fmtX = (n) => (n == null ? 'n/r' : `${n.toFixed(2)}x`)
 export const fmtMb = (n) => (n == null ? 'n/r' : `${Math.round(n).toLocaleString('en-US')} MiB`)
-export const shortCpu = (cpu) => (cpu ? cpu.replace(/^AMD |Intel\(R\) |\(TM\)| \d+-Core Processor/g, '') : 'cpu n/r')
+export const shortCpu = (cpu) =>
+  cpu ? cpu.replace(/^AMD |^\d+th Gen |Intel\(R\) |\(TM\)| \d+-Core Processor/g, '') : 'cpu n/r'
+// The bench host. Ratios compare across hosts; absolute RPS does not.
+export const hostOf = (run) => shortCpu(run?.cpu)
 
 // ---- Winners: one "criterion" is one metric on one workload, compared across the targets that have a value.
 const METRICS = {

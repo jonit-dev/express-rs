@@ -5,6 +5,7 @@ import {
   BASELINES,
   equalCoreCriteria,
   friendlyName,
+  hostOf,
   isLoaded,
   latestOf,
   runs,
@@ -16,6 +17,7 @@ import {
   TARGETS,
   workloadCriteria,
 } from './data.js'
+import { FocusSection } from './focus.jsx'
 import { HistoryChart } from './history.jsx'
 import {
   CompatTile,
@@ -60,7 +62,7 @@ function Header({ workloadRuns, picked, onPick }) {
           <select value={picked} onChange={(e) => onPick(Number(e.target.value))}>
             {workloadRuns.map((r, i) => (
               <option key={r.recordedAt} value={i}>
-                {r.commit} · {r.date}
+                {r.commit} · {r.date} · {hostOf(r)}
                 {r.lane ? ` · ${r.lane}` : ''}
                 {isLoaded(r) ? ' · loaded' : ''}
               </option>
@@ -145,12 +147,23 @@ export default function App() {
   const shown = [run, bridge, tls].filter(Boolean)
   const history = runs.filter((r) => r.workloads?.some((w) => BASELINES.some((b) => speedupVs(w, b) != null)))
   const activeHistory = history.filter((r) => r.workloads?.some((w) => speedupVs(w, baseline) != null))
+  const hosts = new Set(activeHistory.map(hostOf))
   const targets = presentTargets(run, bridge)
   const score = scoreInputs(run, bridge, tls)
   return (
     <>
       <Header workloadRuns={workloadRuns} picked={picked} onPick={setPicked} />
       <main>
+        {run && (
+          <FocusSection
+            run={run}
+            bridge={bridge}
+            tls={tls}
+            compat={latestOf('compat')}
+            alpine={latestOf('alpine-install')}
+            gc={latestOf('gc-shim')}
+          />
+        )}
         {run && (
           <section aria-labelledby="h-score">
             <h2 id="h-score">Who wins each criterion</h2>
@@ -201,9 +214,13 @@ export default function App() {
           <div className="card">
             <HistoryChart runs={history} baseline={baseline} />
             <p className="caption">
-              Points are runs in recording order, each with its own commit and load (hover for detail).{' '}
+              Points are runs in recording order, each with its own commit, host and load (hover for detail).{' '}
               {activeHistory.filter(isLoaded).length} of {activeHistory.length} runs were taken on a loaded machine, so
-              read ratios as indicative.
+              read ratios as indicative.{' '}
+              {hosts.size > 1
+                ? `Runs came from ${hosts.size} hosts (${[...hosts].join(', ')}): a dashed line marks a host change. `
+                : `All runs came from ${[...hosts].join(', ')}. `}
+              The chart plots ratios only. Absolute RPS from different hosts is not comparable.
             </p>
           </div>
         </section>

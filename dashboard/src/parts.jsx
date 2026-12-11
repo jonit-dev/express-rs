@@ -1,4 +1,4 @@
-import { fmtX, isLoaded } from './data.js'
+import { fmtX, hostOf, isLoaded } from './data.js'
 
 const Svg = ({ children }) => (
   <svg
@@ -54,6 +54,7 @@ export function Prov({ run }) {
         {run.dirty ? '+dirty' : ''}
       </code>
       <span>{run.date}</span>
+      {run.cpu && <span>{hostOf(run)}</span>}
       {run.load != null && (
         <span className={loaded ? 'prov-warn' : ''}>
           {loaded && <Warn />}
