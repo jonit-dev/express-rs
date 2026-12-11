@@ -164,6 +164,8 @@ Other rows from the same run:
 - **Alpine install** (`node:22-alpine`, offline warm cache): express-rs `npm i` takes 1,146 ms and serves a request.
   `fulmine.js` needs `git` to install and cannot serve on musl.
 
+**100,000 held idle SSE streams, RSS** (own runs, not the run above: 15 s heartbeats, 60 s hold, `ulimit -n 1048576`, 4 loopback source addresses, AMD Ryzen 9 5900X 24 threads, Node v24.22.1, go1.26.3, release build, load 6–28): Go `net/http` 2,146 MiB, `express` 1,661 MiB, `fulmine.js` 432 MiB, express-rs 608–621 MiB on the default lane (Tokio on 24 threads) and 469–471 MiB with the `uv` lane forced (`LANE=uv`, a separate run). Go is measured at `87d19af`, express-rs at `87d19af` and again at `2f0a87f`. Method and per-stream numbers: [`PRD-RX-24`](docs/PRDs/PRD-RX-24-stream-ram-beat-go.md).
+
 On routes that your JS handles, expect 1.09x to 5.71x `express` and 0.34x to 0.63x of `fulmine.js` today (up to 1.42x on CORS + gzip + JSON, and 3.18x–4.39x on native static files).
 Order of work: [`docs/PRDs/ROADMAP.md`](docs/PRDs/ROADMAP.md).
 Design: [`docs/architecture.md`](docs/architecture.md). Requirements: [`docs/functional-requirements.md`](docs/functional-requirements.md).
