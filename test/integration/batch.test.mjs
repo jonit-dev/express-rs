@@ -6,7 +6,9 @@ import { test } from 'node:test'
 import { express, isExpress, onUv, start } from './_target.mjs'
 
 const skip = isExpress || onUv // the batched queue is the Tokio lane's; the uv lane runs JS on its own thread
-const { jsDispatchCount, jsEntryCount } = createRequire(import.meta.url)('../../index.js')
+const { jsDispatchCount, jsEntryCount, replyFlushCount, replyFrameCount } = createRequire(import.meta.url)(
+  '../../index.js',
+)
 
 function makeApp() {
   const app = express()
@@ -21,6 +23,7 @@ test('AC-4: 100 connections make fewer JS entries than requests', { skip }, asyn
   try {
     const total = 4000
     const [reqs0, entries0] = [jsDispatchCount(), jsEntryCount()]
+    const [flushes0, frames0] = [replyFlushCount(), replyFrameCount()]
     let next = 0
     const bad = []
     const worker = async () => {
@@ -34,6 +37,8 @@ test('AC-4: 100 connections make fewer JS entries than requests', { skip }, asyn
     const [reqs, entries] = [jsDispatchCount() - reqs0, jsEntryCount() - entries0]
     assert.deepEqual(bad, [])
     assert.equal(reqs, total)
+    assert.equal(replyFrameCount() - frames0, total)
+    assert.equal(replyFlushCount() - flushes0, entries)
     assert.ok(entries > 0 && entries < reqs, `${entries} JS entries for ${reqs} requests`)
   } finally {
     agent.destroy()
@@ -52,6 +57,36 @@ test('AC-4: a lone request is one JS entry, no waiting for a batch to fill', { s
     assert.equal(jsEntryCount() - entries0, 20)
   } finally {
     agent.destroy()
+    await s.close()
+  }
+})
+
+test('only synchronous one-shot replies enter the flush', { skip: isExpress }, async () => {
+  const app = express()
+  app[Symbol.for('express-rs.noLower')] = true
+  app.get('/buffer', (_req, res) => {
+    const body = Buffer.from('original')
+    res.end(body)
+    body.fill(0)
+  })
+  app.get('/stream', (_req, res) => {
+    res.flushHeaders()
+    res.end('stream')
+  })
+  app.get('/deferred', (_req, res) => {
+    setImmediate(() => res.end('deferred'))
+  })
+  app.get('/destroy', (_req, res) => res.destroy())
+  const s = await start(app)
+  try {
+    const [flushes0, frames0] = [replyFlushCount(), replyFrameCount()]
+    assert.equal(await fetchText(`${s.base}/buffer`), 'original')
+    assert.equal(await fetchText(`${s.base}/stream`), 'stream')
+    assert.equal(await fetchText(`${s.base}/deferred`), 'deferred')
+    await assert.rejects(fetchText(`${s.base}/destroy`), { code: 'ECONNRESET' })
+    assert.equal(replyFlushCount() - flushes0, 1)
+    assert.equal(replyFrameCount() - frames0, 1)
+  } finally {
     await s.close()
   }
 })
