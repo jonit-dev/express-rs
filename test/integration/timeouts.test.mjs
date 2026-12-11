@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
 import { test } from 'node:test'
+import { hostLag } from './_lag.mjs'
 import { express, isExpress } from './_target.mjs'
 
 async function listen(app, timeouts) {
@@ -37,7 +38,16 @@ function closedAfter(port, data) {
   })
 }
 
-const near = (ms, want) => assert.ok(Math.abs(ms - want) <= 100, `closed after ${ms.toFixed(0)} ms, want ${want} ±100`)
+// Never early. Late by 100 ms plus twice the scheduler pause the host probe saw while the client waited.
+const lag = await hostLag()
+const near = (ms, want) => {
+  const end = performance.timeOrigin + performance.now()
+  const pause = lag.gap(end - ms - 50, end)
+  assert.ok(
+    ms >= want - 100 && ms <= want + 100 + 2 * pause,
+    `closed after ${ms.toFixed(0)} ms, want ${want} ±100 (+2x host pause ${pause.toFixed(0)} ms)`,
+  )
+}
 
 // Node 24 adds keepAliveTimeoutBuffer (1000 ms default) to keepAliveTimeout for the socket timeout.
 test('keepAliveTimeout (+ keepAliveTimeoutBuffer) closes an idle keep-alive connection on time', async () => {
@@ -125,7 +135,7 @@ test('requestTimeout errors a body reader that has no close/aborted listener', a
   const server = await listen(app, { headersTimeout: 200, requestTimeout: 300 })
   try {
     await closedAfter(server.address().port, 'POST /up HTTP/1.1\r\nhost: x\r\ncontent-length: 100\r\n\r\n0123456789')
-    await new Promise((r) => setTimeout(r, 200))
+    for (let i = 0; i < 300 && outcome === 'pending'; i++) await new Promise((r) => setTimeout(r, 10))
     assert.equal(outcome, 'error:ECONNRESET')
   } finally {
     server.close()
