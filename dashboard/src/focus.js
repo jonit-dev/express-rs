@@ -213,7 +213,7 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
     .sort((a, b) => b.rel.weight - a.rel.weight || b.vs.fulmine - a.vs.fulmine)
   // Tier 3 wins are real numbers but not production proof: list them apart, biggest first.
   const synthWins = rows
-    .filter((r) => r.rel.tier === 3 && r.vs?.fulmine >= 1)
+    .filter((r) => r.rel.tier === 3 && r.vs?.fulmine >= 1 && !r.badGate)
     .sort((a, b) => b.vs.fulmine - a.vs.fulmine)
   const sources = [
     ['workloads', run],

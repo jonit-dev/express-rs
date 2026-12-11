@@ -117,4 +117,5 @@ test('a tier 3 row below Express fails the gate and shows in Fix next; a gate fa
   assert.ok(f.fix.some((r) => r.key === 'hello'))
   assert.equal(f.counts.gates, 2)
   assert.ok(!f.winning.some((r) => r.key === 'api'))
+  assert.ok(!f.synthWins.some((r) => r.key === 'hello'))
 })
