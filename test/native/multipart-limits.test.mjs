@@ -239,6 +239,8 @@ test('Infinity turns a limit off; undefined keeps the default', opts, async () =
       `--XX\r\nContent-Disposition: form-data; name="a"\r\nX-Pad: ${'p'.repeat(100 * KB)}\r\n\r\nv\r\n--XX--\r\n`,
     ])
     assert.equal(r.status, 200, r.text)
+    const key = await post(s.base, [`${head('k'.repeat(101))}v\r\n`, '--XX--\r\n'])
+    expectLimit(key, 'LIMIT_FIELD_KEY')
   })
 })
 
