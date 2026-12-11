@@ -61,3 +61,5 @@ One native call per JS batch, carrying every finished response of that batch as 
 
 - 2026-12-11: batch at the JS entry boundary (`drive()`), because that is where the join already happens (RX-23) and because 83 replies share one entry.
 - 2026-12-11: report failures as a mask, not per reply, so the common path allocates nothing.
+
+- 2026-12-11: use a flat JS array with the existing Request wrappers because dispatch has no handle table. Keep header and UTF-8 body strings in their current representation and pack compression and ETag mode into one word. Snapshot byte bodies at end() to preserve their contents until flush. Defer receiver-loss handling to the finish callback's next tick so it runs in the request's async context.

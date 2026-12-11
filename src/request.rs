@@ -338,6 +338,33 @@ impl Drop for Request {
 }
 
 impl Request {
+  pub(crate) fn send_reply(
+    &mut self,
+    status: u32,
+    headers: String,
+    body: Either<String, &[u8]>,
+    compress: bool,
+    etag: u8,
+  ) -> Option<bool> {
+    let tx = self.reply.take()?;
+    let body = match body {
+      Either::A(s) => Bytes::from(s),
+      Either::B(b) => Bytes::copy_from_slice(b),
+    };
+    // Drop an unread body first so hyper closes instead of stalling keep-alive (RFC 9112 9.6).
+    self.drop_body();
+    Some(
+      tx.send(Outcome::Reply(Reply {
+        status: status as u16,
+        headers,
+        body,
+        compress,
+        etag,
+      }))
+      .is_ok(),
+    )
+  }
+
   /// Lets hyper discard the unread body, also when a `read_body` task holds it.
   fn drop_body(&mut self) {
     self.body = None;
@@ -617,24 +644,9 @@ impl Request {
     compress: Option<bool>,
     etag: Option<u8>,
   ) -> Result<bool> {
-    let tx = self
-      .reply
-      .take()
-      .ok_or_else(|| Error::from_reason("response already sent"))?;
-    let body = match body {
-      Either::A(s) => Bytes::from(s),
-      Either::B(b) => Bytes::copy_from_slice(b),
-    };
-    // Drop an unread body first so hyper closes instead of stalling keep-alive (RFC 9112 9.6).
-    self.drop_body();
-    let sent = tx.send(Outcome::Reply(Reply {
-      status: status as u16,
-      headers,
-      body,
-      compress: compress.unwrap_or(false),
-      etag: etag.unwrap_or(0),
-    }));
-    Ok(sent.is_ok())
+    self
+      .send_reply(status, headers, body, compress.unwrap_or(false), etag.unwrap_or(0))
+      .ok_or_else(|| Error::from_reason("response already sent"))
   }
 
   /// RX-08: sends the head now; the body follows through `writeChunk` until `endStream`.
