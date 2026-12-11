@@ -159,16 +159,15 @@ pub struct Reply {
   pub compress: bool,
 }
 
-struct CompactParts {
+/// Owned copy of hyper's head. A live `Parts` pins the connection's 8 KiB `read_buf` (the uri and every header
+/// value are slices of it) until the JS handle is finalized, so hyper allocates a new buffer per request.
+/// `RequestParts::owned` copies on the thread that parsed the head: hyper reuses its buffer and the
+/// `HeaderMap` bucket table is freed.
+struct RequestParts {
   method: hyper::Method,
   uri: hyper::Uri,
   version: hyper::Version,
   headers: Box<[(HeaderName, HeaderValue)]>,
-}
-
-enum RequestParts {
-  Live(Parts),
-  Compact(Box<CompactParts>),
 }
 
 fn join_header_values<'a>(name: &str, mut values: impl Iterator<Item = &'a HeaderValue>) -> Option<String> {
@@ -203,73 +202,7 @@ fn collect_headers<'a>(
 }
 
 impl RequestParts {
-  fn method(&self) -> &str {
-    match self {
-      Self::Live(p) => p.method.as_str(),
-      Self::Compact(c) => c.method.as_str(),
-    }
-  }
-
-  fn uri(&self) -> &hyper::Uri {
-    match self {
-      Self::Live(p) => &p.uri,
-      Self::Compact(c) => &c.uri,
-    }
-  }
-
-  fn version(&self) -> hyper::Version {
-    match self {
-      Self::Live(p) => p.version,
-      Self::Compact(c) => c.version,
-    }
-  }
-
-  fn has_host(&self) -> bool {
-    match self {
-      Self::Live(p) => p.headers.contains_key(hyper::header::HOST),
-      Self::Compact(c) => c.headers.iter().any(|(k, _)| k == hyper::header::HOST),
-    }
-  }
-
-  fn header(&self, name: &str) -> Option<String> {
-    let found = match self {
-      Self::Live(p) => join_header_values(name, p.headers.get_all(name).iter()),
-      Self::Compact(c) => {
-        let iter = c
-          .headers
-          .iter()
-          .filter(|(k, _)| k.as_str().eq_ignore_ascii_case(name))
-          .map(|(_, v)| v);
-        join_header_values(name, iter)
-      }
-    };
-    found.or_else(|| {
-      (self.version() == hyper::Version::HTTP_2 && name.eq_ignore_ascii_case("host"))
-        .then(|| self.uri().authority().map(|a| a.as_str().to_owned()))
-        .flatten()
-    })
-  }
-
-  fn headers(&self) -> Vec<String> {
-    let extra_host = (self.version() == hyper::Version::HTTP_2 && !self.has_host())
-      .then(|| self.uri().authority())
-      .flatten();
-    match self {
-      Self::Live(p) => collect_headers(p.headers.len(), extra_host, p.headers.iter()),
-      Self::Compact(c) => collect_headers(c.headers.len(), extra_host, c.headers.iter().map(|(k, v)| (k, v))),
-    }
-  }
-
-  /// Moves `uri` and headers into compact owned storage so long-lived streams release hyper's
-  /// 8 KiB `read_buf` slice and `HeaderMap` bucket table.
-  fn compact(&mut self) {
-    if !matches!(self, Self::Live(_)) {
-      return;
-    }
-    let placeholder = hyper::Request::new(()).into_parts().0;
-    let Self::Live(parts) = std::mem::replace(self, Self::Live(placeholder)) else {
-      return;
-    };
+  fn owned(parts: Parts) -> Self {
     let uri = hyper::Uri::from_maybe_shared(Bytes::from(parts.uri.to_string().into_bytes())).unwrap_or(parts.uri);
     let mut headers = Vec::with_capacity(parts.headers.len());
     let mut last_name: Option<HeaderName> = None;
@@ -288,12 +221,36 @@ impl RequestParts {
       };
       headers.push((name, owned));
     }
-    *self = Self::Compact(Box::new(CompactParts {
+    Self {
       method: parts.method,
       uri,
       version: parts.version,
       headers: headers.into_boxed_slice(),
-    }));
+    }
+  }
+
+  fn has_host(&self) -> bool {
+    self.headers.iter().any(|(k, _)| k == hyper::header::HOST)
+  }
+
+  fn header(&self, name: &str) -> Option<String> {
+    let values = self
+      .headers
+      .iter()
+      .filter(|(k, _)| k.as_str().eq_ignore_ascii_case(name))
+      .map(|(_, v)| v);
+    join_header_values(name, values).or_else(|| {
+      (self.version == hyper::Version::HTTP_2 && name.eq_ignore_ascii_case("host"))
+        .then(|| self.uri.authority().map(|a| a.as_str().to_owned()))
+        .flatten()
+    })
+  }
+
+  fn headers(&self) -> Vec<String> {
+    let extra_host = (self.version == hyper::Version::HTTP_2 && !self.has_host())
+      .then(|| self.uri.authority())
+      .flatten();
+    collect_headers(self.headers.len(), extra_host, self.headers.iter().map(|(k, v)| (k, v)))
   }
 }
 
@@ -350,7 +307,7 @@ impl Request {
       _ => (None, body.buffered),
     };
     Self {
-      parts: RequestParts::Live(parts),
+      parts: RequestParts::owned(parts),
       params,
       reply: Some(reply),
       body,
@@ -373,28 +330,28 @@ impl Request {
 impl Request {
   #[napi(getter, catch_unwind)]
   pub fn method(&self) -> &str {
-    self.parts.method()
+    self.parts.method.as_str()
   }
 
   /// Path plus query, as Node's `req.url`.
   #[napi(getter, catch_unwind)]
   pub fn url(&self) -> &str {
-    self.parts.uri().path_and_query().map_or("/", |p| p.as_str())
+    self.parts.uri.path_and_query().map_or("/", |p| p.as_str())
   }
 
   #[napi(getter, catch_unwind)]
   pub fn path(&self) -> &str {
-    self.parts.uri().path()
+    self.parts.uri.path()
   }
 
   #[napi(getter, catch_unwind)]
   pub fn raw_query(&self) -> &str {
-    self.parts.uri().query().unwrap_or("")
+    self.parts.uri.query().unwrap_or("")
   }
 
   #[napi(getter, catch_unwind)]
   pub fn http_version(&self) -> &str {
-    match self.parts.version() {
+    match self.parts.version {
       hyper::Version::HTTP_10 => "1.0",
       hyper::Version::HTTP_2 => "2.0",
       _ => "1.1",
@@ -540,7 +497,6 @@ impl Request {
       .reply
       .take()
       .ok_or_else(|| Error::from_reason("response already sent"))?;
-    self.parts.compact();
     let (sender, receiver) = stream::channel();
     self.stream = Some(sender);
     let head = Reply {
@@ -607,7 +563,7 @@ mod tests {
   use super::RequestParts;
 
   #[test]
-  fn compact_parts_releases_backing_slab_and_preserves_headers() {
+  fn owned_parts_release_backing_slab_and_preserve_headers() {
     let mut backing = vec![b'x'; 8192];
     let uri_slice = b"/sse?stream=1";
     let h1_slice = b"keep-alive";
@@ -646,19 +602,14 @@ mod tests {
     parts.headers.insert(HeaderName::from_static("authorization"), sec);
     drop(slab);
 
-    let mut req_parts = RequestParts::Live(parts);
-    req_parts.compact();
-    req_parts.compact();
+    let req_parts = RequestParts::owned(parts);
 
     assert_eq!(
-      req_parts.uri().path_and_query().map(|p| p.as_str()),
+      req_parts.uri.path_and_query().map(|p| p.as_str()),
       Some("/sse?stream=1")
     );
-    assert!(!(slab_start..slab_end).contains(&(req_parts.uri().path().as_ptr() as usize)));
-    let RequestParts::Compact(c) = &req_parts else {
-      panic!("expected Compact variant");
-    };
-    for (_, v) in &c.headers {
+    assert!(!(slab_start..slab_end).contains(&(req_parts.uri.path().as_ptr() as usize)));
+    for (_, v) in &req_parts.headers {
       let ptr = v.as_bytes().as_ptr() as usize;
       assert!(
         !(slab_start..slab_end).contains(&ptr),
@@ -682,7 +633,7 @@ mod tests {
         "secret-token",
       ]
     );
-    let auth = c
+    let auth = req_parts
       .headers
       .iter()
       .find(|(k, _)| k.as_str() == "authorization")
@@ -692,15 +643,11 @@ mod tests {
   }
 
   #[test]
-  fn compact_preserves_h2_authority_host() {
+  fn owned_parts_keep_h2_authority_host() {
     let mut parts = hyper::Request::new(()).into_parts().0;
     parts.version = hyper::Version::HTTP_2;
     parts.uri = "https://example.test:8443/stream".parse().unwrap();
-    let mut req_parts = RequestParts::Live(parts);
-    assert_eq!(req_parts.header("host").as_deref(), Some("example.test:8443"));
-    assert_eq!(req_parts.headers(), vec!["host", "example.test:8443"]);
-
-    req_parts.compact();
+    let req_parts = RequestParts::owned(parts);
     assert_eq!(req_parts.header("host").as_deref(), Some("example.test:8443"));
     assert_eq!(req_parts.headers(), vec!["host", "example.test:8443"]);
   }

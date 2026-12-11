@@ -9,6 +9,15 @@
  */
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
+/**
+ * A route's queue, for JS to pull the next batch on the next event-loop turn (`lib/batch.js`).
+ * Rust wakes JS only while JS is idle: an empty `take()` makes it idle again.
+ * It is not a `RustServer` method: requests still in flight after `close()` must drain.
+ */
+export declare class BatchQueue {
+  take(): Array<Request>
+}
+
 /** Opaque request handle. Fields cross into JS only when JS asks for them. */
 export declare class Request {
   get method(): string
@@ -75,9 +84,9 @@ export declare class RustServer {
   closeIdleConnections(): void
   /** `server.closeAllConnections()`: drops every connection, in-flight requests included. */
   closeAllConnections(): void
-  addRoute(method: string, path: string, handler: (batch: Request[]) => void): void
+  addRoute(method: string, path: string, handler: (batch: Request[]) => void): BatchQueue
   /** Handler for every request no route matched (the Express shim's single entry point). */
-  setFallback(handler: (batch: Request[]) => void): void
+  setFallback(handler: (batch: Request[]) => void): BatchQueue
   /** Registers the shared weak abort handler notified with the watched request id on disconnect. */
   setAbortHandler(handler: (id: number) => void): void
   /** Appends a native `express.static` stage (call in Express order, before listen). */

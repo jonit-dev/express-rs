@@ -80,7 +80,7 @@ impl Handler {
       .js
       .call(Batch(self.queue.clone()), ThreadsafeFunctionCallMode::NonBlocking);
     if status != Status::Ok {
-      drop(self.queue.drain());
+      drop(self.queue.reset());
     }
     status
   }
@@ -91,11 +91,31 @@ pub struct Batch(Arc<AsyncQueue<Request>>);
 
 impl ToNapiValue for Batch {
   unsafe fn to_napi_value(env: sys::napi_env, batch: Self) -> Result<sys::napi_value> {
-    let requests = batch.0.drain();
-    if !requests.is_empty() {
-      JS_ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-    Vec::<Request>::to_napi_value(env, requests)
+    Vec::<Request>::to_napi_value(env, take_batch(&batch.0))
+  }
+}
+
+fn take_batch(queue: &AsyncQueue<Request>) -> Vec<Request> {
+  let requests = queue.take();
+  if !requests.is_empty() {
+    JS_ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+  }
+  requests
+}
+
+/// A route's queue, for JS to pull the next batch on the next event-loop turn (`lib/batch.js`).
+/// Rust wakes JS only while JS is idle: an empty `take()` makes it idle again.
+/// It is not a `RustServer` method: requests still in flight after `close()` must drain.
+#[napi]
+pub struct BatchQueue {
+  queue: Arc<AsyncQueue<Request>>,
+}
+
+#[napi]
+impl BatchQueue {
+  #[napi(catch_unwind)]
+  pub fn take(&self) -> Vec<Request> {
+    take_batch(&self.queue)
   }
 }
 
@@ -270,7 +290,7 @@ impl RustServer {
     catch_unwind,
     ts_args_type = "method: string, path: string, handler: (batch: Request[]) => void"
   )]
-  pub fn add_route(&mut self, method: String, path: String, handler: BatchFn) -> Result<()> {
+  pub fn add_route(&mut self, method: String, path: String, handler: BatchFn) -> Result<BatchQueue> {
     if self.shared.is_some() {
       return Err(Error::from_reason("addRoute after listen"));
     }
@@ -283,19 +303,24 @@ impl RustServer {
       .or_default()
       .insert(to_matchit(&path), idx)
       .map_err(|e| Error::from_reason(e.to_string()))?;
-    self.handlers.push(Handler::new(handler));
-    Ok(())
+    Ok(self.push_handler(handler))
   }
 
   /// Handler for every request no route matched (the Express shim's single entry point).
   #[napi(catch_unwind, ts_args_type = "handler: (batch: Request[]) => void")]
-  pub fn set_fallback(&mut self, handler: BatchFn) -> Result<()> {
+  pub fn set_fallback(&mut self, handler: BatchFn) -> Result<BatchQueue> {
     if self.shared.is_some() {
       return Err(Error::from_reason("setFallback after listen"));
     }
     self.fallback = Some(self.handlers.len());
-    self.handlers.push(Handler::new(handler));
-    Ok(())
+    Ok(self.push_handler(handler))
+  }
+
+  fn push_handler(&mut self, js: BatchFn) -> BatchQueue {
+    let handler = Handler::new(js);
+    let queue = handler.queue.clone();
+    self.handlers.push(handler);
+    BatchQueue { queue }
   }
 
   /// Registers the shared weak abort handler notified with the watched request id on disconnect.
