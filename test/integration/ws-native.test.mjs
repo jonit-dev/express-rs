@@ -629,3 +629,61 @@ test('a refused handshake answers once even if the middleware goes on; a request
   assert.equal(s.server._aborts.size, 0)
   await s.stop()
 })
+
+test('a sub-app mounted on a router serves its ws route', async () => {
+  const s = await serve((app) => {
+    const sub = makeApp()
+    if (isExpress) app.wsInstance.applyTo(sub)
+    sub.ws('/echo', (ws) => ws.on('message', (m) => ws.send(`deep:${m}`)))
+    const router = require('express').Router()
+    router.use('/sub', sub)
+    app.use('/r', router)
+  })
+  const ws = new WebSocket(s.url('/r/sub/echo'))
+  await opened(ws)
+  ws.send('x')
+  assert.equal(`${(await next(ws)).data}`, 'deep:x')
+  ws.close()
+  await closed(ws)
+  await s.stop()
+})
+
+// express-rs only: middleware that waits while the client leaves must not crash the process.
+test('a client that leaves while async middleware waits does not crash the server; writeHead alone keeps writableEnded false', {
+  skip: isExpress,
+}, async () => {
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  let ended
+  const s = await serve((app) => {
+    app.use('/slow', async (req, res, nxt) => {
+      res.on('close', () => {}) // watches the disconnect
+      await gate
+      nxt()
+    })
+    app.ws('/slow', (ws) => ws.close())
+    app.use('/wh', (req, res) => {
+      res.writeHead(401)
+      ended = res.writableEnded
+      res.end()
+    })
+  })
+  const c = net.connect(s.port, '127.0.0.1')
+  await new Promise((resolve) => c.once('connect', resolve))
+  c.write(
+    `GET /slow HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n\r\n`,
+  )
+  await sleep(50)
+  c.destroy()
+  await sleep(100)
+  release()
+  await sleep(100)
+  const w = new WebSocket(s.url('/wh'))
+  const status = new Promise((resolve) => w.on('unexpected-response', (_r, res) => resolve(res.statusCode)))
+  w.on('error', () => {})
+  assert.equal(await status, 401)
+  assert.ok(!ended)
+  await s.stop() // the server is still alive
+})
