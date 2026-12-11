@@ -1,4 +1,5 @@
 // RX-28 fixture: one stateless app served by `workers` isolates. Env: WORKERS (default 4), LANE (uv | tokio).
+// Env also: CRASH=1 (a worker throws 300 ms after it listens), EARLY_CLOSE=1 (close() right after listen()).
 // The entry runs again in every worker thread, so the listen callback runs in each isolate; only the main one prints.
 import { createRequire } from 'node:module'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -15,11 +16,19 @@ app.get('/slow', async (req, res) => {
   await sleep(300)
   res.json({ tid: threadId })
 })
+app.get('/hold', (req, res) => {
+  res.writeHead(200)
+  res.write('x') // an open stream: only closeAllConnections() ends it
+})
 const workers = Number(process.env.WORKERS ?? 4)
 const server = app.listen(0, '127.0.0.1', { workers }, () => {
   if (isMainThread) console.log(`ready ${server.address().port}`)
+  else if (process.env.CRASH) setTimeout(() => process.exit(1), 300).unref?.()
 })
+if (process.env.EARLY_CLOSE) server.close()
+server.on('error', (err) => console.log(`error ${err.message}`))
 server.on('close', () => {
   if (isMainThread) console.log('closed')
 })
 process.on('SIGTERM', () => server.close())
+process.on('SIGUSR2', () => server.closeAllConnections())

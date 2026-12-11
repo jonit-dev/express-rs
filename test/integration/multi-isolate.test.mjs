@@ -118,3 +118,52 @@ test('workers must be a positive integer or "auto"; TLS is refused', opts, () =>
   assert.throws(() => rs().listen(0, '127.0.0.1', { workers: 'many' }), RangeError)
   if (!win) assert.throws(() => rs().listen({ port: 0, workers: 2, tls: { key: 'k', cert: 'c' } }), TypeError)
 })
+
+test('a worker that dies makes the main server emit one error, not two', opts, async (t) => {
+  if (win) return t.skip('workers run on one isolate on Windows')
+  const app = boot({ CRASH: '1' })
+  t.after(() => app.child.kill())
+  await app.ready
+  await new Promise((r) => setTimeout(r, 900))
+  app.child.kill('SIGTERM')
+  await app.exited
+  assert.equal(app.out().match(/^error /gm)?.length, 3, 'one error per crashed worker (3), none twice')
+})
+
+test('close() right after listen() never emits listening afterwards, and leaves no worker behind', opts, async (t) => {
+  const app = boot({ EARLY_CLOSE: '1' })
+  t.after(() => app.child.kill())
+  app.ready.catch(() => {}) // it exits before it prints ready
+  const { code } = await app.exited
+  assert.equal(code, 0, app.err())
+  assert.doesNotMatch(app.out(), /ready/)
+  assert.match(app.out(), /closed/)
+})
+
+test('closeAllConnections() reaches the workers: open streams end and the drain completes', opts, async (t) => {
+  if (win) return t.skip('no POSIX signals on Windows')
+  const app = boot()
+  t.after(() => app.child.kill())
+  const port = await app.ready
+  const open = Array.from(
+    { length: 16 },
+    () =>
+      new Promise((resolve) => {
+        http
+          .get({ port, host: '127.0.0.1', path: '/hold', agent: false }, (res) => {
+            res.resume()
+            res.on('close', resolve)
+            res.on('error', resolve)
+          })
+          .on('error', resolve)
+      }),
+  )
+  await new Promise((r) => setTimeout(r, 200))
+  app.child.kill('SIGTERM') // close(): waits for the open streams
+  await new Promise((r) => setTimeout(r, 400))
+  assert.equal(app.child.exitCode, null, 'the drain waits for the streams')
+  app.child.kill('SIGUSR2') // closeAllConnections() on every isolate
+  await Promise.all(open)
+  const { code } = await app.exited
+  assert.equal(code, 0, app.err())
+})
