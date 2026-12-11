@@ -15,6 +15,7 @@
   --good-fill: #0aac23;
   --bad: #dc3c3d;
   --bad-wash: rgba(220, 60, 61, 0.07);
+  --good-wash: rgba(10, 172, 35, 0.08);
   --warn: #8a5a00;
   --warn-fill: #fbb315;
   --s-hello: #257de0;
@@ -48,6 +49,7 @@
     --good: #53c556;
     --bad: #eb6263;
     --bad-wash: rgba(235, 98, 99, 0.1);
+    --good-wash: rgba(83, 197, 86, 0.12);
     --warn: #fbb315;
     --s-hello: #4ea1ff;
     --s-routes: #f59e0b;
@@ -78,6 +80,7 @@
   --good: #53c556;
   --bad: #eb6263;
   --bad-wash: rgba(235, 98, 99, 0.1);
+  --good-wash: rgba(83, 197, 86, 0.12);
   --warn: #fbb315;
   --s-hello: #4ea1ff;
   --s-routes: #f59e0b;
@@ -221,6 +224,10 @@ button:hover {
 .card--bad {
   box-shadow: 0 0 0 2px var(--bad);
   background: linear-gradient(var(--bad-wash), var(--bad-wash)), var(--surface);
+}
+.card--win {
+  box-shadow: 0 0 0 2px var(--good);
+  background: linear-gradient(var(--good-wash), var(--good-wash)), var(--surface);
 }
 .hero {
   grid-column: span 2;

@@ -80,6 +80,16 @@ Every benchmark route parses its input (for example `:id`) and serializes a fres
 No pre-allocated static response bodies, no response caches, no skipped work in the Rust path that the Express baseline does.
 Both servers run on the same machine with the same `oha` flags. Report the CPU model and flags with every number.
 
+## Engineering invariants (Rust <-> Node-API)
+
+1. **Keep data in Rust on the hot path.** Static files, CORS preflight, rate limit, cache, compression, TLS and body validation finish in Rust without waking V8. Do not parse bytes into V8 only to hand them back to Rust or to `JSON.stringify` them again.
+2. **One wake per batch, never per request.** Rust wakes the V8 thread only when JS is idle (`src/async_queue.rs` single flight). JS runs one batch per event-loop turn and pulls the next one in `setImmediate` (`lib/batch.js`), so timers, I/O and N-API finalizers run between batches. Do not call a TSFN while JS still runs the previous batch: Node then loops inside one poll phase and starves the loop.
+3. **Do not pin connection buffers.** Copy small request-head fields off hyper's read buffer when the request is created (`RequestParts::owned`). A zero-copy slice of that buffer keeps 8 KiB per live request (the 1.2 GiB RSS bug). Bodies stay zero-copy (`Bytes`, `Buffer`): do not copy a large body into a V8 string unless JS asks for a string.
+4. **Every export uses `#[napi(catch_unwind)]`.** A panic becomes a JS `Error` with code `ERR_RX_PANIC` (`lib/panic.js` guards every export: PascalCase names are classes).
+5. **Keep `unsafe` small.** Raw libuv and pointer FFI live in `src/uv/` only; napi trait impls (`ToNapiValue`) are the one other place. Write a `SAFETY:` comment on each new `unsafe` block.
+6. **Keep async context and disconnects.** Every Rust-to-JS callback runs in the caller's `AsyncLocalStorage` context, and a TCP disconnect reaches `req` `'aborted'` and `res` `'close'` at once (RX-07, RX-10).
+7. **Verify under load, out of process.** An in-process client stops its own load when the loop starves, so it cannot catch starvation. Each perf or runtime change passes `bench/gate.sh` (500 connections, 30 s: zero errors, flat RSS) and `test/gc/loop-fairness.test.mjs`.
+
 ## PRD workflow
 
 - Tests use `node --test`; every integration test also runs on real Express (`TARGET=express`).
