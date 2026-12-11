@@ -12,4 +12,5 @@ test('AC-1: strict TypeScript fixture compiles against express-rs and against ex
 }, async () => {
   await tsc('test/types/tsconfig.json')
   await tsc('test/types/tsconfig.express.json')
+  await tsc('test/types/tsconfig.native.json') // RX-19 opt-in middleware: express-rs only
 })

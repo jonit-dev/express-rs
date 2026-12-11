@@ -53,10 +53,12 @@ use self::{
 use crate::{
   conn::{Active, ConnState, Deadline, Timeouts},
   native::{
+    cache::{CacheStage, ResponseCache},
     compress::{self, Choice, CompressSpec, Compressor, Plan},
     cors::CorsSpec,
+    rate_limit::RateLimiter,
     static_files::{StaticSpec, StaticStage},
-    Stage,
+    Inline, Stage,
   },
   panic,
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
@@ -398,6 +400,9 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
   if let Some(res) = server.tier0.answer(&parts) {
     return Ok(left(res));
   }
+  if let Some(res) = server.native.answer_inline(&parts, peer.ip()) {
+    return Ok(left(res));
+  }
   let choice = server.native.compressor().map(|_| Compressor::choose(&parts));
   let (is_h11, req_close, head_req) = StreamFlags::from_parts(&parts);
   // This future is one allocation per request: it must stay under malloc's thread-cache limit (1032 bytes on
@@ -623,6 +628,18 @@ impl UvServer {
   #[napi(catch_unwind)]
   pub fn add_compress(&mut self, spec: CompressSpec) {
     self.native.stages.push(Stage::Compress(Compressor::new(spec)));
+  }
+
+  /// Appends a native `express.rateLimit()` stage (RX-19): it answers on the V8 thread, before the stages above.
+  #[napi(catch_unwind)]
+  pub fn add_rate_limit(&mut self, limiter: &RateLimiter, message: String, etag: String) -> Result<()> {
+    self.native.add_rate_limit(limiter, &message, &etag)
+  }
+
+  /// Appends a native `express.cache()` stage (RX-19).
+  #[napi(catch_unwind)]
+  pub fn add_cache(&mut self, cache: &ResponseCache) {
+    self.native.inline.push(Inline::Cache(CacheStage::new(cache)));
   }
 
   /// `ext\ttype` lines; native static responses use them for Content-Type.

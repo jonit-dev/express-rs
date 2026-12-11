@@ -13,7 +13,7 @@ use napi::{
   bindgen_prelude::{Buffer, Error},
   threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
-use tokio::sync::{oneshot, Semaphore};
+use tokio::sync::{mpsc, oneshot, Semaphore};
 
 use crate::{
   conn::Deadline,
@@ -26,10 +26,32 @@ pub const PREFETCH: usize = 64 * 1024;
 pub type BodySink = ThreadsafeFunction<Option<Buffer>, (), Option<Buffer>, napi::Status, true, true>;
 
 /// `Ok(None)` ends the body; `Err` means the client left.
-type Item = std::result::Result<Option<Bytes>, String>;
+pub(crate) type Item = std::result::Result<Option<Bytes>, String>;
+
+/// Where the frames go: a JS stream, or a Rust reader (RX-19 multipart parses the body without JS).
+enum Sink {
+  Js(BodySink),
+  Rust(mpsc::UnboundedSender<Item>),
+}
+
+impl Sink {
+  fn send(&self, item: Item) {
+    match self {
+      Self::Js(sink) => {
+        let item = item
+          .map(|c| c.map(|b| Buffer::from(b.to_vec())))
+          .map_err(Error::from_reason);
+        sink.call(item, ThreadsafeFunctionCallMode::NonBlocking);
+      }
+      Self::Rust(tx) => {
+        let _ = tx.send(item);
+      }
+    }
+  }
+}
 
 pub struct Upload {
-  sink: Option<oneshot::Sender<BodySink>>,
+  sink: Option<oneshot::Sender<Sink>>,
   pull: Arc<Semaphore>,
   /// Dropped with the upload: the task stops and lets hyper discard the rest.
   _cancel: oneshot::Sender<()>,
@@ -55,9 +77,19 @@ impl Upload {
   pub fn start(&mut self, sink: BodySink) {
     if let Some(tx) = self.sink.take() {
       BODY_STREAMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-      let _ = tx.send(sink);
+      let _ = tx.send(Sink::Js(sink));
       self.pull.add_permits(1);
     }
+  }
+
+  /// A Rust reader takes the frames. It calls `pull` on the returned handle after each frame it has used,
+  /// so one frame is in flight at a time and TCP flow control slows the uploader.
+  pub fn start_native(&mut self) -> Option<(mpsc::UnboundedReceiver<Item>, Arc<Semaphore>)> {
+    let tx = self.sink.take()?;
+    let (frames, rx) = mpsc::unbounded_channel();
+    let _ = tx.send(Sink::Rust(frames));
+    self.pull.add_permits(1);
+    Some((rx, self.pull.clone()))
   }
 
   /// The JS stream wants the next chunk.
@@ -70,7 +102,7 @@ async fn run(
   mut body: Incoming,
   prefix: Vec<Bytes>,
   abort: Arc<Mutex<AbortSlot>>,
-  mut sink_rx: oneshot::Receiver<BodySink>,
+  mut sink_rx: oneshot::Receiver<Sink>,
   pull: Arc<Semaphore>,
   mut cancel: oneshot::Receiver<()>,
   deadline: Option<Deadline>,
@@ -105,10 +137,7 @@ async fn run(
         p.forget();
         queued -= item.as_ref().map_or(0, |c| c.as_ref().map_or(0, Bytes::len));
         let last = !matches!(item, Ok(Some(_)));
-        let item = item
-          .map(|c| c.map(|b| Buffer::from(b.to_vec())))
-          .map_err(Error::from_reason);
-        sink.call(item, ThreadsafeFunctionCallMode::NonBlocking);
+        sink.send(item);
         if last {
           return;
         }
