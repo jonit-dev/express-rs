@@ -164,42 +164,47 @@ export default function App() {
             gc={latestOf('gc-shim')}
           />
         )}
-        {run && (
-          <section aria-labelledby="h-score">
-            <h2 id="h-score">Who wins each criterion</h2>
-            <Scoreboard {...score} />
-          </section>
-        )}
-        {run && (
-          <section className="grid kpis" aria-label="Key performance indicators">
-            <Hero run={run} />
-            <CompatTile run={latestOf('compat')} />
-            <ErrorsTile runs={shown} />
-            <SseTile run={run} />
-            {run.workloads.map((w) => (
-              <SpeedTile key={w.key} w={w} run={run} />
-            ))}
-            {bridge && <SpeedTile w={bridge.workloads[0]} run={bridge} />}
-            <GcTile run={latestOf('gc-shim')} />
-            <RustOnlyTile run={latestOf('gc-rust-only')} />
-            <MemoryTile run={bridge} />
-            <NotesTile runs={runs} />
-          </section>
-        )}
-        {run && (
-          <section aria-labelledby="h-compare">
-            <h2 id="h-compare">Per workload: express vs express-rs · fulmine.js · Go</h2>
-            <Legend targets={targets} />
-            <div className="grid compares">
+        <details className="detail">
+          <summary className="detail-sum">
+            <b>Detail</b> <span>scoreboard, every workload tile, per-workload bars, TLS</span>
+          </summary>
+          {run && (
+            <section aria-labelledby="h-score">
+              <h2 id="h-score">Who wins each criterion</h2>
+              <Scoreboard {...score} />
+            </section>
+          )}
+          {run && (
+            <section className="grid kpis" aria-label="Key performance indicators">
+              <Hero run={run} />
+              <CompatTile run={latestOf('compat')} />
+              <ErrorsTile runs={shown} />
+              <SseTile run={run} />
               {run.workloads.map((w) => (
-                <WorkloadCard key={w.key} w={w} run={run} />
+                <SpeedTile key={w.key} w={w} run={run} />
               ))}
-              <EqualCoreCard eq={run.equalCore} run={run} />
-              {bridge && <WorkloadCard w={bridge.workloads[0]} run={bridge} />}
-            </div>
-          </section>
-        )}
-        <TlsSection run={tls} />
+              {bridge && <SpeedTile w={bridge.workloads[0]} run={bridge} />}
+              <GcTile run={latestOf('gc-shim')} />
+              <RustOnlyTile run={latestOf('gc-rust-only')} />
+              <MemoryTile run={bridge} />
+              <NotesTile runs={runs} />
+            </section>
+          )}
+          {run && (
+            <section aria-labelledby="h-compare">
+              <h2 id="h-compare">Per workload: express vs express-rs · fulmine.js · Go</h2>
+              <Legend targets={targets} />
+              <div className="grid compares">
+                {run.workloads.map((w) => (
+                  <WorkloadCard key={w.key} w={w} run={run} />
+                ))}
+                <EqualCoreCard eq={run.equalCore} run={run} />
+                {bridge && <WorkloadCard w={bridge.workloads[0]} run={bridge} />}
+              </div>
+            </section>
+          )}
+          <TlsSection run={tls} />
+        </details>
         <section aria-labelledby="h-history">
           <div className="section-head">
             <h2 id="h-history">Speedup history across runs</h2>

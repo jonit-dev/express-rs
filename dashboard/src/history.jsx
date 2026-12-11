@@ -45,7 +45,7 @@ const metaOf = (k, idx) => SERIES_META[k] ?? { name: k, color: FALLBACK_COLORS[i
 
 function useWidth() {
   const ref = useRef(null)
-  const [w, setW] = useState(720)
+  const [w, setW] = useState(280)
   useEffect(() => {
     if (!ref.current) return undefined
     const ro = new ResizeObserver(([e]) => setW(Math.max(280, e.contentRect.width)))

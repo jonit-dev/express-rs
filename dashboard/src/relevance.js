@@ -29,7 +29,9 @@ export const RELEVANCE = {
   'realistic-stack': {
     tier: 1,
     weight: 10, // review A: 9, review B: 10 -> 10 (closest row to a real API)
-    metric: 'p99',
+    label: 'Realistic middleware stack (realistic-stack)',
+    metric: 'rps', // RPS is the headline number; p99 is the second line and also feeds the Fix next priority
+    also: 'p99',
     why: 'Helmet, cors, cookies, JSON body and logging is what a real Express service runs. It sets replica count and tail latency.',
     caveat: 'The handler does no I/O. Real services wait on a database, so the real gap is smaller.',
   },
@@ -44,6 +46,7 @@ export const RELEVANCE = {
   'json-post@1c': {
     tier: 1,
     weight: 9,
+    label: 'JSON API on 1 core (json-post@1c)',
     metric: 'rps', // review A: rps, review B: p99 -> rps (cost per request); under saturation p99 tracks rps
     why: 'One pinned core with CORS, body parse, validation and a JSON reply is the typical 1 vCPU API pod. It maps to cost per request.',
     caveat: 'Saturated RPS is not the SLO point. Read p99 at about 60% load too.',
@@ -67,6 +70,7 @@ export const RELEVANCE = {
   api: {
     tier: 1,
     weight: 7, // review A: 7, review B: 8; metric p99 vs rps -> rps (the 1.38x win is RPS)
+    label: 'Public API: CORS, gzip, JSON (api)',
     metric: 'rps',
     why: 'CORS plus gzip plus JSON is a plain public API.',
     caveat: 'A proxy often does the gzip, so that part may not run in your deployment.',
@@ -84,6 +88,7 @@ export const RELEVANCE = {
   'json-post@4c': {
     tier: 2,
     weight: 6,
+    label: 'JSON API on 4 cores (json-post@4c)',
     metric: 'rps',
     why: 'Shows if throughput scales across cores for bigger pods and VMs.',
     caveat: 'Most teams scale out many small pods, so 1c matters more than 4c.',
@@ -99,6 +104,7 @@ export const RELEVANCE = {
   'dynamic-gzip': {
     tier: 2,
     weight: 5,
+    label: 'Fresh JSON, gzip per request (dynamic-gzip)',
     metric: 'rps',
     why: 'Fresh JSON compressed per request is a real CPU cost when the app, not the proxy, compresses.',
     caveat: 'Most stacks compress at the proxy or CDN. A 22 KB reply is bigger than a typical API reply.',
@@ -116,6 +122,7 @@ export const RELEVANCE = {
   'static-gzip': {
     tier: 3, // review A: tier 2, review B: tier 3 -> 3 (a CDN serves static files)
     weight: 3,
+    label: 'Static file, gzip (static-gzip)',
     metric: 'rps',
     why: 'A CDN or nginx serves static files in front of most apps.',
     caveat: 'The big win comes from an encoded cache. It does not apply to API traffic.',
@@ -123,6 +130,7 @@ export const RELEVANCE = {
   'tls-h1': {
     tier: 3, // review A: tier 2, review B: tier 3 -> 3 (TLS ends at the load balancer)
     weight: 3,
+    label: 'TLS, HTTP/1.1 (tls-h1)',
     metric: 'rps',
     why: 'Most deployments end TLS at the load balancer or ingress.',
     caveat: 'Matters only for mTLS meshes or edge nodes with no proxy.',
@@ -138,13 +146,15 @@ export const RELEVANCE = {
   'routes-1000': {
     tier: 3,
     weight: 3,
+    label: '1,000 routes, late match (routes-1000)',
     metric: 'rps',
     why: 'Router lookup cost at scale. A late match in 1,000 routes is an edge case.',
     caveat: 'Real apps have 20 to 300 routes, and handler and I/O time dwarf routing time.',
   },
   'dynamic-br': {
-    tier: 3,
-    weight: 3,
+    tier: 2, // rated with dynamic-gzip: same work (fresh JSON compressed per request), same caveat. Weight 4: brotli is rarer in-app.
+    weight: 4,
+    label: 'Fresh JSON, brotli per request (dynamic-br)',
     metric: 'rps',
     why: 'Brotli per request is CPU heavy. Few teams run it in the app.',
     caveat: 'A proxy usually does brotli, or it is set to a low level.',
@@ -152,6 +162,7 @@ export const RELEVANCE = {
   hello: {
     tier: 3,
     weight: 2, // review A: 3, review B: 2 -> 2
+    label: 'Hello: one route, tiny JSON (hello)',
     metric: 'rps',
     why: 'The cleanest framework-overhead number, good for engineering regression checks.',
     caveat: 'No production service is one route with a tiny reply. A hello win or loss predicts little.',
@@ -159,6 +170,7 @@ export const RELEVANCE = {
   'static-br': {
     tier: 3,
     weight: 2, // review A: 3, review B: 2 -> 2
+    label: 'Static file, brotli (static-br)',
     metric: 'rps',
     why: 'Precompressed static is the best case for a cache, and a CDN job in production.',
     caveat: 'A big multiple here can hide losses on rows that matter.',
@@ -166,6 +178,7 @@ export const RELEVANCE = {
   'hello-pure': {
     tier: 3,
     weight: 1, // review A: 2, review B: 1 -> 1
+    label: 'Hello, closure-free handler (hello-pure)',
     metric: 'rps',
     why: 'Ceiling of Rust route lowering for closure-free handlers.',
     caveat: 'Real handlers close over a database, config or logger, so lowering rarely applies. Upper bound only.',
@@ -173,6 +186,7 @@ export const RELEVANCE = {
   'routes-pure': {
     tier: 3,
     weight: 1,
+    label: '1,000 routes, closure-free handlers (routes-pure)',
     metric: 'rps',
     why: 'Two synthetic traits at once: 1,000 routes and closure-free handlers.',
     caveat: 'Weakest link to a real app. Never quote a high result as a headline.',
@@ -180,6 +194,7 @@ export const RELEVANCE = {
   'tls-h2': {
     tier: 3,
     weight: 1,
+    label: 'TLS, HTTP/2 (tls-h2)',
     metric: 'rps',
     why: 'HTTP/2 end to end into the app is rare. Load balancers speak HTTP/1.1 to the backend.',
     caveat: 'fulmine.js cannot run it, so there is no peer comparison.',

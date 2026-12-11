@@ -27,7 +27,7 @@ function Capped({ items, render, noun = 'more', className }) {
 
 // Above 1.00x always means express-rs is better, for RSS and p99 too (the ratio is flipped there).
 function Chip({ peer, x }) {
-  if (x == null) return <span className="vchip vchip--na">{SHORT[peer]} n/a</span>
+  if (x == null) return <span className="vchip vchip--na">{SHORT[peer]} not run</span>
   const ok = x >= 1
   return (
     <span className={`vchip ${ok ? 'vchip--ok' : 'vchip--bad'}`}>
@@ -50,15 +50,24 @@ function Standing({ r }) {
   const raw = ['express', 'expressRs', 'fulmine', 'go'].map((s) => `${s}: ${r.mm.fmt(r.vals[s])}`).join(' · ')
   return (
     <div className="fstand" title={raw}>
+      <Metric mm={r.mm} vals={r.vals} vs={r.vs} />
+      {r.vsAlso && <Metric mm={r.alsoMm} vals={r.alsoVals} vs={r.vsAlso} />}
+    </div>
+  )
+}
+
+function Metric({ mm, vals, vs }) {
+  return (
+    <>
       <p className="fval">
-        <span className="fmetric">{r.mm.short}</span> <strong>{r.mm.fmt(r.vals.expressRs)}</strong>
+        <span className="fmetric">{mm.short}</span> <strong>{mm.fmt(vals.expressRs)}</strong>
       </p>
       <p className="chips">
         {PEERS.map((p) => (
-          <Chip key={p} peer={p} x={r.vs[p]} />
+          <Chip key={p} peer={p} x={vs[p]} />
         ))}
       </p>
-    </div>
+    </>
   )
 }
 
@@ -126,10 +135,11 @@ function Tier({ tier, rows }) {
 function fixLine(r) {
   if (r.belowExpress) return `${fmtX(r.rpsVsExpress)} of Express RPS: below the 1.00x gate`
   if (r.gate) return `${r.gate.text} · ${r.gate.note}`
-  return gapText(r, 'fulmine')
+  const also = r.vsAlso?.fulmine < 1 ? gapText(r, 'fulmine', true) : null
+  return [gapText(r, 'fulmine'), also].filter(Boolean).join(' · ')
 }
 
-function FixNext({ items }) {
+function FixNext({ items, more }) {
   return (
     <article className="card fixcard">
       <h3>Fix next</h3>
@@ -152,11 +162,16 @@ function FixNext({ items }) {
           ))}
         </ol>
       )}
+      {more.length > 0 && (
+        <p className="fnote">
+          and {more.length} more: {more.map((r) => r.label).join(', ')}
+        </p>
+      )}
     </article>
   )
 }
 
-function Winning({ items }) {
+function Winning({ items, synth }) {
   return (
     <article className="card wincard">
       <h3>Already winning</h3>
@@ -179,6 +194,16 @@ function Winning({ items }) {
             </li>
           )}
         />
+      )}
+      {synth.length > 0 && (
+        <p className="fnote synth-line">
+          Synthetic wins, not production proof:{' '}
+          {synth
+            .slice(0, 4)
+            .map((r) => `${r.key} ${fmtX(r.vs.fulmine)}`)
+            .join(', ')}{' '}
+          vs fulmine.
+        </p>
       )}
     </article>
   )
@@ -269,8 +294,8 @@ export function FocusSection(props) {
           <Tier tier={3} rows={byTier(3)} />
         </div>
         <aside className="focus-side">
-          <FixNext items={f.fix} />
-          <Winning items={f.winning} />
+          <FixNext items={f.fix} more={f.fixMore} />
+          <Winning items={f.winning} synth={f.synthWins} />
         </aside>
       </div>
       <div className="grid compares focus-notes">

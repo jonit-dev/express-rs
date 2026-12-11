@@ -28,14 +28,15 @@ export function ratioOf(vals, base, high) {
 function workloadRows(runs) {
   return runs.flatMap((run) =>
     (run?.workloads ?? []).map((w) => {
-      const metric = relevanceOf(w.key).metric
-      const read = READ[metric] ?? READ.rps
+      const rel = relevanceOf(w.key)
+      const valsOf = (metric) => Object.fromEntries(SIDES.map((s) => [s, (READ[metric] ?? READ.rps)(w[s]) ?? null]))
       return {
         key: w.key,
         name: friendlyName(w),
         run,
         rpsVsExpress: speedupVs(w, 'express'), // the owner gate is always RPS, whatever the row's primary metric
-        vals: Object.fromEntries(SIDES.map((s) => [s, read(w[s]) ?? null])),
+        vals: valsOf(rel.metric),
+        alsoVals: rel.also ? valsOf(rel.also) : null,
       }
     }),
   )
@@ -129,18 +130,26 @@ function finish(m) {
   const mm = metricOf(rel.metric) ?? metricOf('rps')
   const vals = m.vals
   const state = m.gate ? 'gate' : vals?.expressRs != null ? 'ratio' : 'missing'
-  const vs = state === 'ratio' ? Object.fromEntries(PEERS.map((p) => [p, ratioOf(vals, p, mm.high)])) : null
+  const ratios = (v, high) => Object.fromEntries(PEERS.map((p) => [p, ratioOf(v, p, high)]))
+  const vs = state === 'ratio' ? ratios(vals, mm.high) : null
+  // A row can carry a second metric (realistic-stack: RPS first, p99 second). The worse gap sets the priority.
+  const alsoMm = state === 'ratio' && rel.also ? metricOf(rel.also) : null
+  const vsAlso = alsoMm && m.alsoVals ? ratios(m.alsoVals, alsoMm.high) : null
   const belowExpress = m.rpsVsExpress != null && m.rpsVsExpress < 1
-  const slowerThanFulmine = vs?.fulmine != null && vs.fulmine < 1
+  const gaps = [vs?.fulmine, vsAlso?.fulmine].filter((x) => x != null && x < 1).map((x) => 1 - x)
+  const slowerThanFulmine = gaps.length > 0
   const badGate = m.gate?.level === 'bad' || belowExpress
-  const gap = slowerThanFulmine ? 1 - vs.fulmine : 0
+  const gap = slowerThanFulmine ? Math.max(...gaps) : 0
   const priority = rel.weight * (badGate ? GATE_BOOST + gap : gap)
   return {
     ...m,
     rel,
     mm,
+    alsoMm,
+    vsAlso,
     state,
     vs,
+    slowerThanFulmine,
     belowExpress,
     badGate,
     loses: badGate || slowerThanFulmine,
@@ -152,15 +161,19 @@ function finish(m) {
 const missing = (key) => finish({ key })
 
 // Plain-number gap to one peer: "0.34x of fulmine RPS" for high metrics, "+34 MiB RSS vs fulmine" for low ones.
-export function gapText(r, base) {
-  const a = r.vals.expressRs
-  const b = r.vals[base]
+// also = true reads the row's second metric.
+export function gapText(r, base, also = false) {
+  const vals = also ? r.alsoVals : r.vals
+  const mm = also ? r.alsoMm : r.mm
+  const metric = also ? r.rel.also : r.rel.metric
+  const a = vals?.expressRs
+  const b = vals?.[base]
   if (a == null || b == null) return null
   const name = BASELINE_LABELS[base]
-  if (r.mm.high) return `${(a / b).toFixed(2)}x of ${name} ${r.mm.short}`
+  if (mm.high) return `${(a / b).toFixed(2)}x of ${name} ${mm.short}`
   const d = a - b
-  const num = r.rel.metric === 'p99' ? Math.abs(d).toFixed(1) : Math.round(Math.abs(d))
-  return `${d >= 0 ? '+' : '-'}${num} ${r.rel.metric === 'p99' ? 'ms' : 'MiB'} ${r.mm.short} vs ${name}`
+  const num = metric === 'p99' ? Math.abs(d).toFixed(1) : Math.round(Math.abs(d))
+  return `${d >= 0 ? '+' : '-'}${num} ${metric === 'p99' ? 'ms' : 'MiB'} ${mm.short} vs ${name}`
 }
 
 const byTierThenWeight = (a, b) =>
@@ -187,13 +200,15 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
       .map(missing),
   ].sort(byTierThenWeight)
   const real = rows.filter((r) => r.rel.tier <= 2 && r.state !== 'missing')
-  const fix = real
-    .filter((r) => r.loses && r.priority > 0)
-    .sort((a, b) => b.priority - a.priority)
-    .slice(0, FIX_MAX)
+  const losers = real.filter((r) => r.loses && r.priority > 0).sort((a, b) => b.priority - a.priority)
+  const fix = losers.slice(0, FIX_MAX)
   const winning = real
-    .filter((r) => r.vs?.fulmine >= 1)
+    .filter((r) => r.vs?.fulmine >= 1 && !r.slowerThanFulmine)
     .sort((a, b) => b.rel.weight - a.rel.weight || b.vs.fulmine - a.vs.fulmine)
+  // Tier 3 wins are real numbers but not production proof: list them apart, biggest first.
+  const synthWins = rows
+    .filter((r) => r.rel.tier === 3 && r.vs?.fulmine >= 1)
+    .sort((a, b) => b.vs.fulmine - a.vs.fulmine)
   const sources = [
     ['workloads', run],
     ['tls', tls],
@@ -205,11 +220,13 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
   return {
     rows,
     fix,
+    fixMore: losers.slice(FIX_MAX),
     winning,
+    synthWins,
     sources,
     counts: {
       leads: winning.length,
-      trails: real.filter((r) => r.vs?.fulmine < 1).length,
+      trails: real.filter((r) => r.slowerThanFulmine).length,
       gates: real.filter((r) => r.badGate).length,
     },
   }

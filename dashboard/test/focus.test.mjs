@@ -67,3 +67,24 @@ test('low-is-better metrics show the plain gap', () => {
   const sse = f.rows.find((r) => r.key === 'sse-10k')
   assert.equal(focus.gapText(sse, 'fulmine'), '+34 MiB RSS vs fulmine.js')
 })
+
+test('realistic-stack shows RPS first and ranks by the worse of RPS and p99 gap', () => {
+  const f = focus.buildFocus({
+    run: {
+      ...run,
+      workloads: [
+        { key: 'realistic-stack', express: side(10, 20), expressRs: side(67, 9), fulmine: side(100, 8) },
+        { key: 'static-br', express: side(10), expressRs: side(250), fulmine: side(10) },
+      ],
+    },
+  })
+  const r = f.fix.find((x) => x.key === 'realistic-stack')
+  assert.equal(focus.gapText(r, 'fulmine'), '0.67x of fulmine.js RPS')
+  assert.match(focus.gapText(r, 'fulmine', true), /^\+1\.0 ms p99 vs fulmine\.js$/)
+  assert.ok(Math.abs(r.priority - 10 * 0.33) < 1e-9)
+  assert.deepEqual(
+    f.synthWins.map((x) => x.key),
+    ['static-br'],
+  )
+  assert.ok(!f.winning.some((x) => x.key === 'static-br'))
+})

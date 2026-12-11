@@ -116,6 +116,7 @@ main,
 }
 main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 40px;
   padding-bottom: 64px;
 }
@@ -171,8 +172,14 @@ h3 {
   align-items: flex-end;
   gap: 12px;
 }
+.controls,
+.controls label {
+  min-width: 0;
+  max-width: 100%;
+}
 .controls label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   font: 11.5px var(--mono);
   letter-spacing: 0.06em;
@@ -181,6 +188,7 @@ h3 {
 }
 select,
 button {
+  max-width: 100%;
   min-height: 36px;
   padding: 0 12px;
   border: 1px solid var(--ring);
@@ -795,6 +803,7 @@ th {
 }
 .wt {
   display: grid;
+  overflow-wrap: normal;
   justify-items: center;
   line-height: 1;
 }
@@ -1066,4 +1075,25 @@ th {
   .frow .fstand {
     grid-column: 2;
   }
+}
+
+/* ---- Finisher: overflow guard, synthetic line, detail disclosure */
+.focus {
+  overflow-wrap: anywhere;
+}
+.synth-line {
+  margin: 8px 0 0;
+  opacity: 0.85;
+}
+.detail {
+  display: grid;
+  gap: 40px;
+}
+.detail-sum {
+  cursor: pointer;
+  padding: 12px 16px;
+  border: 1px dashed var(--ring);
+  border-radius: 10px;
+  font-size: 14px;
+  color: var(--ink-2);
 }
