@@ -93,18 +93,32 @@ export function Hero({ run }) {
   )
 }
 
+// Red: slower than Express (owner gate). Green: express-rs beats fulmine.js on the card's headline metric.
+const cardClass = (ok, beats) => (!ok ? 'card--bad' : beats ? 'card--win' : '')
+
+function BeatsFulmine({ beats, ratio, word = 'faster' }) {
+  return beats ? (
+    <Status level="ok">
+      beats fulmine.js · {fmtX(ratio)} {word}
+    </Status>
+  ) : null
+}
+
 export function SpeedTile({ w, run }) {
   const x = speedup(w)
   const ok = x == null || x >= 1
+  const vf = speedupVs(w, 'fulmine')
+  const beats = vf != null && vf >= 1
   const { express: e, expressRs: r } = w
   return (
-    <article className={`card tile ${ok ? '' : 'card--bad'}`}>
+    <article className={`card tile ${cardClass(ok, beats)}`}>
       <div>
         <h3>{friendlyName(w)}</h3>
         <p className="card-sub">{concurrencyLabel(w.key)}</p>
       </div>
       <p className="value">{fmtX(x)}</p>
       <Status level={ok ? 'ok' : 'bad'}>{ok ? 'faster than Express' : 'slower than Express'}</Status>
+      <BeatsFulmine beats={beats} ratio={vf} />
       <Meter value={x ?? 0} />
       <dl>
         <Pair label="RPS" a={fmtInt(e?.rps)} b={fmtInt(r?.rps)} />
@@ -132,12 +146,13 @@ export function SseTile({ run }) {
   const vf = sse.vsFulmine ?? ratio(rows.fulmine)
   const vg = sse.vsGo ?? ratio(rows.go)
   return (
-    <article className={`card tile ${sse.pass ? '' : 'card--bad'}`}>
+    <article className={`card tile ${cardClass(sse.pass, vf != null && vf <= 1)}`}>
       <h3>SSE {fmtInt(sse.streams)} idle streams</h3>
       <p className="value">{fmtMb(rs?.heldRssMb)}</p>
       <Status level={sse.pass ? 'ok' : 'bad'}>
         {fmtX(ve)} vs Express · {sse.pass ? 'within <=0.40x goal' : 'above <=0.40x goal'}
       </Status>
+      <BeatsFulmine beats={vf != null && vf <= 1} ratio={vf} word="the RSS" />
       <dl>
         <StatRow label="express" val={ssePair(rows.express)} muted={!rows.express} />
         <StatRow label="express-rs" val={ssePair(rs)} muted={!rs} />
@@ -156,15 +171,18 @@ export function SseTile({ run }) {
 export function TlsTile({ w, run }) {
   const x = speedup(w)
   const ok = x == null || x >= 1
+  const vf = speedupVs(w, 'fulmine')
+  const beats = vf != null && vf >= 1
   const { express: e, expressRs: r } = w
   return (
-    <article className={`card tile ${ok ? '' : 'card--bad'}`}>
+    <article className={`card tile ${cardClass(ok, beats)}`}>
       <div>
         <h3>{friendlyName(w)}</h3>
         <p className="card-sub">TLS listener</p>
       </div>
       <p className="value">{fmtX(x)}</p>
       <Status level={ok ? 'ok' : 'bad'}>{ok ? 'faster than Express' : 'slower than Express'}</Status>
+      <BeatsFulmine beats={beats} ratio={vf} />
       <Meter value={x ?? 0} />
       <dl>
         <Pair label="RPS" a={fmtInt(e?.rps)} b={fmtInt(r?.rps)} />
