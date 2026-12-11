@@ -226,6 +226,8 @@ export declare class WsQueue {
   take(): Buffer
   /** Frames for the peers: one buffer of records, written in order. Unknown connections are skipped. */
   flush(records: Uint8Array): void
+  /** The server is closed: drops the wake function, which holds the JS hub that holds this queue (a cycle V8 cannot see). */
+  close(): void
   /** Bytes queued for the peer and not yet written to its socket. */
   buffered(id: number): number
 }
