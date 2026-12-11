@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import http from 'node:http'
 import { createRequire } from 'node:module'
+import net from 'node:net'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { isExpress } from './_target.mjs'
@@ -45,7 +46,7 @@ function get(port, path) {
         res.on('data', (c) => {
           body += c
         })
-        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(body) }))
+        res.on('end', () => resolve({ status: res.statusCode, body: res.statusCode === 200 ? JSON.parse(body) : body }))
       })
       .on('error', reject)
   })
@@ -129,6 +130,43 @@ test('a worker that dies makes the main server emit one error, not two', opts, a
   await app.exited
   assert.equal(app.out().match(/^error /gm)?.length, 3, 'one error per crashed worker (3), none twice')
 })
+
+// audit napi-unsafe-1: a worker that died left its SO_REUSEPORT listener on the shared Tokio pool, which kept taking a
+// share of the connections and answered 503. On the libuv lane its open handles made Node abort the whole process.
+// A dead worker must stop accepting and close its connections, so the survivors answer everything.
+for (const lane of ['tokio', 'uv']) {
+  for (const how of ['throw', 'exit']) {
+    test(`a dead worker stops accepting: no 503, no abort (${lane} lane, worker ${how}s)`, opts, async (t) => {
+      if (win) return t.skip('workers run on one isolate on Windows')
+      const app = boot({ LANE: lane })
+      t.after(() => app.child.kill())
+      const port = await app.ready
+      // Live connections on every isolate when the workers die: in flight (/hang), a stream (/hold) and idle.
+      const open = []
+      t.after(() => {
+        for (const s of open) s.destroy()
+      })
+      for (let i = 0; i < 24; i++) {
+        const s = net.connect(port, '127.0.0.1')
+        s.on('error', () => {})
+        if (i % 3 !== 2) s.write(`GET ${i % 3 ? '/hold' : '/hang'} HTTP/1.1\r\nHost: x\r\n\r\n`)
+        open.push(s)
+      }
+      const dead = () => app.out().match(/^error /gm)?.length ?? 0
+      const path = how === 'exit' ? '/die?exit=1' : '/die'
+      for (let i = 0; i < 400 && dead() < 3; i++) {
+        await get(port, path).catch(() => {}) // a connection queued on a dying worker is reset: expected
+        await new Promise((r) => setTimeout(r, 30))
+      }
+      assert.equal(dead(), 3, `every worker died: ${app.out()}`)
+      await new Promise((r) => setTimeout(r, 300)) // let the last thread finish dying
+      assert.equal(app.child.exitCode, null, `the process survives its dead workers: ${app.err()}`)
+      const statuses = new Set()
+      for (let i = 0; i < 100; i++) statuses.add((await get(port, '/tid')).status)
+      assert.deepEqual([...statuses], [200], 'only the live main isolate is left, and it answers every connection')
+    })
+  }
+}
 
 test('close() right after listen() never emits listening afterwards, and leaves no worker behind', opts, async (t) => {
   if (win) return t.skip('the single-isolate fallback emits listening on the next tick, as before RX-28')

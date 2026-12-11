@@ -330,6 +330,21 @@ export interface LayerSpec {
   source?: string
 }
 
+/** busboy's option names, resolved by JS (defaults, `Infinity`). `Infinity` means no limit. */
+export interface Limits {
+  fieldNameSize: number
+  fieldSize: number
+  /** Bytes of all text fields together. */
+  fieldsSize: number
+  fields: number
+  fileSize: number
+  files: number
+  parts: number
+  /** Bytes that may arrive while Rust waits for the end of the part headers (and before the first boundary). */
+  headerSize: number
+  bodySize: number
+}
+
 export interface ListenInfo {
   address: string
   family: string
@@ -355,6 +370,7 @@ export interface MultipartSpec {
   /** Random hex that starts every stored file name; Rust appends a counter. */
   prefix: string
   contentType: string
+  limits: Limits
 }
 
 export interface Parsed {
@@ -394,6 +410,9 @@ export interface TlsSpec {
   key: string | Buffer
   ca?: string | Buffer
   requestCert?: boolean
+  /** `TLSv1.2` or `TLSv1.3` (lib/tls.js validates); `None` means the rustls default of both versions. */
+  minVersion?: string
+  maxVersion?: string
 }
 
 /** Starts a WebSocket hub for one server; `handler` receives the event buffer. */

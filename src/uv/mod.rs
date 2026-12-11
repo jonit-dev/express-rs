@@ -65,8 +65,8 @@ use crate::{
   raw_stream::StreamHandoff,
   request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody, DISPATCH_STRIDE},
   server::{
-    bind, build, build_parts, guarded, left, plain, run_stages, runtime, stream_or_handoff, ListenInfo, Native, Notify,
-    ResBody, StreamFlags, JS_DISPATCHES,
+    bind, build, build_parts, guarded, left, plain, refuse_method, run_stages, runtime, stream_or_handoff, ListenInfo,
+    Native, Notify, ResBody, StreamFlags, JS_DISPATCHES,
   },
   upgrade,
   upload::PREFETCH,
@@ -288,18 +288,42 @@ impl Server {
     }
   }
 
-  fn close(self: &Rc<Self>) {
+  fn close_listener(&self) {
     let l = self.listener.replace(ptr::null_mut());
     if !l.is_null() {
       // SAFETY: the listener is live; on_listener_closed frees it.
       unsafe { ffi::uv_close(l, on_listener_closed) };
     }
+  }
+
+  fn close(self: &Rc<Self>) {
+    self.close_listener();
     let conns: Vec<_> = self.conns.borrow().clone();
     for c in conns {
       // SAFETY: connections are freed only in their close callback, on this thread.
       unsafe { (*c).shutdown() };
     }
   }
+}
+
+/// The env is going away (a worker thread died or exited, RX-28): no JS runs from here on. Closes every handle and
+/// runs the loop until libuv has called each close callback, or Node aborts on `uv_loop_close` with open handles.
+fn teardown(server: &Rc<Server>) {
+  *server.abort_notify.borrow_mut() = None;
+  server.close_listener();
+  let conns: Vec<_> = server.conns.borrow().clone();
+  // SAFETY: connections are freed only in their close callback, on this thread.
+  conns.into_iter().for_each(|c| unsafe { (*c).close() });
+  // Each pass runs the close callbacks of the last one; the last pass closes the timer and the wake handle.
+  for _ in 0..4 {
+    // SAFETY: the loop is live and not running: Node runs cleanup hooks after the loop has ended.
+    unsafe { ffi::uv_run(server.lp.cast(), ffi::UV_RUN_NOWAIT) };
+    if server.finished.get() {
+      break;
+    }
+  }
+  // SAFETY: as above; one more pass for the close callbacks `check_drained` just queued.
+  unsafe { ffi::uv_run(server.lp.cast(), ffi::UV_RUN_NOWAIT) };
 }
 
 extern "C" fn on_timer(h: *mut Handle) {
@@ -427,6 +451,9 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
   let active = Active::new(st);
   #[cfg(feature = "test-hooks")]
   panic::fire_connection();
+  if let Some(res) = refuse_method(&parts) {
+    return Ok(left(res));
+  }
   if !server.upgrade.get().is_null() && upgrade::is_upgrade(&parts) {
     return Box::pin(serve_upgrade(server, handoff, active, parts, *peer)).await;
   }
@@ -813,6 +840,11 @@ impl UvServer {
       native,
       self.timeouts.clone(),
     )?;
+    env.add_env_cleanup_hook(Rc::downgrade(&server), |weak| {
+      if let Some(server) = weak.upgrade() {
+        teardown(&server);
+      }
+    })?;
     self.server = Some(server);
     Ok(ListenInfo {
       address: local.ip().to_string(),

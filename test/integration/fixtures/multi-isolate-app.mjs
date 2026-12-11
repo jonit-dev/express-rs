@@ -12,10 +12,20 @@ const native = require('../../../index.js')
 const app = rs()
 if (process.env.LANE) app[Symbol.for('express-rs.lane')] = process.env.LANE
 app.get('/tid', (req, res) => res.json({ tid: threadId, runtimes: native.runtimeInitCount() }))
+app.get('/die', (req, res) => {
+  if (!isMainThread) {
+    setTimeout(() => {
+      if (req.query.exit) process.exit(3) // the thread stops itself
+      throw new Error('die') // uncaught: kills this worker only
+    }, 20)
+  }
+  res.json({ tid: threadId })
+})
 app.get('/slow', async (req, res) => {
   await sleep(300)
   res.json({ tid: threadId })
 })
+app.get('/hang', () => {}) // never replies: a request in flight when its worker dies
 app.get('/hold', (req, res) => {
   res.writeHead(200)
   res.write('x') // an open stream: only closeAllConnections() ends it

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
+import zlib from 'node:zlib'
 import { express, isExpress, start } from '../integration/_target.mjs'
 
 // express.cache is an express-rs API: real Express has no such factory.
@@ -255,3 +256,56 @@ test('options are validated', opts, () => {
   assert.throws(() => express.cache({ ttlMs: 0 }), TypeError)
   assert.throws(() => express.cache(), TypeError)
 })
+
+// audit native-mw-4: a JS compression() encodes inside res.end, after cache() has seen the plain chunk.
+function rawGet(url, headers) {
+  return new Promise((resolve, reject) => {
+    http
+      .get(url, { headers }, (res) => {
+        const parts = []
+        res.on('data', (d) => parts.push(d))
+        res.on('end', () => resolve({ res, body: Buffer.concat(parts) }))
+      })
+      .on('error', reject)
+  })
+}
+
+const decoded = ({ res, body }) =>
+  (res.headers['content-encoding'] === 'gzip' ? zlib.gunzipSync(body) : body).toString()
+
+test(
+  'cache() next to the JS compression() never replays a Content-Encoding the body does not match',
+  opts,
+  async () => {
+    const compression = createRequire(import.meta.url)('compression')
+    const big = 'x'.repeat(4096)
+    for (const order of ['compression first', 'cache first']) {
+      const app = express()
+      const hits = { n: 0 }
+      const layers = [compression({ threshold: 0 }), express.cache({ ttlMs: 60_000, vary: ['accept-encoding'] })]
+      app.use(...(order === 'cache first' ? layers.reverse() : layers))
+      app.get('/big', (req, res) => {
+        hits.n++
+        res.type('text').send(big)
+      })
+      app.get('/cookie', (req, res) => {
+        hits.n++
+        res.cookie('a', 'b').type('text').send(big)
+      })
+      const s = await start(app)
+      try {
+        for (const path of ['/big', '/cookie']) {
+          const before = hits.n
+          const replies = []
+          for (let i = 0; i < 3; i++) replies.push(await rawGet(`${s.base}${path}`, { 'accept-encoding': 'gzip' }))
+          for (const r of replies) assert.equal(decoded(r), big, `${order} ${path}`)
+          if (path === '/cookie') assert.equal(hits.n - before, 3, `${order}: a Set-Cookie reply is never stored`)
+        }
+        const plain = await rawGet(`${s.base}/big`, { 'accept-encoding': 'identity' })
+        assert.equal(decoded(plain), big, `${order}: a client without gzip gets the plain body`)
+      } finally {
+        await s.close()
+      }
+    }
+  },
+)
