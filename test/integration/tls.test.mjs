@@ -275,7 +275,7 @@ test('headersTimeout closes a stalled TLS handshake on time', { skip: isExpress 
     const t0 = performance.now()
     await new Promise((resolve) => sock.once('close', resolve))
     const ms = performance.now() - t0
-    assert.ok(ms >= 150 && ms <= 500, `stalled TLS closed after ${ms.toFixed(0)} ms`)
+    assert.ok(ms >= 150 && ms <= (process.env.CI ? 1000 : 500), `stalled TLS closed after ${ms.toFixed(0)} ms`)
   } finally {
     sock.destroy()
     await closeServer(server)

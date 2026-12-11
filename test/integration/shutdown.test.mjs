@@ -55,7 +55,8 @@ test('AC-1/AC-2: close() returns at once, refuses new connections, drains the in
     closedAt = performance.now()
   })
   const took = performance.now() - t0
-  assert.ok(took < 5, `close() blocked ${took.toFixed(2)} ms`)
+  // The drain here lasts 300 ms, so 100 ms still proves close() does not wait for it; shared runners add noise.
+  assert.ok(took < (process.env.CI ? 100 : 5), `close() blocked ${took.toFixed(2)} ms`)
   assert.equal(await refused(port), true, 'a new connection is refused')
   const r = await inflight
   assert.deepEqual([r.status, r.body], [200, 'done'])
