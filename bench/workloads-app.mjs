@@ -3,8 +3,9 @@
 // app.listen(port, host, { workers }), RX-28; only the equal-core rows set it), LANE (uv | tokio forces
 // that lane; unset or auto lets lib/lane.js pickLane choose).
 // The import picks the package; every route parses its input and builds a fresh body per request.
-// express-rs uses its native cors/compression/json/static where they exist, express and fulmine the npm
-// (or their own) middleware, so each target is measured with the best honest stack it has.
+// express-rs uses its native cors/compression/json/static/helmet where they exist, express and fulmine the npm
+// (or their own) middleware, so each target is measured with the best honest stack it has. `express.helmet()` sets the
+// same headers the `helmet` package sets (probed once at listen), so realistic-stack still sends 13 security headers.
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
@@ -14,6 +15,7 @@ const rsDir = process.env.EXPRESS_RS_DIR ?? fileURLToPath(new URL('..', import.m
 const express = require({ express: 'express', fulmine: 'fulmine.js', 'express-rs': `${rsDir}/lib/express.js` }[target])
 const native = target !== 'express' // express-rs and fulmine ship these themselves
 const cors = target === 'express-rs' ? express.cors : require('cors')
+const helmet = target === 'express-rs' ? express.helmet : require('helmet')
 const compression = native ? express.compression : require('compression')
 const clusterSize = process.env.CLUSTER ? Number(process.env.CLUSTER) : undefined
 const workers = target === 'express-rs' && process.env.WORKERS ? Number(process.env.WORKERS) : undefined
@@ -79,7 +81,7 @@ const routes = {
   },
   // helmet, cors, cookie-parser, express.json(), morgan (to a sink), as in fulmine's own table.
   'realistic-stack'() {
-    app.use(require('helmet')())
+    app.use(helmet())
     app.use(cors())
     app.use(require('cookie-parser')())
     app.use(express.json())
