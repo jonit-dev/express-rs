@@ -128,36 +128,38 @@ export function Scoreboard({ criteria, gate }) {
         ))}
         <span className="score-of">of {criteria.length} criteria (ties count for each winner)</span>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Wins by metric</th>
-            {cols.map((m) => (
-              <th key={m}>
-                {metricOf(m).short} <span className="hint">{metricOf(m).high ? 'high' : 'low'}</span>
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((t) => (
-            <tr key={t.key}>
-              <td>
-                <i className={`sw sw--${t.bar}`} /> {t.name}
-              </td>
-              {cols.map((m) => {
-                const n = wins[t.key][m] ?? 0
-                const of = criteria.filter((c) => c.metric === m).length
-                return (
-                  <td key={m} className={n > 0 && n === top(m) ? 'score-top' : ''}>
-                    {n}/{of}
-                  </td>
-                )
-              })}
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Wins by metric</th>
+              {cols.map((m) => (
+                <th key={m}>
+                  {metricOf(m).short} <span className="hint">{metricOf(m).high ? 'high' : 'low'}</span>
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((t) => (
+              <tr key={t.key}>
+                <td>
+                  <i className={`sw sw--${t.bar}`} /> {t.name}
+                </td>
+                {cols.map((m) => {
+                  const n = wins[t.key][m] ?? 0
+                  const of = criteria.filter((c) => c.metric === m).length
+                  return (
+                    <td key={m} className={n > 0 && n === top(m) ? 'score-top' : ''}>
+                      {n}/{of}
+                    </td>
+                  )
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <Status level={fails.length ? 'bad' : 'ok'}>
         Owner gate, express-rs vs express at least 1.00x: {gate.length - fails.length}/{gate.length} pass
         {fails.length ? ` · below 1.00x: ${fails.map((g) => `${g.name} ${fmtX(g.x)}`).join(', ')}` : ''}
