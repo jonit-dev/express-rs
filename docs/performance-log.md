@@ -174,7 +174,6 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 
 - Rejected (laptop A/B, same method): fixed-arity `guard()` 0.978x `hello` `uv`; `Request.replyText` 1.006x / 0.973x / 0.988x; `latin1` url (wrong for non-ASCII bytes). Dropped by triage: `Request.bodyText` (+4.6% / +7.8% `json-post`), the JSON path belongs to the jsonapi lane.
 - Desktop (Ryzen 9 5900X) `ab.sh` runs during this work saw machine load 37 to 48 from other lanes (`hello` `uv` pinned: 3,363 vs 3,502 req/s): unusable, not recorded as evidence.
-||||||| parent of 96dc9e1 (docs(rx-28): equal-core evidence and performance-log entry)
 
 
 ### 2026-12-10: PRD-RX-28 — `app.listen(port, { workers: 4 })`, equal-core rows vs fulmine `cluster: 4` and Go: KEEP (target not met)
