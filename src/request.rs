@@ -309,7 +309,9 @@ pub(crate) const DISPATCH_STRIDE: usize = 5;
 /// `method_code` for a method JS reads through the `method` getter instead.
 pub(crate) const METHOD_OTHER: u32 = 255;
 /// Bit 8 of the head word: Rust already buffered the request body. Bits 9-10: the HTTP version (see `head_word`).
+/// Bit 11: the request carries `if-none-match` or `if-modified-since`, so it may be fresh (`Request::conditional`).
 const HAS_BODY: u32 = 1 << 8;
+const HAS_VALIDATOR: u32 = 1 << 11;
 
 /// Opaque request handle. Fields cross into JS only when JS asks for them.
 #[napi]
@@ -403,14 +405,19 @@ impl Request {
     (b as u32 as i32, (b >> 32) as u32 as i32)
   }
 
-  /// The first dispatch value after the handle: method code (bits 0-7), `HAS_BODY`, version (0: 1.1, 1: 1.0, 2: 2.0).
+  /// The first dispatch value after the handle: method code (bits 0-7), `HAS_BODY`, version (0: 1.1, 1: 1.0, 2: 2.0),
+  /// `HAS_VALIDATOR`.
   fn head_word(&self) -> u32 {
     let version = match self.parts.version {
       hyper::Version::HTTP_10 => 1,
       hyper::Version::HTTP_2 => 2,
       _ => 0,
     };
-    self.method_code() | if self.prebuffered.is_some() { HAS_BODY } else { 0 } | version << 9
+    self.method_code()
+      | if self.prebuffered.is_some() { HAS_BODY } else { 0 }
+      | version << 9
+      // One header scan on the Tokio thread instead of a napi getter call per request on the V8 thread.
+      | if self.conditional() { HAS_VALIDATOR } else { 0 }
   }
 
   /// Converts `self` and its flat dispatch fields into JS values, in `DISPATCH_STRIDE` order. Moves the handle.
