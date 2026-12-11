@@ -67,3 +67,11 @@ test('AC-3: a panic in a connection task is a 500; 1,000 parallel requests still
     await s.close()
   }
 })
+
+test('the panic guard keeps every native class whole (BatchQueue from setFallback)', { skip: isExpress }, () => {
+  const server = new native.RustServer()
+  const queue = server.setFallback(() => {})
+  server.close() // drops the handler, so its TSFN no longer holds the event loop
+  assert.ok(queue instanceof native.BatchQueue, 'the class export was replaced by a guarded function')
+  assert.deepEqual(queue.take(), [])
+})
