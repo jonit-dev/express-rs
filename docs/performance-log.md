@@ -291,3 +291,25 @@ Numbers come from `bench/results/*.json`. Format and rules: the skill.
 - The api ceiling, measured in situ (`/tmp/probe-api.mjs`, same 2248-byte body): `res.json({id, items})` 42-45k RPS against 97-117k for `res.end(precomputed)` with the same headers. **`JSON.stringify` costs 11.9 us of the row's 21.0 us V8-thread time** (the JS thread is at 97% of one core at 46,143 RPS), and fulmine pays the same stringify, so the row is capped near 3.7x against fulmine; the framework is 9 us of which `reply` is 3.6. Cutting the last 2.6% (api) and 8.7% (json-post@4c) needs the reply crossing under 1 us, i.e. a flat reply ABI (RX-27 did the dispatch direction only); three cheaper shapes measured above do not pay.
 - Final suite with the two keeps (`bench/results/20261211-174753-workloads-f1955d9.json`, RUNS=3 DUR=8, load **19.8**: every absolute number is depressed, express itself reads 18,270 RPS on hello against 24,989 at load 15.3, so only the ratios are read): `hello` 77,022 vs fulmine 72,127 = **1.07x**; `routes-1000` **1.18x**; `hello-pure` **4.10x**; `routes-pure` **5.29x**; `realistic-stack` 0.98x; `static-br` **22.72x**; `static-gzip` **15.76x**; `json-post@1c` 0.54x; `json-post@4c` **1.65x**; `api` 42,532 vs 21,737 = **1.96x**; `equal-core json-post` **1.13x** RPS per GiB; `equal-core hello` 0.82x. The 2.00x floors on the four rows that leave V8 pass with 2x to 10x margin in both runs. api reads 1.95x to 1.96x across the three suite runs and 2.06x when the row runs alone on a quiet machine: it is at the line, and the in-situ stringify measurement above is why it cannot be pushed safely past it without the flat reply ABI. json-post@4c moves between 1.65x and 1.84x on the same build (fulmine's own 60k to 60.3k in both, ours 99.6k to 110.3k): the row's spread is the harness, not the code.
 - Decision (2026-12-11): **stop here on the JS rows.** The four V8 rows have no lever left that clears the repo's 3% bar (three structural attempts measured and reverted above; the remaining items are the reply crossing, the router and `JSON.stringify`, and only the first is ours). The next change that pays is the reply half of RX-27's flat ABI (one napi call per batch, no per-reply marshaling: `reply` is 2.0 us of json-post's 9.1 us and 3.6 us of api's 21.0 us), and widening RX-25's lowering class, which takes rows out of V8 instead of making V8 cheaper.
+
+### 2026-12-11 (later) — RX-35 batched reply flush: api 2.29x, json-post@4c regressed -> not merged
+
+Branch `rx35` (commit `1883460`, from the Codex lane's `2a0d341`): one-shot replies are queued in
+`lib/response.js`, flushed by ONE napi call per JS batch (`lib/batch.js` `runReplies` -> `src/replies.rs`
+`flushReplies`), 5-wide [handle, status, flags, head, body] array, failures as a bit mask routed to
+`_lost()`.
+
+Measured (release, `-c 100`, own hrtime wrapper around `flushReplies`, divided by `replyFrameCount`):
+reply crossing api **3.4-3.6 -> 2.66 us**, json-post **2.0 -> 1.42 us**, 41.7-48.4 frames per flush.
+So the napi *call* is not the cost; the 5 typed `Array` reads per reply in Rust are (~0.5 us each).
+AC-1 (<1.0 us) needs a binary frame (one Buffer decoded in Rust), not an array of fields.
+
+Suite (`RUNS=3 DUR=8`, load 17.8): **api 52,242 vs fulmine 22,821 = 2.29x PASS** (baseline 1.95-1.96x),
+**json-post@4c 89,494 vs 59,403 = 1.51x FAIL** (baseline 1.65-1.84x), json-post@1c 0.46x (0.50-0.54),
+equal-core json-post 1.14x. Gates: build ok, batch+disconnect 6/6, compat 1261/1261.
+
+Decision: not merged. api's +17% proves the reply crossing is api's last bottleneck, but json-post@4c
+lost ~9-19% and a perf change may not regress a row unpaired. Hypothesis: flushing only at the end of a
+batch defers every reply by up to one JS turn, which costs the small-body row. Next: flush every N
+records as well as at the end (`lib/batch.js`), then a paired `bench/ab.sh json-post` against main to
+separate the cadence effect from machine load.
