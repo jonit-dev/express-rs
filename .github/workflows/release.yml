@@ -10,6 +10,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -55,7 +56,10 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         if: ${{ matrix.flags == '-x' }}
       - run: npm ci
+      # The napi-cross aarch64 gcc is 4.8.5 and does not define __ARM_ARCH, which ring's assembly requires.
       - run: npm run build -- --target ${{ matrix.target }} ${{ matrix.flags }}
+        env:
+          CFLAGS_aarch64_unknown_linux_gnu: -D__ARM_ARCH=8
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bindings-${{ matrix.abi }}
