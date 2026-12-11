@@ -10,7 +10,7 @@ use rustls::{
   crypto::CryptoProvider,
   pki_types::{CertificateDer, PrivateKeyDer},
   server::{danger::ClientCertVerifier, ParsedCertificate, WebPkiClientVerifier},
-  RootCertStore, ServerConfig,
+  version, RootCertStore, ServerConfig, SupportedProtocolVersion,
 };
 use tokio_rustls::{server::TlsStream, TlsAcceptor};
 
@@ -22,6 +22,9 @@ pub struct TlsSpec {
   pub key: Either<String, Buffer>,
   pub ca: Option<Either<String, Buffer>>,
   pub request_cert: Option<bool>,
+  /// `TLSv1.2` or `TLSv1.3` (lib/tls.js validates); `None` means the rustls default of both versions.
+  pub min_version: Option<String>,
+  pub max_version: Option<String>,
 }
 
 fn as_bytes(v: &Either<String, Buffer>) -> &[u8] {
@@ -103,16 +106,35 @@ pub(crate) fn build_acceptor(spec: &TlsSpec) -> Result<TlsAcceptor, String> {
     as_bytes(&spec.key),
     spec.ca.as_ref().map(as_bytes),
     spec.request_cert.unwrap_or(false),
+    protocol_versions(spec.min_version.as_deref(), spec.max_version.as_deref()),
   )
 }
 
-fn build_acceptor_pem(cert: &[u8], key: &[u8], ca: Option<&[u8]>, request_cert: bool) -> Result<TlsAcceptor, String> {
+/// The rustls protocol versions between `min` and `max` (`TLSv1.2` or `TLSv1.3`), inclusive.
+fn protocol_versions(min: Option<&str>, max: Option<&str>) -> Vec<&'static SupportedProtocolVersion> {
+  let mut versions = Vec::new();
+  if min != Some("TLSv1.3") {
+    versions.push(&version::TLS12);
+  }
+  if max != Some("TLSv1.2") {
+    versions.push(&version::TLS13);
+  }
+  versions
+}
+
+fn build_acceptor_pem(
+  cert: &[u8],
+  key: &[u8],
+  ca: Option<&[u8]>,
+  request_cert: bool,
+  versions: Vec<&'static SupportedProtocolVersion>,
+) -> Result<TlsAcceptor, String> {
   let certs = load_certs(cert, "certificate")?;
   let key = load_key(key)?;
   let prov = provider();
   let verifier = build_verifier(ca, request_cert, prov.clone())?;
   let mut cfg = ServerConfig::builder_with_provider(prov)
-    .with_safe_default_protocol_versions()
+    .with_protocol_versions(&versions)
     .map_err(format_rustls_err)?
     .with_client_cert_verifier(verifier)
     .with_single_cert(certs, key)
@@ -161,10 +183,27 @@ mod tests {
 
   #[test]
   fn rejects_empty_or_malformed_pem() {
-    assert!(build_acceptor_pem(b"", b"", None, false).is_err());
-    assert!(build_acceptor_pem(b"not a cert", b"not a key", None, false).is_err());
+    assert!(build_acceptor_pem(b"", b"", None, false, protocol_versions(None, None)).is_err());
+    assert!(build_acceptor_pem(b"not a cert", b"not a key", None, false, protocol_versions(None, None)).is_err());
     let bad_der = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
-    assert!(build_acceptor_pem(bad_der, b"k", None, false).is_err());
+    assert!(build_acceptor_pem(bad_der, b"k", None, false, protocol_versions(None, None)).is_err());
+  }
+
+  #[test]
+  fn protocol_versions_follow_min_and_max() {
+    let names = |min, max| {
+      protocol_versions(min, max)
+        .iter()
+        .map(|v| v.version)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+      names(None, None),
+      [rustls::ProtocolVersion::TLSv1_2, rustls::ProtocolVersion::TLSv1_3]
+    );
+    assert_eq!(names(Some("TLSv1.3"), None), [rustls::ProtocolVersion::TLSv1_3]);
+    assert_eq!(names(None, Some("TLSv1.2")), [rustls::ProtocolVersion::TLSv1_2]);
+    assert_eq!(names(Some("TLSv1.2"), Some("TLSv1.3")).len(), 2);
   }
 
   #[test]
