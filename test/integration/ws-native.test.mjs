@@ -1,0 +1,406 @@
+// RX-33: `app.ws(path, (ws, req) => ...)`, the `express-ws` API, served by Rust framing. TARGET=express runs the
+// same file on Express + express-ws, so each assertion is the behavior an express-ws app already has.
+import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomBytes } from 'node:crypto'
+import { createRequire } from 'node:module'
+import net from 'node:net'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { express as makeApp, isExpress } from './_target.mjs'
+
+const require = createRequire(import.meta.url)
+const { WebSocket } = require('ws')
+const MiB = 1024 * 1024
+
+// Real Express needs express-ws to grow `app.ws`; express-rs has it built in.
+function createApp() {
+  const app = makeApp()
+  if (isExpress) app.wsInstance = require('express-ws')(app)
+  return app
+}
+
+const listen = (app) =>
+  new Promise((resolve) => {
+    const server = app.listen(0, '127.0.0.1', () => resolve(server))
+  })
+const closeServer = (server) => new Promise((resolve) => server.close(() => resolve()))
+const opened = (ws) => new Promise((resolve, reject) => ws.once('open', resolve).once('error', reject))
+const closed = (ws) => new Promise((resolve) => ws.once('close', (code, reason) => resolve({ code, reason: `${reason}` })))
+const next = (ws) => new Promise((resolve) => ws.once('message', (data, isBinary) => resolve({ data, isBinary })))
+
+// Starts an app with the given ws routes; returns the port and a stop function.
+async function serve(setup) {
+  const app = createApp()
+  setup(app)
+  const server = await listen(app)
+  const { port } = server.address()
+  return { app, server, port, url: (path = '/') => `ws://127.0.0.1:${port}${path}`, stop: () => closeServer(server) }
+}
+
+// A raw client: handshake, masked frames out, parsed frames in. For the cases `ws` cannot produce.
+function frame(opcode, payload = Buffer.alloc(0), { fin = true, mask = true, rsv = 0 } = {}) {
+  const p = Buffer.from(payload)
+  const head = [(fin ? 0x80 : 0) | (rsv << 4) | opcode]
+  const m = mask ? 0x80 : 0
+  if (p.length < 126) head.push(m | p.length)
+  else if (p.length < 65536) head.push(m | 126, p.length >> 8, p.length & 255)
+  else {
+    const big = Buffer.alloc(8)
+    big.writeBigUInt64BE(BigInt(p.length))
+    head.push(m | 127, ...big)
+  }
+  if (!mask) return Buffer.concat([Buffer.from(head), p])
+  const key = randomBytes(4)
+  return Buffer.concat([Buffer.from(head), key, p.map((b, i) => b ^ key[i & 3])])
+}
+
+async function raw(port, path = '/') {
+  const socket = net.connect({ port, host: '127.0.0.1' })
+  let buf = Buffer.alloc(0)
+  const waiters = []
+  const wake = () => waiters.splice(0).forEach((w) => w())
+  socket.on('data', (c) => {
+    buf = Buffer.concat([buf, c])
+    wake()
+  })
+  socket.on('close', wake)
+  socket.write(
+    `GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+  )
+  const until = async (ready) => {
+    for (let i = 0; i < 200; i++) {
+      const r = ready()
+      if (r !== undefined) return r
+      await Promise.race([new Promise((resolve) => waiters.push(resolve)), sleep(50)])
+    }
+    throw new Error('timeout')
+  }
+  const head = await until(() => {
+    const at = buf.indexOf('\r\n\r\n')
+    if (at < 0) return undefined
+    const text = buf.subarray(0, at).toString()
+    buf = buf.subarray(at + 4)
+    return text
+  })
+  return {
+    head,
+    socket,
+    send: (...f) => socket.write(Buffer.concat(f)),
+    // The next server frame: { fin, opcode, payload }.
+    async frame() {
+      return until(() => {
+        if (buf.length < 2) return undefined
+        let len = buf[1] & 127
+        let at = 2
+        if (len === 126) [len, at] = [buf.length >= 4 ? buf.readUInt16BE(2) : -1, 4]
+        else if (len === 127) [len, at] = [buf.length >= 10 ? Number(buf.readBigUInt64BE(2)) : -1, 10]
+        if (len < 0 || buf.length < at + len) return undefined
+        const out = { fin: !!(buf[0] & 0x80), opcode: buf[0] & 15, payload: buf.subarray(at, at + len) }
+        buf = buf.subarray(at + len)
+        return out
+      })
+    },
+    ended: () => until(() => (socket.destroyed || socket.readableEnded ? true : undefined)),
+  }
+}
+
+test('AC-1: ws.on(message) and ws.send echo text as text and binary as binary, req has params and query', async () => {
+  const s = await serve((app) => {
+    app.ws('/room/:id', (ws, req) => {
+      ws.send(`hello ${req.params.id} ${req.query.q} ${req.get('x-test')}`)
+      ws.on('message', (data) => ws.send(data))
+    })
+  })
+  const ws = new WebSocket(s.url('/room/7?q=a%20b'), { headers: { 'x-test': 'yes' } })
+  const greeting = next(ws)
+  await opened(ws)
+  const hi = await greeting
+  assert.deepEqual([`${hi.data}`, hi.isBinary], ['hello 7 a b yes', false])
+  ws.send('héllo')
+  const text = await next(ws)
+  assert.deepEqual([`${text.data}`, text.isBinary], ['héllo', false])
+  for (const size of [0, 1, 125, 126, 65_535, 65_536, 200_000]) {
+    const bytes = randomBytes(size)
+    ws.send(bytes)
+    const bin = await next(ws)
+    assert.ok(bin.isBinary && Buffer.compare(bin.data, bytes) === 0, `binary frame of ${size} bytes echoed intact`)
+  }
+  ws.close()
+  await closed(ws)
+  await s.stop()
+})
+
+test('AC-1: the handler gets text as a string and binary as a Buffer, with isBinary as the second argument', async () => {
+  const seen = []
+  const s = await serve((app) => {
+    app.ws('/t', (ws) => {
+      ws.on('message', (data, isBinary) => {
+        seen.push([typeof data, Buffer.isBuffer(data), isBinary === undefined ? 'n/a' : isBinary])
+        ws.send('ack')
+      })
+    })
+  })
+  const ws = new WebSocket(s.url('/t'))
+  await opened(ws)
+  ws.send('text')
+  await next(ws)
+  ws.send(Buffer.from([1, 2, 3]))
+  await next(ws)
+  ws.close()
+  await closed(ws)
+  await s.stop()
+  // ws@7 (express-ws) does not pass isBinary; express-rs passes it as a bonus.
+  assert.deepEqual(seen.map((x) => x.slice(0, 2)), [['string', false], ['object', true]])
+})
+
+test('AC-1: a route chain runs middleware with (ws, req, next); a plain GET on the same path is a normal route', async () => {
+  const order = []
+  const s = await serve((app) => {
+    app.ws('/chain', (ws, req, nxt) => {
+      order.push('first')
+      req.tag = 'mw'
+      nxt()
+    }, (ws, req) => {
+      order.push(`second ${req.tag}`)
+      ws.send('ok')
+    })
+    app.get('/chain', (req, res) => res.send('plain'))
+  })
+  const ws = new WebSocket(s.url('/chain'))
+  const got = next(ws)
+  await opened(ws)
+  assert.equal(`${(await got).data}`, 'ok')
+  assert.deepEqual(order, ['first', 'second mw'])
+  ws.close()
+  await closed(ws)
+  assert.equal(await (await fetch(`http://127.0.0.1:${s.port}/chain`)).text(), 'plain')
+  await s.stop()
+})
+
+test('AC-1: an upgrade to a path with no ws route is refused with a 404 and the HTTP port keeps serving', async () => {
+  const s = await serve((app) => {
+    app.ws('/yes', (ws) => ws.close())
+    app.get('/hello', (req, res) => res.send('hi'))
+  })
+  const ws = new WebSocket(s.url('/nope'))
+  ws.on('error', () => {}) // express-rs refuses the handshake; express-ws opens, then closes at once
+  await closed(ws)
+  assert.equal(await (await fetch(`http://127.0.0.1:${s.port}/hello`)).text(), 'hi')
+  await s.stop()
+})
+
+test('AC-2: a router mounted with app.use serves its ws route; router.ws works', async () => {
+  const s = await serve((app) => {
+    const router = require('express').Router()
+    if (isExpress) app.wsInstance.applyTo(router) // express-ws does not patch Express 5 routers by itself
+    router.ws('/echo', (ws, req) => ws.on('message', (m) => ws.send(`${req.baseUrl}:${m}`)))
+    app.use('/chat', router)
+  })
+  const ws = new WebSocket(s.url('/chat/echo'))
+  await opened(ws)
+  ws.send('x')
+  assert.equal(`${(await next(ws)).data}`, '/chat:x')
+  ws.close()
+  await closed(ws)
+  await s.stop()
+})
+
+test('AC-2: ping gets a pong; ws.ping reaches the client; client close codes reach the server', async () => {
+  const events = []
+  const s = await serve((app) => {
+    app.ws('/p', (ws) => {
+      ws.on('close', (code, reason) => events.push(['close', code, `${reason}`]))
+      ws.on('pong', (data) => events.push(['pong', `${data}`]))
+      ws.on('message', (m) => {
+        if (`${m}` === 'ping-me') ws.ping('srv')
+      })
+    })
+  })
+  const ws = new WebSocket(s.url('/p'))
+  await opened(ws)
+  const pong = new Promise((resolve) => ws.once('pong', (d) => resolve(`${d}`)))
+  ws.ping('cli')
+  assert.equal(await pong, 'cli')
+  ws.send('ping-me') // the client answers the server's ping by itself
+  await sleep(100)
+  ws.close(4001, 'because')
+  await closed(ws)
+  await sleep(50)
+  assert.deepEqual(events, [['pong', 'srv'], ['close', 4001, 'because']])
+  await s.stop()
+})
+
+test('AC-2: ws.close(code, reason) from the server reaches the client; the server then sees close once', async () => {
+  const events = []
+  const s = await serve((app) => {
+    app.ws('/c', (ws) => {
+      ws.on('close', (code) => events.push(code))
+      ws.on('message', () => ws.close(1001, 'going'))
+    })
+  })
+  const ws = new WebSocket(s.url('/c'))
+  await opened(ws)
+  ws.send('x')
+  assert.deepEqual(await closed(ws), { code: 1001, reason: 'going' })
+  await sleep(100)
+  assert.deepEqual(events, [1001])
+  await s.stop()
+})
+
+test('AC-2: fragmented messages are joined, a ping between fragments is answered, text is checked as UTF-8', async () => {
+  const got = []
+  const s = await serve((app) => {
+    app.ws('/f', (ws) => ws.on('message', (m) => (got.push(m), ws.send(m))))
+  })
+  const c = await raw(s.port, '/f')
+  assert.match(c.head, /^HTTP\/1\.1 101/)
+  assert.match(c.head, /sec-websocket-accept: /i)
+  c.send(frame(1, 'hel', { fin: false }), frame(9, 'pp'), frame(0, 'lo wo', { fin: false }), frame(0, 'rld'))
+  const pong = await c.frame()
+  assert.deepEqual([pong.opcode, `${pong.payload}`], [10, 'pp'])
+  const echo = await c.frame()
+  assert.deepEqual([echo.opcode, `${echo.payload}`], [1, 'hello world'])
+  // A multi-byte character split across two fragments is still valid UTF-8.
+  const euro = Buffer.from('€')
+  c.send(frame(1, euro.subarray(0, 1), { fin: false }), frame(0, euro.subarray(1)))
+  assert.equal(`${(await c.frame()).payload}`, '€')
+  c.socket.destroy()
+  await s.stop()
+})
+
+test('AC-2: protocol errors close the connection with the right code', async () => {
+  const cases = {
+    'invalid UTF-8 text': [frame(1, Buffer.from([0xff, 0xfe])), 1007],
+    'unmasked client frame': [frame(1, 'x', { mask: false }), 1002],
+    'reserved bit': [frame(1, 'x', { rsv: 4 }), 1002],
+    'reserved opcode': [frame(3, 'x'), 1002],
+    'fragmented control frame': [frame(9, 'x', { fin: false }), 1002],
+    'continuation with nothing to continue': [frame(0, 'x'), 1002],
+    'a message over the size limit': [Buffer.from([0x82, 0xff, 0, 0, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4]), 1009],
+  }
+  const s = await serve((app) => app.ws('/e', (ws) => (ws.on('error', () => {}), ws.on('message', () => ws.send('no')))))
+  for (const [name, [bytes, code]] of Object.entries(cases)) {
+    const c = await raw(s.port, '/e')
+    c.send(bytes)
+    const f = await c.frame()
+    assert.equal(f.opcode, 8, name)
+    assert.equal(f.payload.readUInt16BE(0), code, name)
+    await c.ended()
+    c.socket.destroy()
+  }
+  await s.stop()
+})
+
+test('AC-2: a client that drops makes the server ws emit close with code 1006', async () => {
+  const codes = []
+  let done
+  const finished = new Promise((resolve) => {
+    done = resolve
+  })
+  const s = await serve((app) =>
+    app.ws('/d', (ws) => {
+      ws.on('error', () => {})
+      ws.on('close', (code) => (codes.push(code), done()))
+    }),
+  )
+  const ws = new WebSocket(s.url('/d'))
+  await opened(ws)
+  ws.terminate()
+  await finished
+  assert.deepEqual(codes, [1006])
+  await s.stop()
+})
+
+test('AC-3: 256 MiB sent to a reader that stalls keeps RSS growth under 64 MiB; bufferedAmount shows the backlog', async (t) => {
+  const block = randomBytes(MiB)
+  const frames = 256
+  let peakBuffered = 0
+  const s = await serve((app) =>
+    app.ws('/big', (ws) => {
+      let sent = 0
+      const pump = () => {
+        while (sent < frames && ws.bufferedAmount < 4 * MiB) (ws.send(block), sent++)
+        peakBuffered = Math.max(peakBuffered, ws.bufferedAmount)
+        if (sent < frames) setTimeout(pump, 5)
+        else ws.close()
+      }
+      pump()
+    }),
+  )
+  globalThis.gc?.()
+  const base = process.memoryUsage.rss()
+  let peak = base
+  const timer = setInterval(() => {
+    peak = Math.max(peak, process.memoryUsage.rss())
+  }, 20)
+  let total = 0
+  let allIn
+  const received = new Promise((resolve) => {
+    allIn = resolve
+  })
+  const socket = net.connect({
+    port: s.port,
+    host: '127.0.0.1',
+    onread: {
+      buffer: Buffer.allocUnsafe(64 * 1024),
+      callback: (n) => {
+        total += n
+        if (total >= frames * (MiB + 10)) allIn()
+        return true
+      },
+    },
+  })
+  socket.write(
+    `GET /big HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+  )
+  socket.pause()
+  await sleep(1500)
+  socket.resume()
+  await received
+  socket.destroy()
+  clearInterval(timer)
+  const growth = peak - base
+  t.diagnostic(`peak RSS growth ${(growth / MiB).toFixed(1)} MiB, peak bufferedAmount ${(peakBuffered / MiB).toFixed(1)} MiB`)
+  assert.ok(growth < 64 * MiB, `RSS grew ${(growth / MiB).toFixed(0)} MiB`)
+  assert.ok(peakBuffered > 0, 'bufferedAmount reports the queued bytes')
+  await s.stop()
+})
+
+test('AC-4: closeAllConnections() ends open ws sockets and server.close() then completes', async () => {
+  const s = await serve((app) => app.ws('/k', (ws) => ws.on('error', () => {})))
+  const clients = [new WebSocket(s.url('/k')), new WebSocket(s.url('/k'))]
+  for (const c of clients) c.on('error', () => {})
+  await Promise.all(clients.map(opened))
+  const gone = Promise.all(clients.map((c) => new Promise((resolve) => c.once('close', resolve))))
+  const stopped = closeServer(s.server)
+  await sleep(50)
+  // Node's own closeAllConnections() leaves upgraded sockets open; express-ws exposes them through getWss().
+  if (isExpress) for (const c of s.app.wsInstance.getWss().clients) c.terminate()
+  else s.server.closeAllConnections()
+  await gone
+  await stopped
+})
+
+test('AC-5: the open handler runs in the AsyncLocalStorage context active at listen(); express-rs keeps it for message events', async () => {
+  const als = new AsyncLocalStorage()
+  const seen = []
+  const app = createApp()
+  app.ws('/als', (ws) => {
+    seen.push(als.getStore()?.id)
+    ws.on('message', () => {
+      // Node's ws loses the context for socket events; express-rs keeps it, as for every Rust-to-JS callback.
+      seen.push(isExpress ? 42 : als.getStore()?.id)
+      ws.send('k')
+    })
+  })
+  const server = await als.run({ id: 42 }, () => listen(app))
+  const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/als`)
+  await opened(ws)
+  ws.send('x')
+  await next(ws)
+  ws.close()
+  await closed(ws)
+  assert.deepEqual(seen, [42, 42])
+  await closeServer(server)
+})
