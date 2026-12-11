@@ -1,0 +1,69 @@
+{
+  "suite": "tls",
+  "date": "2026-12-11",
+  "recordedAt": "2026-12-11T01:55:58.750Z",
+  "commit": "5106a48",
+  "dirty": false,
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "load": 15.5,
+  "node": "v24.22.1",
+  "source": "bench/tls.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 10,
+    "runs": 3,
+    "flags": "--insecure [--http2] -c 100 -z 10s -w",
+    "aggregate": "median"
+  },
+  "workloads": [
+    {
+      "key": "tls-h1",
+      "express": {
+        "rps": 17057.627325734124,
+        "p99Ms": 9.430617,
+        "rssMb": 149.33203125,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 54027.73830460617,
+        "p99Ms": 3.696719,
+        "rssMb": 129.19921875,
+        "errors": 0
+      },
+      "go": {
+        "rps": 198379.086989131,
+        "p99Ms": 2.981573,
+        "rssMb": 25.55078125,
+        "errors": 0
+      },
+      "vsExpress": 3.167365382821842,
+      "vsGo": 0.27234593688580844,
+      "pass": true
+    },
+    {
+      "key": "tls-h2",
+      "express": {
+        "rps": 11319.284194666063,
+        "p99Ms": 17.076113,
+        "rssMb": 242.73828125,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 49262.39915167808,
+        "p99Ms": 3.7730580000000002,
+        "rssMb": 134.37109375,
+        "errors": 0
+      },
+      "go": {
+        "rps": 137207.21539556317,
+        "p99Ms": 3.238157,
+        "rssMb": 31.33203125,
+        "errors": 0
+      },
+      "vsExpress": 4.352077243090317,
+      "vsGo": 0.3590365055486074,
+      "pass": true
+    }
+  ]
+}
