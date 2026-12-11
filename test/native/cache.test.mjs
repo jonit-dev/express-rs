@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { createRequire } from 'node:module'
+import { test } from 'node:test'
+import { express, isExpress, start } from '../integration/_target.mjs'
+
+// express.cache is an express-rs API: real Express has no such factory.
+const opts = { skip: isExpress }
+const jsCalls = isExpress ? () => 0 : createRequire(import.meta.url)('../../index.js').jsDispatchCount
+
+// fetch() adds Cache-Control: no-cache to a conditional request, which makes any reply stale: use node:http.
+function conditionalGet(url, etag) {
+  return new Promise((resolve, reject) => {
+    http
+      .get(url, { headers: { 'if-none-match': etag } }, (res) => {
+        res.resume()
+        res.on('end', () => resolve(res.statusCode))
+      })
+      .on('error', reject)
+  })
+}
+
+// An app with counted handlers: `hits.n` is how often a handler ran.
+function makeApp(cacheOptions, { before, mountAt } = {}) {
+  const app = express()
+  const hits = { n: 0 }
+  if (before) app.use(before)
+  if (!mountAt) app.use(express.cache(cacheOptions))
+  const cached = mountAt ? [express.cache(cacheOptions)] : []
+  app.get('/data', ...cached, (req, res) => {
+    hits.n++
+    res.json({ n: hits.n, accept: req.get('accept') ?? null })
+  })
+  app.get('/no-store', ...cached, (req, res) => {
+    hits.n++
+    res.set('Cache-Control', 'no-store').send(`n${hits.n}`)
+  })
+  app.get('/private', ...cached, (req, res) => {
+    hits.n++
+    res.set('Cache-Control', 'max-age=60, private').send(`n${hits.n}`)
+  })
+  app.get('/cookie', ...cached, (req, res) => {
+    hits.n++
+    res.cookie('a', 'b').send(`n${hits.n}`)
+  })
+  app.get('/missing', ...cached, (req, res) => {
+    hits.n++
+    res.status(404).send(`n${hits.n}`)
+  })
+  app.post('/data', ...cached, (req, res) => res.send('posted'))
+  return { app, hits }
+}
+
+test('AC-2: a second GET is served with 0 JS calls and the same reply', opts, async () => {
+  const { app, hits } = makeApp({ ttlMs: 60_000 })
+  const s = await start(app)
+  try {
+    const first = await fetch(`${s.base}/data`)
+    const text = await first.text()
+    const before = jsCalls()
+    const second = await fetch(`${s.base}/data`)
+    assert.equal(jsCalls() - before, 0, 'a cache hit must not reach JS')
+    assert.equal(second.status, 200)
+    assert.equal(await second.text(), text)
+    assert.equal(hits.n, 1)
+    for (const h of ['content-type', 'etag', 'x-powered-by']) assert.equal(second.headers.get(h), first.headers.get(h))
+  } finally {
+    await s.close()
+  }
+})
+
+test('AC-2: no-store, private, cookie, non-200 and non-GET replies are not cached', opts, async () => {
+  const { app, hits } = makeApp({ ttlMs: 60_000 })
+  const s = await start(app)
+  try {
+    for (const path of ['/no-store', '/private', '/cookie', '/missing']) {
+      const n0 = hits.n
+      await (await fetch(s.base + path)).text()
+      await (await fetch(s.base + path)).text()
+      assert.equal(hits.n - n0, 2, `${path} must reach the handler twice`)
+    }
+    await fetch(`${s.base}/data`, { method: 'POST' })
+    await fetch(`${s.base}/data`, { method: 'POST' })
+  } finally {
+    await s.close()
+  }
+})
+
+test('AC-2: an entry expires after ttlMs', opts, async () => {
+  const { app, hits } = makeApp({ ttlMs: 200 })
+  const s = await start(app)
+  try {
+    await (await fetch(`${s.base}/data`)).text()
+    await (await fetch(`${s.base}/data`)).text()
+    assert.equal(hits.n, 1)
+    await new Promise((r) => setTimeout(r, 300))
+    const r = await fetch(`${s.base}/data`)
+    assert.equal((await r.json()).n, 2)
+  } finally {
+    await s.close()
+  }
+})
+
+test('the query string and the vary headers split entries', opts, async () => {
+  const { app, hits } = makeApp({ ttlMs: 60_000, vary: ['Accept'] })
+  const s = await start(app)
+  try {
+    const get = (path, accept) => fetch(s.base + path, { headers: { accept } }).then((r) => r.json())
+    assert.equal((await get('/data?a=1', 'text/plain')).n, 1)
+    assert.equal((await get('/data?a=2', 'text/plain')).n, 2)
+    assert.equal((await get('/data?a=1', 'application/json')).n, 3)
+    assert.deepEqual(await get('/data?a=1', 'text/plain'), { n: 1, accept: 'text/plain' })
+    assert.deepEqual(await get('/data?a=1', 'application/json'), { n: 3, accept: 'application/json' })
+    assert.equal(hits.n, 3)
+  } finally {
+    await s.close()
+  }
+})
+
+test('a reply that varies on an unlisted header is not stored', opts, async () => {
+  const app = express()
+  let n = 0
+  app.use(express.cache({ ttlMs: 60_000 }))
+  app.get('/', (req, res) => res.vary('Accept-Language').send(`n${++n}`))
+  const s = await start(app)
+  try {
+    await (await fetch(s.base)).text()
+    assert.equal(await (await fetch(s.base)).text(), 'n2')
+  } finally {
+    await s.close()
+  }
+})
+
+test('conditional and Authorization requests still reach the handler', opts, async () => {
+  const { app, hits } = makeApp({ ttlMs: 60_000 })
+  const s = await start(app)
+  try {
+    const first = await fetch(`${s.base}/data`)
+    await first.text()
+    const etag = first.headers.get('etag')
+    assert.equal(await conditionalGet(`${s.base}/data`, etag), 304)
+    assert.equal(hits.n, 1, 'the 304 comes from the stored reply')
+    const authed = await fetch(`${s.base}/data`, { headers: { authorization: 'Bearer x' } })
+    assert.equal((await authed.json()).n, 2)
+  } finally {
+    await s.close()
+  }
+})
+
+test('as route middleware, and behind other JS middleware, the handler still runs once', opts, async () => {
+  const before = (req, res, next) => {
+    res.set('X-First', 'yes')
+    next()
+  }
+  for (const mode of [{ mountAt: true }, { before }]) {
+    const { app, hits } = makeApp({ ttlMs: 60_000 }, mode)
+    const s = await start(app)
+    try {
+      await (await fetch(`${s.base}/data`)).text()
+      const r = await fetch(`${s.base}/data`)
+      assert.equal((await r.json()).n, 1)
+      assert.equal(hits.n, 1, JSON.stringify(mode))
+      if (mode.before) assert.equal(r.headers.get('x-first'), 'yes')
+    } finally {
+      await s.close()
+    }
+  }
+})
+
+test('options are validated', opts, () => {
+  assert.throws(() => express.cache({ ttlMs: 0 }), TypeError)
+  assert.throws(() => express.cache(), TypeError)
+})

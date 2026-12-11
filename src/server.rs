@@ -32,10 +32,12 @@ use crate::{
   conn::{self, Active, ConnState, Deadline, Lifecycle, Timeouts},
   native::{
     body::{self as body_stage, BodySpec},
+    cache::{CacheStage, ResponseCache},
     compress::{Choice, CompressSpec, Compressor},
     cors::{self, CorsSpec},
+    rate_limit::RateLimiter,
     static_files::{self, StaticSpec, StaticStage},
-    Stage,
+    Inline, Stage,
   },
   panic,
   raw_stream::{self, Prefixed, StreamHandoff},
@@ -177,6 +179,8 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 #[derive(Default)]
 pub(crate) struct Native {
   pub(crate) stages: Vec<Stage>,
+  /// RX-19 stages that answer before `stages`.
+  pub(crate) inline: Vec<Inline>,
   bodies: Vec<BodySpec>,
   /// Extension (no dot, lower case) to Content-Type, built from send's mime-types in JS.
   pub(crate) mime: HashMap<String, HeaderValue>,
@@ -355,6 +359,18 @@ impl RustServer {
   #[napi(catch_unwind)]
   pub fn add_body(&mut self, spec: BodySpec) {
     self.native.bodies.push(spec);
+  }
+
+  /// Appends a native `express.rateLimit()` stage (RX-19).
+  #[napi(catch_unwind)]
+  pub fn add_rate_limit(&mut self, limiter: &RateLimiter, message: String, etag: String) -> Result<()> {
+    self.native.add_rate_limit(limiter, &message, &etag)
+  }
+
+  /// Appends a native `express.cache()` stage (RX-19).
+  #[napi(catch_unwind)]
+  pub fn add_cache(&mut self, cache: &ResponseCache) {
+    self.native.inline.push(Inline::Cache(CacheStage::new(cache)));
   }
 
   /// `ext\ttype` lines; native stages use them for Content-Type.
@@ -860,6 +876,9 @@ async fn handle(
   let found = match_route(&shared, &parts);
   let mut native_miss = 0;
   if found.is_none() {
+    if let Some(res) = shared.native.answer_inline(&parts, peer.ip()) {
+      return Ok(left(res));
+    }
     match run_stages(&shared.native, &parts).await {
       Ok(mut res) => {
         if h2 {

@@ -1,6 +1,6 @@
 # PRD-RX-19 — Opt-In Native Middleware: Rate Limit, Response Cache, Multipart
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS (Phases 1-2 done 2026-12-10)
 **Priority:** P3 — FR-3.4 and FR-4.4 ask for them, but `express-rate-limit`, proxies and `busboy`/`multer` (bounded after RX-08) already cover the needs. No user has asked yet (roadmap backlog).
 **Complexity:** 5 (MEDIUM) — 1–5 files (+1), three new native modules judged as one new system (+2), shared limiter state across Tokio workers (+2); risk override: none.
 **Owner:** Agent
@@ -27,10 +27,10 @@ Per-process state only. In a cluster, each process limits on its own, like the d
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: `express.rateLimit({ windowMs: 1000, limit: 5 })` returns 429 on the 6th request in a window with `express-rate-limit`'s headers, and 0 JS calls for the rejected request. proof: `node --test test/native/rate-limit.test.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: `express.cache({ ttlMs })` serves a second `GET` without a JS call, skips `no-store` and `private` responses, and expires after the TTL. proof: `node --test test/native/cache.test.mjs` — Evidence: pending.
+- [ ] AC-1 [local]: `express.rateLimit({ windowMs: 1000, limit: 5 })` returns 429 on the 6th request in a window with `express-rate-limit`'s headers, and 0 JS calls for the rejected request. proof: `node --test test/native/rate-limit.test.mjs` — Evidence: ✅ 2026-12-10, 6/6 pass on the Tokio lane and on `LANE=uv`, skipped on `TARGET=express`. The 6th request gets 429 with `jsDispatchCount` delta 0. A scratch run of the same three requests against `express-rate-limit@8.7.6` (`standardHeaders: 'draft-6'`, `legacyHeaders: false`) and `express.rateLimit` gave identical status, headers and body.
+- [ ] AC-2 [local]: `express.cache({ ttlMs })` serves a second `GET` without a JS call, skips `no-store` and `private` responses, and expires after the TTL. proof: `node --test test/native/cache.test.mjs` — Evidence: ✅ 2026-12-10, 8/8 pass on the Tokio lane and on `LANE=uv`, skipped on `TARGET=express`. The second `GET` has `jsDispatchCount` delta 0. `no-store`, `private`, `Set-Cookie`, 404 and POST replies reach the handler on every request. An entry expires after `ttlMs` (200 ms, checked after 300 ms).
 - [ ] AC-3 [local]: `express.multipart({ dest })` stores a 256 MiB upload with RSS growth under 64 MiB, and `req.files` matches `multer`'s fields for the same request. proof: `node --test test/native/multipart.test.mjs` — Evidence: pending.
-- [ ] AC-4 [local]: No benchmark route in `bench/` uses these factories. proof: `! grep -rn 'rateLimit\|express.cache\|multipart' bench/` — Evidence: pending.
+- [ ] AC-4 [local]: No benchmark route in `bench/` uses these factories. proof: `! grep -rn 'rateLimit\|express.cache\|multipart' bench/` — Evidence: ✅ 2026-12-10, no match (exit 0 on the negated command).
 
 ## Integration Ledger
 
@@ -42,19 +42,25 @@ Per-process state only. In a cluster, each process limits on its own, like the d
 
 ## Decisions
 
+- 2026-12-10 (agent): the rate limit uses a fixed window per key, not a sliding window. `express-rate-limit`'s memory store does the same, and a fixed window gives the exact `RateLimit-Reset` and `Retry-After` values it sends.
+- 2026-12-10 (agent): the headers are `express-rate-limit`'s `standardHeaders: 'draft-6'` set (`RateLimit-Policy`, `-Limit`, `-Remaining`, `-Reset`, plus `Retry-After` on 429), without the legacy `X-RateLimit-*` set. The 429 body is its default message, sent as `res.send` does (HTML content type, weak ETag).
+- 2026-12-10 (agent): the Rust stage only rejects a key that is already over its limit. The JS layer counts every request that reaches it, sets the headers and answers a 429 for a race. Both read one Rust counter (`RateLimiter` napi class). This keeps one counting path and no extra FFI channel for the headers of allowed requests.
+- 2026-12-10 (agent): a Rust stage for `rateLimit` or `cache` is registered only when the layer is mounted at `/`, comes before every static, cors and compression stage, and (rate limit) the app has no `trust proxy`. Rust keys the limiter on the socket address, and `req.ip` differs behind a proxy. In every other case the JS layer alone does the work. On both lanes these stages answer before the other native stages (`Native::answer_inline`); on the libuv lane they run on the V8 thread.
+- 2026-12-10 (agent): the cache is keyed by `req.originalUrl` plus the values of the `vary` request headers. The JS layer skips a reply that sets `Set-Cookie`, says `no-store`, `no-cache` or `private`, or varies on a header not in `vary`. A request with `Authorization`, or a conditional or range header, is never answered by Rust (JS answers the 304 from the stored reply). A hit is not compressed. Limits: 1024 entries and 1 MiB per body (fixed constants, no LRU).
+- 2026-12-10 (agent): the rate limit and cache tests compare with hard-coded `express-rate-limit` values. The package is not a dependency of this repo, so the identical-output check ran once in a scratch directory (see AC-1).
 - 2026-12-09 (João, architecture adopted): [dual-lane hybrid](../architecture.md). Rate limit and cache are Tier 0 routes (no JS) on both lanes. Multipart is Tier 2 and runs on the PRD-RX-23 offload pool.
 
 ## Execution Phases
 
 #### Phase 1: Rate limit
-**Status:** NOT STARTED
+**Status:** DONE 2026-12-10
 **Files:** `lib/native.js`, `src/native/rate_limit.rs`, `src/native/mod.rs`, `test/native/rate-limit.test.mjs`
-- [ ] Limiter matches `express-rate-limit` responses. proof: `node --test test/native/rate-limit.test.mjs` — covers AC-1.
+- [x] Limiter matches `express-rate-limit` responses. proof: `node --test test/native/rate-limit.test.mjs` — covers AC-1.
 
 #### Phase 2: Response cache
-**Status:** NOT STARTED
+**Status:** DONE 2026-12-10
 **Files:** `lib/native.js`, `src/native/cache.rs`, `test/native/cache.test.mjs`
-- [ ] Cache hits skip JS and respect `no-store`. proof: `node --test test/native/cache.test.mjs` — covers AC-2, AC-4.
+- [x] Cache hits skip JS and respect `no-store`. proof: `node --test test/native/cache.test.mjs` — covers AC-2, AC-4.
 
 #### Phase 3: Multipart
 **Status:** NOT STARTED
