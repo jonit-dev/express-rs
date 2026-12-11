@@ -1,0 +1,76 @@
+{
+  "suite": "tls",
+  "date": "2026-12-11",
+  "recordedAt": "2026-12-11T07:15:05.030Z",
+  "commit": "ecbd65c",
+  "dirty": false,
+  "cpu": "13th Gen Intel(R) Core(TM) i7-1360P",
+  "threads": 16,
+  "load": 11.3,
+  "node": "v24.22.1",
+  "source": "bench/tls.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 10,
+    "runs": 3,
+    "flags": "--insecure [--http2] -c 100 -z 10s -w",
+    "aggregate": "median"
+  },
+  "workloads": [
+    {
+      "key": "tls-h1",
+      "express": {
+        "rps": 49113.67100294196,
+        "p99Ms": 3.434455,
+        "rssMb": 202.609375,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 103650.48549793901,
+        "p99Ms": 2.4895080000000003,
+        "rssMb": 112.68359375,
+        "errors": 0
+      },
+      "fulmine": {
+        "rps": 147770.79952798176,
+        "p99Ms": 0.77491,
+        "rssMb": 84.67578125,
+        "errors": 0
+      },
+      "go": {
+        "rps": 212278.1404097944,
+        "p99Ms": 2.620773,
+        "rssMb": 26.14453125,
+        "errors": 0
+      },
+      "vsExpress": 2.110420243107672,
+      "vsFulmine": 0.7014273850383536,
+      "vsGo": 0.48827677356625565,
+      "pass": true
+    },
+    {
+      "key": "tls-h2",
+      "express": {
+        "rps": 27283.548896597484,
+        "p99Ms": 7.925311000000001,
+        "rssMb": 255.94921875,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 81534.10269002958,
+        "p99Ms": 2.870508,
+        "rssMb": 117.1171875,
+        "errors": 0
+      },
+      "go": {
+        "rps": 119418.97131968026,
+        "p99Ms": 3.9095680000000006,
+        "rssMb": 27.8046875,
+        "errors": 0
+      },
+      "vsExpress": 2.988397990270161,
+      "vsGo": 0.6827566992832801,
+      "pass": true
+    }
+  ]
+}

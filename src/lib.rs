@@ -1,5 +1,6 @@
 mod async_queue;
 mod conn;
+mod etag;
 mod lower;
 mod native;
 mod panic;

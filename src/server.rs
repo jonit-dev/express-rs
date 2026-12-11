@@ -1290,6 +1290,12 @@ pub(crate) fn build_parts(reply: Reply) -> (hyper::http::response::Parts, Bytes)
       headers.append(k, v);
     }
   }
+  if reply.etag != 0 {
+    // Over the body as JS sent it, before any compression: the value Express computes in `res.send`.
+    if let Ok(v) = HeaderValue::from_str(&crate::etag::etag(&reply.body, reply.etag == 1)) {
+      headers.append(hyper::header::ETAG, v);
+    }
+  }
   (res.into_parts().0, reply.body)
 }
 

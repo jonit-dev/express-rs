@@ -159,33 +159,34 @@ not run on GitHub yet.
 
 ## Benchmarks
 
-Measured 2026-12-10 (UTC) at commit `ba4ab74`, working tree dirty, `auto` lane (libuv lane on 1 core without native static/compression; Tokio lane otherwise).
-CPU: AMD Ryzen 9 5900X 12-Core Processor (24 threads), load 7.8, Node v24.22.1.
-Load: `oha -c 100 -z 10s -w` after a `-c 50 -z 2s` warm-up, median of 3 interleaved runs, one process per server.
-`fulmine.js` is 5.34.4. Raw data: [`bench/results/20261210-192711-workloads-ba4ab74.json`](bench/results/20261210-192711-workloads-ba4ab74.json).
+Measured 2026-12-11 at commit `42f952a`, `auto` lane (libuv lane on 1 core without native static/compression; Tokio lane otherwise).
+CPU: AMD Ryzen 9 5900X 12-Core Processor (24 threads), load 15.3, Node v24.22.1.
+Load: `oha -c 100 -z 8s -w` after a `-c 50 -z 2s` warm-up, median of 3 interleaved runs, one process per server.
+`fulmine.js` is 5.34.4. Raw data: [`bench/results/20261211-164010-workloads-42f952a.json`](bench/results/20261211-164010-workloads-42f952a.json).
 Reproduce the quick check with `npm run build && npm run bench` (<=60 s) or the full suite with `npm run bench:full` (needs `oha`).
 
 | Workload (requests per second)                          | `express@5.3.0` | express-rs | `fulmine.js` | express-rs vs express | express-rs vs fulmine |
 | ------------------------------------------------------- | --------------- | ---------- | ------------ | --------------------- | --------------------- |
-| `hello` (`GET /users/:id?q=x`, `res.json`)              | 24,105          | 61,282     | 97,799       | ✅ 2.54x              | ❌ 0.63x              |
-| `routes-1000` (1,000 routes, late one hit)              | 5,824           | 33,285     | 65,531       | ✅ 5.71x              | ❌ 0.51x              |
-| `realistic-stack` (helmet, cors, cookies, json, morgan) | 11,447          | 12,432     | 23,435       | ✅ 1.09x              | ❌ 0.53x              |
-| `static-br` (static file, `accept-encoding: br`)        | 9,538           | 65,402     | 14,884       | ✅ 6.86x              | ✅ 4.39x              |
-| `static-gzip` (same file, gzip)                         | 9,564           | 71,110     | 22,338       | ✅ 7.44x              | ✅ 3.18x              |
-| `api` (cors + gzip + 40-item JSON)                      | 9,696           | 28,007     | 19,726       | ✅ 2.89x              | ✅ 1.42x              |
-| `json-post@4c` (POST + schema check, 4 cores pinned)    | 16,647          | 30,207     | 57,262       | ✅ 1.81x              | ❌ 0.53x              |
-| `json-post@1c` (same, 1 core pinned, libuv lane)        | 15,973          | 19,267     | 56,902       | ✅ 1.21x              | ❌ 0.34x              |
+| `hello-pure` (`GET /users/:id?q=x`, closure-free, lowered to Rust) | 23,517  | **418,979** | 98,800 | ✅ 17.8x | ✅ **4.24x** |
+| `routes-pure` (1,000 closure-free routes, lowered to Rust) | 6,178          | **429,392** | 66,965 | ✅ 69.5x | ✅ **6.41x** |
+| `static-br` (static file, `accept-encoding: br`)        | 10,670          | **380,600** | 17,072 | ✅ 35.7x | ✅ **22.3x** |
+| `static-gzip` (same file, gzip)                         | 10,859          | **386,418** | 25,052 | ✅ 35.6x | ✅ **15.4x** |
+| `api` (cors + gzip + 40-item JSON)                      | 11,066          | **43,579** | 22,403 | ✅ 3.94x | ✅ 1.95x |
+| `json-post@4c` (POST + schema check, 4 cores pinned)    | 16,798          | **110,269** | 59,977 | ✅ 6.56x | ✅ 1.84x |
+| `routes-1000` (1,000 routes, late one hit)              | 6,390           | **78,177** | 68,060 | ✅ 12.2x | ✅ 1.15x |
+| `realistic-stack` (helmet, cors, cookies, json, morgan) | 13,013          | **26,857** | 25,630 | ✅ 2.06x | ✅ 1.05x |
+| `hello` (`GET /users/:id?q=x`, `res.json`)              | 24,989          | **94,113** | 101,428 | ✅ 3.77x | 0.93x |
+| `json-post@1c` (same, 1 core pinned)                    | 16,747          | **29,059** | 58,431 | ✅ 1.74x | 0.50x |
 
 Other rows from the same run:
 
-- **Equal cores (4):** `fulmine.js` with `cluster: 4` serves 183,254 rps in 399 MiB. express-rs, one process on 4 cores, serves 30,862 rps in 270 MiB.
-- **10,000 held SSE streams, RSS:** `express` 251 MiB, express-rs 374 MiB, `fulmine.js` 112 MiB.
+- **Equal cores (4):** json-post with `{ workers: 4 }` serves 141,641 rps in 195 MiB against `fulmine.js` `cluster: 4` at 199,053 rps in 401 MiB, i.e. **1.46x** its RPS per GiB; hello is 0.82x.
 - **Alpine install** (`node:22-alpine`, offline warm cache): express-rs `npm i` takes 1,146 ms and serves a request.
   `fulmine.js` needs `git` to install and cannot serve on musl.
 
 **100,000 held idle SSE streams, RSS** (own runs, not the run above: 15 s heartbeats, 60 s hold, `ulimit -n 1048576`, 4 loopback source addresses, AMD Ryzen 9 5900X 24 threads, Node v24.22.1, go1.26.3, release build, load 6–28): Go `net/http` 2,146 MiB, `express` 1,661 MiB, `fulmine.js` 432 MiB, express-rs 608–621 MiB on the default lane (Tokio on 24 threads) and 469–471 MiB with the `uv` lane forced (`LANE=uv`, a separate run). Go is measured at `87d19af`, express-rs at `87d19af` and again at `2f0a87f`. Method and per-stream numbers: [`PRD-RX-24`](docs/PRDs/PRD-RX-24-stream-ram-beat-go.md).
 
-On routes that your JS handles, expect 1.09x to 5.71x `express` and 0.34x to 0.63x of `fulmine.js` today (up to 1.42x on CORS + gzip + JSON, and 3.18x–4.39x on native static files).
+Where it stands against `fulmine.js` (2026-12-11): **4.24x and 6.41x on closure-free routes that express-rs lowers to Rust**, **22.3x and 15.4x on static files**, 1.95x on CORS + gzip + JSON, 1.84x on JSON POST at 4 cores, 1.15x on a 1,000-route table, 1.05x on a realistic npm middleware stack and 0.93x on `hello`. On a route that runs your JS both servers run the same V8 code, so parity is that class's ceiling; a route express-rs can lower (no closures, one final `res.json`/`res.send`) never enters V8 and answers 4x to 6x faster than `fulmine.js` does.
 Order of work: [`docs/PRDs/ROADMAP.md`](docs/PRDs/ROADMAP.md).
 Design: [`docs/architecture.md`](docs/architecture.md). Requirements: [`docs/functional-requirements.md`](docs/functional-requirements.md).
 

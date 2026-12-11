@@ -147,19 +147,22 @@ function stat(row, target) {
 // Sources: FR doc "Acceptance benchmarks" (static >=15x, JSON POST >=5x and p99 <=0.5x express, SSE RSS <=0.4x) and the
 // architecture "Realistic targets" (hello >=0.9x, 1,000 routes >=1.0x, static >=1.0x of fulmine). Rows with no
 // stated target use "not slower than fulmine" (realistic-stack) or the FR wording "competitive" (@1c: 0.9x).
+// Owner goal 2026-12-11: 2.00x fulmine where the request can leave V8 (RX-25 lowered routes, native static), and 2.00x
+// as the open target on the native-middleware rows that carry no user JS beyond res.json (api, json-post@4c). Measured
+// 2026-12-11: hello-pure 4.24x, routes-pure 6.41x, static-br 22.29x, static-gzip 15.42x, api 1.95x, json-post@4c 1.84x.
 const goals = {
   hello: { f: 0.9 },
   'routes-1000': { f: 1 },
-  'hello-pure': { f: 1 },
-  'routes-pure': { f: 1 },
+  'hello-pure': { f: 2 },
+  'routes-pure': { f: 2 },
   'realistic-stack': { f: 1 },
-  'static-br': { e: 15, f: 1 },
-  'static-gzip': { e: 15, f: 1 },
-  api: { f: 1.5 },
+  'static-br': { e: 15, f: 2 },
+  'static-gzip': { e: 15, f: 2 },
+  api: { f: 2 },
   'dynamic-gzip': { e: 1, f: 1 },
   'dynamic-br': { e: 1, f: 1 },
   'json-post@1c': { e: 5, f: 0.9, p99e: 0.5 },
-  [`json-post@${cores}c`]: { e: 5, f: 1, p99e: 0.5 },
+  [`json-post@${cores}c`]: { e: 5, f: 2, p99e: 0.5 },
 }
 const x = (n) => (n == null ? '-' : `${n.toFixed(2)}x`)
 const num = (v, f) => (v == null ? '-' : f(v))
