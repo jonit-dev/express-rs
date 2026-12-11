@@ -6,6 +6,8 @@
 //! as the arrow body or as a `return` / expression statement. `E` is built from literals, template literals,
 //! `+`, array and object literals, `req.params.x`, `req.query.x`, locals, and `Date.now()`. Any other identifier
 //! (a closure variable, a global, `this`, `arguments`) is a free variable and rejects the handler.
+pub(crate) mod json;
+
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
   Argument, ArrayExpressionElement, ArrowFunctionBody, BinaryOperator, BindingPattern, CallExpression, Expression,

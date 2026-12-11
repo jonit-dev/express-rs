@@ -323,3 +323,40 @@ app has not set one (json-post 0 %, api -9.9 % free). The V8 profile of json-pos
 resolve a change that small. JSON rows are V8-bound on both sides (`JSON.stringify`/`parse` are the same
 code in fulmine); the next real lever is RX-25's lowering class (compile the middleware chain), not the
 reply path.
+
+## 2026-12-11 — RX-32 follow-up, synchronous JSON dispatch
+
+`json-post@1c` pins the **server** to one logical CPU. The load generator uses 100 connections.
+Node 24 selects libuv for this app at one core. There is no Tokio wake or setImmediate in that path.
+The pending park experiment also scheduled another immediate on an empty take. Both test files kept
+the process alive after their assertions passed. Preserved it in Git stash and rebuilt without it.
+Batch and loop tests then exited normally (4 passes, max gap 11 ms).
+
+Node 24.22.1, `bench/ab.sh`, oha -c 100, one-second warm-up, three rotated pairs per row.
+The ratio is the median of paired ratios. The throughput columns are independent medians.
+Laptop i7-1360P, server pinned to CPU 0 for uv, unrestricted Tokio, client 8–11.
+Desktop Ryzen 9 5900X, server CPU 0 for uv or 0–3 for Tokio, client 4–7.
+
+| Host and trial | Load | -z | Before req/s | After req/s | Paired |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Laptop, uv vs Tokio pinned, previous native binary, original JS | 2.27 | 3s | 85,769 | 80,670 | 0.931 |
+| Laptop, uv binary codec | 2.00 | 3s | 80,086 | 77,874 | 0.961 |
+| Laptop, Tokio binary codec | 4.22 | 3s | 132,867 | 127,217 | 0.972 |
+| Laptop, Tokio api binary codec | 6.50 | 3s | 57,706 | 54,396 | 0.943 |
+| Laptop, uv direct constructors | 4.56 | 3s | 77,273 | 77,399 | 0.996 |
+| Laptop, Tokio direct constructors | 6.76 | 3s | 116,942 | 118,555 | 1.014 |
+| Desktop, JS-only cost probe retaining the handle, valid input only | 18.89 | 3s | 14,956 | 16,129 | 1.348 |
+| Laptop, uv callback return | 1.63 | 5s | 79,549 | 171,407 | 2.117 |
+| Desktop, uv callback return | 21.20 | 5s | 15,289 | 58,736 | 3.448 |
+| Laptop, Tokio direct JS with per-request handles | 7.42 | 4s | 117,945 | 170,942 | 1.452 |
+| Laptop, Tokio batch owner vs per-request handles | 6.77 | 4s | 191,784 | 264,697 | 1.158 |
+| Desktop, Tokio batch owner vs per-request handles | 18.63 | 4s | 75,100 | 115,847 | 1.543 |
+
+Rejected the codec and constructor changes. The JS-only probe was a disposable estimate, excluded from
+acceptance. The batch owner improved throughput but laptop saturated p99 rose from 2.38 to 6.97 ms
+(desktop 5.4 to 2.29 ms). Keep saturated p99 separate from the rate-limited measurement.
+
+The original handler still executes in V8, including its validation and closure effects. The native
+parser requests matching buffered UTF-8 JSON only. On libuv the callback returns a fresh serialized
+reply directly. Tokio carries one opaque owner for a matching batch and materializes individual
+requests on a miss. Mixed batches keep normal dispatch. Rust hashes every successful reply.

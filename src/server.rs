@@ -110,6 +110,13 @@ unsafe fn batch_value(env: sys::napi_env, requests: Vec<Request>, flat: bool) ->
   if !flat {
     return Vec::<Request>::to_napi_value(env, requests);
   }
+  // A single opaque owner for the batch avoids one JS wrapper and finalizer per request.
+  // Mixed batches keep the original order and ordinary dispatch representation.
+  if !requests.is_empty() && requests.iter().all(|r| r.json_route) {
+    let texts = requests.iter().map(Request::json_text).collect::<Result<Vec<_>>>()?;
+    let handles = External::new(requests.into_iter().map(Some).collect::<Vec<_>>());
+    return ToNapiValue::to_napi_value(env, (texts, handles));
+  }
   let mut array = std::ptr::null_mut();
   if sys::napi_create_array_with_length(env, requests.len() * DISPATCH_STRIDE, &mut array) != sys::Status::napi_ok {
     return Err(Error::from_reason("napi could not create the batch"));
@@ -152,6 +159,43 @@ pub struct BatchQueue {
 
 #[napi]
 impl BatchQueue {
+  // A parser miss or a handler error needs the ordinary request exactly once.
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn resume_json(&self, batch: &mut External<Vec<Option<Request>>>, index: u32) -> Result<Taken> {
+    let mut req = batch
+      .get_mut(index as usize)
+      .and_then(Option::take)
+      .ok_or_else(|| Error::from_reason("missing JSON request"))?;
+    req.json_route = false;
+    Ok(Taken(vec![req], true))
+  }
+
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn flush_json(
+    &self,
+    batch: &mut External<Vec<Option<Request>>>,
+    head: String,
+    frames: Vec<Option<String>>,
+  ) -> Result<()> {
+    if batch.len() != frames.len() {
+      return Err(Error::from_reason("incomplete JSON batch"));
+    }
+    for (slot, frame) in batch.iter_mut().zip(frames) {
+      if let Some(mut request) = slot.take() {
+        let frame = frame.ok_or_else(|| Error::from_reason("missing JSON reply"))?;
+        let (code, body) = frame
+          .split_at_checked(3)
+          .ok_or_else(|| Error::from_reason("incomplete JSON reply"))?;
+        let status = code
+          .parse::<u32>()
+          .map_err(|_| Error::from_reason("invalid JSON status"))?;
+        let headers = format!("{head}{}\n", body.len());
+        request.send_reply(status, headers, Either::A(body.to_owned()), false, 1);
+      }
+    }
+    Ok(())
+  }
+
   #[napi(catch_unwind, ts_return_type = "any[]")]
   pub fn take(&self) -> Taken {
     Taken(take_batch(&self.queue), self.flat)
@@ -240,6 +284,7 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 /// RX-03 native stages: the leading run of native middleware, in Express order.
 #[derive(Default)]
 pub(crate) struct Native {
+  pub(crate) json: Option<JsonRoute>,
   pub(crate) stages: Vec<Stage>,
   /// RX-19 stages that answer before `stages`.
   pub(crate) inline: Vec<Inline>,
@@ -251,7 +296,36 @@ pub(crate) struct Native {
   pub(crate) lowered: crate::lower::Lowered,
 }
 
+pub(crate) struct JsonRoute {
+  method: String,
+  path: String,
+  limit: u32,
+}
+
+impl JsonRoute {
+  pub(crate) fn text<'a>(&self, parts: &hyper::http::request::Parts, body: &'a RequestBody) -> Option<&'a str> {
+    let bytes = body.buffered.as_ref()?;
+    if parts.method.as_str() != self.method
+      || parts.uri.path() != self.path
+      || parts.uri.authority().is_some()
+      || bytes.len() > self.limit as usize
+      || !crate::request::is_utf8_json(parts.headers.iter())
+    {
+      return None;
+    }
+    std::str::from_utf8(bytes).ok()
+  }
+}
+
 impl Native {
+  pub(crate) fn set_json_route(&mut self, method: String, path: String, limit: u32, source: String) -> bool {
+    if !crate::lower::analyzer::json::accepts(&source) {
+      return false;
+    }
+    self.json = Some(JsonRoute { method, path, limit });
+    true
+  }
+
   pub(crate) fn set_mime_types(&mut self, table: &str) {
     self.mime = table
       .lines()
@@ -460,6 +534,11 @@ impl RustServer {
   #[napi(catch_unwind)]
   pub fn set_lowered(&mut self, spec: crate::lower::LowerSpec) -> u32 {
     self.native.set_lowered(&spec, self.lowering.clone())
+  }
+
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn set_json_route(&mut self, method: String, path: String, limit: u32, source: String) -> bool {
+    self.native.set_json_route(method, path, limit, source)
   }
 
   /// RX-25: stops (false) or resumes lowered routes; JS calls it when an app setting they copied changes.
@@ -1037,8 +1116,15 @@ async fn handle(
     armed: true,
     _active: active,
   };
-  let request =
+  let json = shared
+    .native
+    .json
+    .as_ref()
+    .and_then(|route| route.text(&parts, &body))
+    .is_some();
+  let mut request =
     Request::new(parts, body, peer, params, tx, guard.slot.clone(), native_miss).with_encrypted(shared.encrypted);
+  request.json_route = json;
   let status = dispatch_handle(&shared, idx, request);
   JS_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
   if status != Status::Ok {

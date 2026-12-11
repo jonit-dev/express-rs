@@ -165,18 +165,18 @@ Load: `oha -c 100 -z 8s -w` after a `-c 50 -z 2s` warm-up, median of 3 interleav
 `fulmine.js` is 5.34.4. Raw data: [`bench/results/20261211-164010-workloads-42f952a.json`](bench/results/20261211-164010-workloads-42f952a.json).
 Reproduce the quick check with `npm run build && npm run bench` (<=60 s) or the full suite with `npm run bench:full` (needs `oha`).
 
-| Workload (requests per second)                          | `express@5.3.0` | express-rs | `fulmine.js` | express-rs vs express | express-rs vs fulmine |
-| ------------------------------------------------------- | --------------- | ---------- | ------------ | --------------------- | --------------------- |
-| `hello-pure` (`GET /users/:id?q=x`, closure-free, lowered to Rust) | 23,517  | **418,979** | 98,800 | ✅ 17.8x | ✅ **4.24x** |
-| `routes-pure` (1,000 closure-free routes, lowered to Rust) | 6,178          | **429,392** | 66,965 | ✅ 69.5x | ✅ **6.41x** |
-| `static-br` (static file, `accept-encoding: br`)        | 10,670          | **380,600** | 17,072 | ✅ 35.7x | ✅ **22.3x** |
-| `static-gzip` (same file, gzip)                         | 10,859          | **386,418** | 25,052 | ✅ 35.6x | ✅ **15.4x** |
-| `api` (cors + gzip + 40-item JSON)                      | 11,066          | **43,579** | 22,403 | ✅ 3.94x | ✅ 1.95x |
-| `json-post@4c` (POST + schema check, 4 cores pinned)    | 16,798          | **110,269** | 59,977 | ✅ 6.56x | ✅ 1.84x |
-| `routes-1000` (1,000 routes, late one hit)              | 6,390           | **78,177** | 68,060 | ✅ 12.2x | ✅ 1.15x |
-| `realistic-stack` (helmet, cors, cookies, json, morgan) | 13,013          | **26,857** | 25,630 | ✅ 2.06x | ✅ 1.05x |
-| `hello` (`GET /users/:id?q=x`, `res.json`)              | 24,989          | **94,113** | 101,428 | ✅ 3.77x | 0.93x |
-| `json-post@1c` (same, 1 core pinned)                    | 16,747          | **29,059** | 58,431 | ✅ 1.74x | 0.50x |
+| Workload (requests per second)                                     | `express@5.3.0` | express-rs  | `fulmine.js` | express-rs vs express | express-rs vs fulmine |
+| ------------------------------------------------------------------ | --------------- | ----------- | ------------ | --------------------- | --------------------- |
+| `hello-pure` (`GET /users/:id?q=x`, closure-free, lowered to Rust) | 23,517          | **418,979** | 98,800       | ✅ 17.8x              | ✅ **4.24x**          |
+| `routes-pure` (1,000 closure-free routes, lowered to Rust)         | 6,178           | **429,392** | 66,965       | ✅ 69.5x              | ✅ **6.41x**          |
+| `static-br` (static file, `accept-encoding: br`)                   | 10,670          | **380,600** | 17,072       | ✅ 35.7x              | ✅ **22.3x**          |
+| `static-gzip` (same file, gzip)                                    | 10,859          | **386,418** | 25,052       | ✅ 35.6x              | ✅ **15.4x**          |
+| `api` (cors + gzip + 40-item JSON)                                 | 11,066          | **43,579**  | 22,403       | ✅ 3.94x              | ✅ 1.95x              |
+| `json-post@4c` (POST + schema check, 4 cores pinned)               | 16,798          | **110,269** | 59,977       | ✅ 6.56x              | ✅ 1.84x              |
+| `routes-1000` (1,000 routes, late one hit)                         | 6,390           | **78,177**  | 68,060       | ✅ 12.2x              | ✅ 1.15x              |
+| `realistic-stack` (helmet, cors, cookies, json, morgan)            | 13,013          | **26,857**  | 25,630       | ✅ 2.06x              | ✅ 1.05x              |
+| `hello` (`GET /users/:id?q=x`, `res.json`)                         | 24,989          | **94,113**  | 101,428      | ✅ 3.77x              | 0.93x                 |
+| `json-post@1c` (same, 1 core pinned)                               | 16,747          | **29,059**  | 58,431       | ✅ 1.74x              | 0.50x                 |
 
 Other rows from the same run:
 

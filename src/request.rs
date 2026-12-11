@@ -216,6 +216,25 @@ fn collect_headers<'a>(
   out
 }
 
+pub(crate) fn is_utf8_json<'a>(headers: impl Iterator<Item = (&'a HeaderName, &'a HeaderValue)>) -> bool {
+  let (mut types, mut json, mut encodings, mut encoded) = (0, false, 0, false);
+  for (k, v) in headers {
+    match k.as_str() {
+      "content-type" => {
+        types += 1;
+        let t = || v.as_bytes().iter().filter(|b| **b != b' ').map(u8::to_ascii_lowercase);
+        json = t().eq(b"application/json".iter().copied()) || t().eq(b"application/json;charset=utf-8".iter().copied());
+      }
+      "content-encoding" => {
+        encodings += 1;
+        encoded = !v.as_bytes().eq_ignore_ascii_case(b"identity");
+      }
+      _ => {}
+    }
+  }
+  json && types == 1 && encodings <= 1 && !encoded
+}
+
 impl RequestParts {
   fn owned(parts: Parts) -> Self {
     let uri = hyper::Uri::from_maybe_shared(Bytes::from(parts.uri.to_string().into_bytes())).unwrap_or(parts.uri);
@@ -271,25 +290,8 @@ impl RequestParts {
   /// removed is `application/json` or `application/json;charset=utf-8`, and the body is not content-encoded.
   /// No allocation. A repeated `content-type` or `content-encoding` line answers false (JS joins repeats).
   fn is_utf8_json(&self) -> bool {
-    let (mut types, mut json, mut encodings, mut encoded) = (0, false, 0, false);
-    for (k, v) in self.headers.iter() {
-      match k.as_str() {
-        "content-type" => {
-          types += 1;
-          let t = || v.as_bytes().iter().filter(|b| **b != b' ').map(u8::to_ascii_lowercase);
-          json =
-            t().eq(b"application/json".iter().copied()) || t().eq(b"application/json;charset=utf-8".iter().copied());
-        }
-        "content-encoding" => {
-          encodings += 1;
-          encoded = !v.as_bytes().eq_ignore_ascii_case(b"identity");
-        }
-        _ => {}
-      }
-    }
-    json && types == 1 && encodings <= 1 && !encoded
+    is_utf8_json(self.headers.iter().map(|(k, v)| (k, v)))
   }
-
   fn has_header(&self, name: &str) -> bool {
     self.headers.iter().any(|(k, _)| k.as_str() == name)
   }
@@ -316,6 +318,7 @@ const HAS_VALIDATOR: u32 = 1 << 11;
 /// Opaque request handle. Fields cross into JS only when JS asks for them.
 #[napi]
 pub struct Request {
+  pub(crate) json_route: bool,
   parts: RequestParts,
   params: Vec<(String, String)>,
   reply: Option<oneshot::Sender<Outcome>>,
@@ -338,6 +341,15 @@ impl Drop for Request {
 }
 
 impl Request {
+  pub(crate) fn json_text(&self) -> Result<String> {
+    self
+      .prebuffered
+      .as_deref()
+      .and_then(|b| std::str::from_utf8(b).ok())
+      .map(str::to_owned)
+      .ok_or_else(|| Error::from_reason("invalid buffered JSON"))
+  }
+
   pub(crate) fn send_reply(
     &mut self,
     status: u32,
@@ -398,6 +410,7 @@ impl Request {
       _ => (None, body.buffered),
     };
     Self {
+      json_route: false,
       parts: RequestParts::owned(parts),
       params,
       reply: Some(reply),
