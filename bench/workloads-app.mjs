@@ -55,6 +55,20 @@ const routes = {
   hello() {
     app.get('/users/:id', (req, res) => res.json({ id: req.params.id, q: req.query.q, n: ++hits }))
   },
+  // Closure-free twin of hello: no captured state, so express-rs route lowering can apply. The per-request value is
+  // Math.random() (unique per request; Date.now() repeats within 1 ms at 300k RPS).
+  'hello-pure'() {
+    app.get('/users/:id', (req, res) => res.json({ id: req.params.id, q: req.query.q, n: Math.random() }))
+  },
+  // 1,000 closure-free routes: each handler is built from source text, so its route number is a literal, not a capture.
+  'routes-pure'() {
+    for (let i = 0; i < 1000; i++) {
+      app.get(
+        `/r${i}/:id`,
+        new Function(`return (req, res) => res.json({ route: ${i}, id: req.params.id, n: Math.random() })`)(),
+      )
+    }
+  },
   // 1,000 routes, a param in each; the suite requests a late one.
   'routes-1000'() {
     for (let i = 0; i < 1000; i++) {

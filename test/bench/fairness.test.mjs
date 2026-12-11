@@ -157,6 +157,36 @@ async function testRoutes1000(target) {
   }
 }
 
+async function testHelloPure(target) {
+  const s = await boot(target, 'hello-pure')
+  try {
+    const a = await json(await fetch(`${s.base}/users/42?q=x`))
+    const b = await json(await fetch(`${s.base}/users/43?q=y`))
+    assert.deepEqual([a.status, b.status], [200, 200])
+    assert.deepEqual([a.body.id, a.body.q, b.body.id, b.body.q], ['42', 'x', '43', 'y'])
+    for (const { body } of [a, b]) assert.ok(body.n >= 0 && body.n < 1, `n is ${body.n}`)
+    assert.notEqual(a.body.n, b.body.n) // a random per-request value, not a counter or a cached body
+  } finally {
+    await s.stop()
+  }
+}
+
+async function testRoutesPure(target) {
+  const s = await boot(target, 'routes-pure')
+  try {
+    const first = await json(await fetch(`${s.base}/r0/1`))
+    const a = await json(await fetch(`${s.base}/r987/42`))
+    const b = await json(await fetch(`${s.base}/r987/42`))
+    const miss = await fetch(`${s.base}/r1000/1`)
+    assert.deepEqual([first.status, first.body.route, first.body.id], [200, 0, '1'])
+    assert.deepEqual([a.status, a.body.route, a.body.id], [200, 987, '42'])
+    assert.ok(a.body.n >= 0 && a.body.n < 1 && a.body.n !== b.body.n)
+    assert.equal(miss.status, 404)
+  } finally {
+    await s.stop()
+  }
+}
+
 async function testRealisticStack(target) {
   const s = await boot(target, 'realistic-stack')
   try {
@@ -269,6 +299,8 @@ for (const target of TARGETS) {
   describe(`fairness: ${target}`, () => {
     test('hello: parses :id and ?q with strictly increasing n', () => testHello(target))
     test('routes-1000: serves 1000 parametrized routes and 404s miss', () => testRoutes1000(target))
+    test('hello-pure: parses :id and ?q with a random n', () => testHelloPure(target))
+    test('routes-pure: serves 1000 closure-free routes with a random n and 404s miss', () => testRoutesPure(target))
     test('realistic-stack: security headers, cors, cookie sid, 40 items, increasing n', () =>
       testRealisticStack(target))
     test('static-br: serves br matching bench/public/app.css byte-for-byte', () => testStaticCompressed(target, 'br'))

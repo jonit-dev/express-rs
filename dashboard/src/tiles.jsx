@@ -326,6 +326,11 @@ export function NotesTile({ runs }) {
         per request on every target.
       </p>
       <p>
+        <code>hello-pure</code> and <code>routes-pure</code> repeat <code>hello</code> and <code>routes-1000</code> with
+        closure-free handlers and <code>Math.random()</code> as the per-request value, so express-rs route lowering can
+        apply. The original rows keep their closure counter and stay in V8.
+      </p>
+      <p>
         {loaded} of {runs.length} runs were taken on a loaded machine (1-minute load at least half the thread count).
         Ratios are indicative, not exact. n/r means not recorded.
       </p>
