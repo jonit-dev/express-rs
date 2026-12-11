@@ -190,6 +190,7 @@ export function TlsTile({ w, run }) {
         <Pair label="RSS" a={fmtMb(rssOf(e))} b={fmtMb(rssOf(r))} />
         <Pair label="errors" a={fmtInt(e?.errors)} b={fmtInt(r?.errors)} />
         <WinnerRows criteria={workloadCriteria(w)} />
+        <BaselineSummary label="vs fulmine" ratio={speedupVs(w, 'fulmine')} target={w.fulmine} />
         <BaselineSummary label="vs Go" ratio={speedupVs(w, 'go')} target={w.go} />
       </dl>
       <Prov run={run} />
@@ -201,7 +202,7 @@ export function TlsSection({ run }) {
   if (!run?.workloads?.length) return null
   return (
     <section aria-labelledby="h-tls">
-      <h2 id="h-tls">TLS &amp; HTTP/2: express vs express-rs vs Go</h2>
+      <h2 id="h-tls">TLS &amp; HTTP/2: express vs express-rs · fulmine.js · Go</h2>
       <div className="grid kpis">
         {run.workloads.map((w) => (
           <TlsTile key={w.key} w={w} run={run} />
