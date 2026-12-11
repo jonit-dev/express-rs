@@ -74,6 +74,8 @@ pub struct Gate {
   credit: AtomicUsize,
   closed: AtomicBool,
   waker: Mutex<Option<Waker>>,
+  /// The lane's way to write from the V8 thread (RX-18). Empty until the lane installs it.
+  pub direct: DirectSlot,
   /// Input the read half has queued for JS, oldest first. JS takes a chunk when the event for it arrives.
   inbox: Mutex<VecDeque<Vec<u8>>>,
 }
@@ -222,7 +224,6 @@ impl DirectSlot {
 /// The read half the lane drives. Dropping it tells JS the input is over, so no end of a connection goes unreported.
 pub struct Reader {
   pub gate: Arc<Gate>,
-  pub direct: Arc<DirectSlot>,
   /// None for a WebSocket route (RX-33): `ws` takes the bytes instead.
   sink: Option<Sink>,
   eof_sent: bool,
@@ -286,7 +287,7 @@ impl Reader {
 
 impl Drop for Reader {
   fn drop(&mut self) {
-    self.direct.clear();
+    self.gate.direct.clear();
     self.fail("closed");
   }
 }
@@ -304,7 +305,6 @@ impl Taken {
       rx,
       reader: Reader {
         gate,
-        direct: Arc::new(DirectSlot::default()),
         sink: None,
         eof_sent: false,
         failed: false,
@@ -319,7 +319,6 @@ impl Taken {
 pub struct RawSocket {
   tx: Option<stream::Sender>,
   gate: Arc<Gate>,
-  direct: Arc<DirectSlot>,
 }
 
 pub fn open_tsfn(sink: ReadSink) -> (RawSocket, Taken) {
@@ -337,23 +336,14 @@ pub fn open_local(target: LocalTarget) -> (RawSocket, Taken) {
 fn open(sink: Sink) -> (RawSocket, Taken) {
   let (tx, rx) = stream::channel();
   let gate = Arc::new(Gate::default());
-  let direct = Arc::new(DirectSlot::default());
   let reader = Reader {
     gate: gate.clone(),
-    direct: direct.clone(),
     sink: Some(sink),
     eof_sent: false,
     failed: false,
     ws: None,
   };
-  (
-    RawSocket {
-      tx: Some(tx),
-      gate,
-      direct,
-    },
-    Taken { rx, reader },
-  )
+  (RawSocket { tx: Some(tx), gate }, Taken { rx, reader })
 }
 
 #[napi]
@@ -364,7 +354,7 @@ impl RawSocket {
     let Some(tx) = &self.tx else { return false };
     // Straight to the socket when nothing waits ahead of these bytes: order stays, and the queue is for the rest.
     let rest = if tx.is_idle() {
-      match self.direct.write(chunk) {
+      match self.gate.direct.write(chunk) {
         Direct::Done => return true,
         Direct::Partial(n) => &chunk[n..],
         Direct::No => chunk,
@@ -491,7 +481,7 @@ pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, clo
   let Some(mut reader) = upgrade else { return };
   if let Ok(dup) = io.dup_std() {
     // A copy of the descriptor, closed with the reader: JS writes through it from the V8 thread (`Direct`).
-    reader.direct.install(move |chunk| match (&dup).write(chunk) {
+    reader.gate.direct.install(move |chunk| match (&dup).write(chunk) {
       Ok(n) if n == chunk.len() => Direct::Done,
       Ok(n) => Direct::Partial(n),
       Err(_) => Direct::No,

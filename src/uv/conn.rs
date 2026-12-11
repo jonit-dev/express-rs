@@ -374,7 +374,7 @@ impl Conn {
   fn enter_upgrade(&self, h: crate::raw_stream::StreamHandoff) -> bool {
     let Some(reader) = h.upgrade else { return false };
     let me = ConnPtr(self);
-    reader.direct.install(move |chunk| me.direct_write(chunk));
+    reader.gate.direct.install(move |chunk| me.direct_write(chunk));
     *self.raw.borrow_mut() = Some(UvRawStream {
       rx: h.rx,
       guard: h.guard,
