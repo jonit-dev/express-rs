@@ -126,7 +126,7 @@ test('onFile mode: the same file limit applies and the consumer stream gets the 
     assert.equal(r.status, 413, r.text)
     assert.equal(r.json.code, 'LIMIT_FILE_SIZE')
     for (let i = 0; i < 50 && outcome === null; i++) await new Promise((r) => setTimeout(r, 20))
-    assert.match(outcome, /^error: /)
+    assert.equal(outcome, 'error: LIMIT_FILE_SIZE')
   } finally {
     await s.close()
   }
@@ -230,6 +230,15 @@ test('large parts back to back do not trip the header budget', opts, async () =>
       r.json.files.map((f) => f.size),
       [8 * MB, 8 * MB, 8 * MB, 8 * MB],
     )
+  })
+})
+
+test('Infinity turns a limit off; undefined keeps the default', opts, async () => {
+  await withApp({ headerSize: Number.POSITIVE_INFINITY, fieldNameSize: undefined }, async (s) => {
+    const r = await post(s.base, [
+      `--XX\r\nContent-Disposition: form-data; name="a"\r\nX-Pad: ${'p'.repeat(100 * KB)}\r\n\r\nv\r\n--XX--\r\n`,
+    ])
+    assert.equal(r.status, 200, r.text)
   })
 })
 

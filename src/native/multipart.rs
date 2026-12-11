@@ -37,7 +37,7 @@ pub struct MultipartSpec {
   pub limits: Limits,
 }
 
-/// busboy's option names, resolved by JS (defaults, `Infinity`). Counts and sizes of 2^53 or more mean no limit.
+/// busboy's option names, resolved by JS (defaults, `Infinity`). `Infinity` means no limit.
 #[napi(object)]
 #[derive(Clone, Copy)]
 pub struct Limits {
