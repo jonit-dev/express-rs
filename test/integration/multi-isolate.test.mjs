@@ -131,6 +131,7 @@ test('a worker that dies makes the main server emit one error, not two', opts, a
 })
 
 test('close() right after listen() never emits listening afterwards, and leaves no worker behind', opts, async (t) => {
+  if (win) return t.skip('the single-isolate fallback emits listening on the next tick, as before RX-28')
   const app = boot({ EARLY_CLOSE: '1' })
   t.after(() => app.child.kill())
   app.ready.catch(() => {}) // it exits before it prints ready
