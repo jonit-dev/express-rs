@@ -209,6 +209,7 @@ test(
       [{ parts: 2 }, body(f('a'), file('b'), f('c')), 'LIMIT_PART_COUNT'],
       [{ fieldNameSize: 3 }, body(f('abcd')), 'LIMIT_FIELD_KEY'],
       [{ fieldSize: 4 }, body(f('a', 'toolong')), 'LIMIT_FIELD_VALUE', 'a'],
+      [{ fieldsSize: 10 }, body(f('a', '123456'), f('b', '123456')), 'LIMIT_FIELDS_SIZE'],
       [{ bodySize: 100 }, body(f('a', 'x'.repeat(200))), 'LIMIT_BODY_SIZE'],
     ]
     for (const [limits, chunks, code, field] of cases) {

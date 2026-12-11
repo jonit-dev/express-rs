@@ -43,6 +43,8 @@ pub struct MultipartSpec {
 pub struct Limits {
   pub field_name_size: f64,
   pub field_size: f64,
+  /// Bytes of all text fields together.
+  pub fields_size: f64,
   pub fields: f64,
   pub file_size: f64,
   pub files: f64,
@@ -215,6 +217,7 @@ fn limited(
 struct Caps {
   field_name_size: u64,
   field_size: u64,
+  fields_size: u64,
   fields: u64,
   file_size: u64,
   files: u64,
@@ -228,6 +231,7 @@ impl From<&Limits> for Caps {
     Self {
       field_name_size: l.field_name_size as u64,
       field_size: l.field_size as u64,
+      fields_size: l.fields_size as u64,
       fields: l.fields as u64,
       file_size: l.file_size as u64,
       files: l.files as u64,
@@ -246,6 +250,7 @@ struct Ctx<'a> {
   out: Parsed,
   made: Vec<PathBuf>,
   seen: [u64; 3], // parts, fields, files
+  text: u64,
 }
 
 async fn parse(
@@ -267,6 +272,7 @@ async fn parse(
     out: Parsed::default(),
     made: Vec::new(),
     seen: [0; 3],
+    text: 0,
   };
   let result = ctx.read_parts(&mut parts).await;
   if result.is_err() {
@@ -333,6 +339,10 @@ impl Ctx<'_> {
       }
       None => {
         let value = read_text(field, &name, self.caps.field_size).await?;
+        self.text += value.len() as u64;
+        if self.text > self.caps.fields_size {
+          return Err(limit("LIMIT_FIELDS_SIZE", None));
+        }
         self.out.fields.push(Field { value, name });
       }
     }
