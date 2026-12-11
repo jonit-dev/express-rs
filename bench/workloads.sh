@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # RX-13 positioning suite: express@5.3.0 vs express-rs vs fulmine.js vs Go net/http, one markdown table + bench/results/*.json.
 # Usage: bench/workloads.sh [workload ...]   (default: all)
-#   workloads: hello routes-1000 realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install
+#   workloads: hello routes-1000 hello-pure routes-pure realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install
 #   (static-br runs a br and a gzip row; dynamic-gzip / dynamic-br compress a fresh ~22 KB body per request, no cache; json-post runs @1c, @4c and the equal-core row)
 # Env: CONNS (100), DUR (10), RUNS (3), PORT, CORES (4, the json-post@Nc and equal-core size),
 #      N and HOLD (sse-10k: 10000 streams, 60 s), SERVER_CPUS / OHA_CPUS (taskset lists for pinned rows),
@@ -27,7 +27,7 @@ trap 'stop; rm -rf "$OUT"' EXIT
 BASE="http://127.0.0.1:$PORT"
 BODY='{"user":{"id":42,"name":"Ada","roles":["admin","dev"]},"items":[1,2,3,4,5,6,7,8]}'
 TARGETS=(express express-rs fulmine go)
-WANT=("$@"); [ ${#WANT[@]} -gt 0 ] || WANT=(hello routes-1000 realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install)
+WANT=("$@"); [ ${#WANT[@]} -gt 0 ] || WANT=(hello routes-1000 hello-pure routes-pure realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install)
 want() { [[ " ${WANT[*]} " == *" $1 "* ]]; }
 
 # Snapshot: release binary + lib/ + loader, node_modules linked. A debug build (~49 MB) is refused.
@@ -86,6 +86,9 @@ row() {
 POST=(-m POST -T application/json -d "$BODY" -H origin:https://app.example "$BASE/orders")
 want hello && row hello hello - - "${TARGETS[@]}" -- "$BASE/users/42?q=x"
 want routes-1000 && row routes-1000 routes-1000 - - "${TARGETS[@]}" -- "$BASE/r987/42"
+# Closure-free twins of hello / routes-1000 (Math.random() per request): route lowering can apply on express-rs.
+want hello-pure && row hello-pure hello-pure - - "${TARGETS[@]}" -- "$BASE/users/42?q=x"
+want routes-pure && row routes-pure routes-pure - - "${TARGETS[@]}" -- "$BASE/r987/42"
 want realistic-stack && row realistic-stack realistic-stack - - "${TARGETS[@]}" -- \
   -H cookie:sid=abc -H origin:https://app.example "$BASE/api/items/7"
 if want static-br; then
@@ -136,6 +139,8 @@ function stat(row, target) {
 const goals = {
   hello: { f: 0.9 },
   'routes-1000': { f: 1 },
+  'hello-pure': { f: 1 },
+  'routes-pure': { f: 1 },
   'realistic-stack': { f: 1 },
   'static-br': { e: 15, f: 1 },
   'static-gzip': { e: 15, f: 1 },

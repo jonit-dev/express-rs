@@ -14,6 +14,7 @@ use hyper::{
 };
 use napi::{
   bindgen_prelude::*,
+  sys,
   threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use napi_derive::napi;
@@ -170,6 +171,16 @@ struct RequestParts {
   uri: hyper::Uri,
   version: hyper::Version,
   headers: Box<[(HeaderName, HeaderValue)]>,
+  /// RX-27: the `name_bits(name)` are set for every request header. JS skips the header call for an unset bit.
+  bloom: u64,
+}
+
+/// The two bloom bits of a lower-case name: FNV-1a, low and high 6 bits. `lib/request.js` (`nameHash`) matches.
+pub(crate) fn name_bits(name: &str) -> u64 {
+  let h = name
+    .bytes()
+    .fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+  1 << (h & 63) | 1 << (h >> 26)
 }
 
 fn join_header_values<'a>(name: &str, mut values: impl Iterator<Item = &'a HeaderValue>) -> Option<String> {
@@ -208,11 +219,13 @@ impl RequestParts {
     let uri = hyper::Uri::from_maybe_shared(Bytes::from(parts.uri.to_string().into_bytes())).unwrap_or(parts.uri);
     let mut headers = Vec::with_capacity(parts.headers.len());
     let mut last_name: Option<HeaderName> = None;
+    let mut bloom = 0_u64;
     for (maybe_name, v) in parts.headers {
       let Some(name) = maybe_name.or_else(|| last_name.clone()) else {
         continue;
       };
       last_name = Some(name.clone());
+      bloom |= name_bits(name.as_str());
       let sensitive = v.is_sensitive();
       let owned = match HeaderValue::from_bytes(v.as_bytes()) {
         Ok(mut hv) => {
@@ -223,11 +236,15 @@ impl RequestParts {
       };
       headers.push((name, owned));
     }
+    if parts.version == hyper::Version::HTTP_2 {
+      bloom |= name_bits("host"); // an h2 request answers `host` from the :authority
+    }
     Self {
       method: parts.method,
       uri,
       version: parts.version,
       headers: headers.into_boxed_slice(),
+      bloom,
     }
   }
 
@@ -255,6 +272,15 @@ impl RequestParts {
     collect_headers(self.headers.len(), extra_host, self.headers.iter().map(|(k, v)| (k, v)))
   }
 }
+
+/// RX-27: values per request in the arguments of the JS dispatch: the handle, the head word, the url, the header bloom
+/// (low, high). The libuv lane passes them as call arguments, the Tokio lane as a flat array of this stride.
+pub(crate) const DISPATCH_STRIDE: usize = 5;
+
+/// `method_code` for a method JS reads through the `method` getter instead.
+pub(crate) const METHOD_OTHER: u32 = 255;
+/// Bit 8 of the head word: Rust already buffered the request body. Bits 9-10: the HTTP version (see `head_word`).
+const HAS_BODY: u32 = 1 << 8;
 
 /// Opaque request handle. Fields cross into JS only when JS asks for them.
 #[napi]
@@ -327,6 +353,61 @@ impl Request {
     }
   }
 
+  /// Index into `METHODS` in `lib/request.js`; `METHOD_OTHER` for a method the table lacks.
+  pub(crate) fn method_code(&self) -> u32 {
+    use hyper::Method;
+    match self.parts.method {
+      Method::GET => 0,
+      Method::POST => 1,
+      Method::PUT => 2,
+      Method::DELETE => 3,
+      Method::PATCH => 4,
+      Method::HEAD => 5,
+      Method::OPTIONS => 6,
+      _ => METHOD_OTHER,
+    }
+  }
+
+  /// The header-name bloom as two int32 halves (low, high).
+  pub(crate) fn header_bloom(&self) -> (i32, i32) {
+    let b = self.parts.bloom;
+    (b as u32 as i32, (b >> 32) as u32 as i32)
+  }
+
+  /// The first dispatch value after the handle: method code (bits 0-7), `HAS_BODY`, version (0: 1.1, 1: 1.0, 2: 2.0).
+  fn head_word(&self) -> u32 {
+    let version = match self.parts.version {
+      hyper::Version::HTTP_10 => 1,
+      hyper::Version::HTTP_2 => 2,
+      _ => 0,
+    };
+    self.method_code() | if self.prebuffered.is_some() { HAS_BODY } else { 0 } | version << 9
+  }
+
+  /// Converts `self` and its flat dispatch fields into JS values, in `DISPATCH_STRIDE` order. Moves the handle.
+  ///
+  /// # Safety
+  /// `env` must be the live env of the calling V8 thread, inside a handle scope.
+  pub(crate) unsafe fn into_dispatch_values(self, env: sys::napi_env) -> Result<[sys::napi_value; DISPATCH_STRIDE]> {
+    let mut out = [std::ptr::null_mut(); DISPATCH_STRIDE];
+    let (word, (lo, hi)) = (self.head_word(), self.header_bloom());
+    let url = self.url_str();
+    let ok = sys::napi_create_uint32(env, word, &mut out[1]) == sys::Status::napi_ok
+      && sys::napi_create_string_utf8(env, url.as_ptr().cast(), url.len() as isize, &mut out[2])
+        == sys::Status::napi_ok
+      && sys::napi_create_int32(env, lo, &mut out[3]) == sys::Status::napi_ok
+      && sys::napi_create_int32(env, hi, &mut out[4]) == sys::Status::napi_ok;
+    if !ok {
+      return Err(Error::from_reason("napi could not create the dispatch arguments"));
+    }
+    out[0] = <Self as ToNapiValue>::to_napi_value(env, self)?;
+    Ok(out)
+  }
+
+  pub(crate) fn url_str(&self) -> &str {
+    self.parts.uri.path_and_query().map_or("/", |p| p.as_str())
+  }
+
   pub(crate) fn with_encrypted(mut self, encrypted: bool) -> Self {
     self.encrypted = encrypted;
     self
@@ -343,7 +424,7 @@ impl Request {
   /// Path plus query, as Node's `req.url`.
   #[napi(getter, catch_unwind)]
   pub fn url(&self) -> &str {
-    self.parts.uri.path_and_query().map_or("/", |p| p.as_str())
+    self.url_str()
   }
 
   #[napi(getter, catch_unwind)]
@@ -603,7 +684,14 @@ mod tests {
     Uri,
   };
 
-  use super::RequestParts;
+  use super::{name_bits, RequestParts};
+
+  /// Pinned against `nameHash` in `lib/request.js` (FNV-1a: host = 2952701295, cookie = 2007449791).
+  #[test]
+  fn name_bits_match_the_js_hash() {
+    assert_eq!(name_bits("host"), 1 << 47 | 1 << 43);
+    assert_eq!(name_bits("cookie"), 1 << 63 | 1 << 29);
+  }
 
   #[test]
   fn owned_parts_release_backing_slab_and_preserve_headers() {

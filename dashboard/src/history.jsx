@@ -7,6 +7,8 @@ const M = { l: 44, r: 44, t: 16, b: 52 }
 const SERIES_ORDER = [
   'hello',
   'routes-1000',
+  'hello-pure',
+  'routes-pure',
   'realistic-stack',
   'static-br',
   'static-gzip',
@@ -23,6 +25,8 @@ const SERIES_ORDER = [
 const SERIES_META = {
   hello: { name: 'hello', color: 'var(--s-hello)' },
   'routes-1000': { name: 'routes-1000', color: 'var(--s-routes)' },
+  'hello-pure': { name: 'hello-pure', color: 'var(--s-hello)' },
+  'routes-pure': { name: 'routes-pure', color: 'var(--s-routes)' },
   'realistic-stack': { name: 'realistic-stack', color: 'var(--s-stack)' },
   'static-br': { name: 'static-br', color: 'var(--s-br)' },
   'static-gzip': { name: 'static-gzip', color: 'var(--s-gzip)' },

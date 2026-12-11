@@ -41,7 +41,7 @@ use crate::{
   },
   panic,
   raw_stream::{self, Prefixed, StreamHandoff},
-  request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
+  request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody, DISPATCH_STRIDE},
   stream::{self, ChanBody},
   tls::{self, TlsSpec},
   upgrade::{self, UpgradeFn},
@@ -64,13 +64,16 @@ pub(crate) type Notify = ThreadsafeFunction<(), (), (), Status, false>;
 struct Handler {
   js: BatchFn,
   queue: Arc<AsyncQueue<Request>>,
+  /// RX-27: the batch is a flat array (`DISPATCH_STRIDE` values per request) instead of an array of handles.
+  flat: bool,
 }
 
 impl Handler {
-  fn new(js: BatchFn) -> Self {
+  fn new(js: BatchFn, flat: bool) -> Self {
     Self {
       js,
       queue: Default::default(),
+      flat,
     }
   }
 
@@ -79,9 +82,10 @@ impl Handler {
     if !self.queue.push(request) {
       return Status::Ok;
     }
-    let status = self
-      .js
-      .call(Batch(self.queue.clone()), ThreadsafeFunctionCallMode::NonBlocking);
+    let status = self.js.call(
+      Batch(self.queue.clone(), self.flat),
+      ThreadsafeFunctionCallMode::NonBlocking,
+    );
     if status != Status::Ok {
       drop(self.queue.reset());
     }
@@ -90,11 +94,42 @@ impl Handler {
 }
 
 /// The queue as the JS entry sees it: taken when the TSFN callback converts the argument, on the V8 thread.
-pub struct Batch(Arc<AsyncQueue<Request>>);
+pub struct Batch(Arc<AsyncQueue<Request>>, bool);
 
 impl ToNapiValue for Batch {
   unsafe fn to_napi_value(env: sys::napi_env, batch: Self) -> Result<sys::napi_value> {
-    Vec::<Request>::to_napi_value(env, take_batch(&batch.0))
+    batch_value(env, take_batch(&batch.0), batch.1)
+  }
+}
+
+/// The JS value of a batch: an array of handles, or (`flat`) an array holding `DISPATCH_STRIDE` values per request.
+///
+/// # Safety
+/// `env` must be the live env of the V8 thread, inside a handle scope (a `ToNapiValue` call or a napi method).
+unsafe fn batch_value(env: sys::napi_env, requests: Vec<Request>, flat: bool) -> Result<sys::napi_value> {
+  if !flat {
+    return Vec::<Request>::to_napi_value(env, requests);
+  }
+  let mut array = std::ptr::null_mut();
+  if sys::napi_create_array_with_length(env, requests.len() * DISPATCH_STRIDE, &mut array) != sys::Status::napi_ok {
+    return Err(Error::from_reason("napi could not create the batch"));
+  }
+  for (i, request) in requests.into_iter().enumerate() {
+    for (j, value) in request.into_dispatch_values(env)?.into_iter().enumerate() {
+      if sys::napi_set_element(env, array, (i * DISPATCH_STRIDE + j) as u32, value) != sys::Status::napi_ok {
+        return Err(Error::from_reason("napi could not fill the batch"));
+      }
+    }
+  }
+  Ok(array)
+}
+
+/// What `BatchQueue.take` returns: the batch, converted to JS by `batch_value`.
+pub struct Taken(Vec<Request>, bool);
+
+impl ToNapiValue for Taken {
+  unsafe fn to_napi_value(env: sys::napi_env, taken: Self) -> Result<sys::napi_value> {
+    batch_value(env, taken.0, taken.1)
   }
 }
 
@@ -112,13 +147,14 @@ fn take_batch(queue: &AsyncQueue<Request>) -> Vec<Request> {
 #[napi]
 pub struct BatchQueue {
   queue: Arc<AsyncQueue<Request>>,
+  flat: bool,
 }
 
 #[napi]
 impl BatchQueue {
-  #[napi(catch_unwind)]
-  pub fn take(&self) -> Vec<Request> {
-    take_batch(&self.queue)
+  #[napi(catch_unwind, ts_return_type = "any[]")]
+  pub fn take(&self) -> Taken {
+    Taken(take_batch(&self.queue), self.flat)
   }
 }
 
@@ -310,24 +346,24 @@ impl RustServer {
       .or_default()
       .insert(to_matchit(&path), idx)
       .map_err(|e| Error::from_reason(e.to_string()))?;
-    Ok(self.push_handler(handler))
+    Ok(self.push_handler(handler, false))
   }
 
   /// Handler for every request no route matched (the Express shim's single entry point).
-  #[napi(catch_unwind, ts_args_type = "handler: (batch: Request[]) => void")]
+  #[napi(catch_unwind, ts_args_type = "handler: (batch: any[]) => void")]
   pub fn set_fallback(&mut self, handler: BatchFn) -> Result<BatchQueue> {
     if self.shared.is_some() {
       return Err(Error::from_reason("setFallback after listen"));
     }
     self.fallback = Some(self.handlers.len());
-    Ok(self.push_handler(handler))
+    Ok(self.push_handler(handler, true))
   }
 
-  fn push_handler(&mut self, js: BatchFn) -> BatchQueue {
-    let handler = Handler::new(js);
+  fn push_handler(&mut self, js: BatchFn, flat: bool) -> BatchQueue {
+    let handler = Handler::new(js, flat);
     let queue = handler.queue.clone();
     self.handlers.push(handler);
-    BatchQueue { queue }
+    BatchQueue { queue, flat }
   }
 
   /// Registers the shared weak abort handler notified with the watched request id on disconnect.

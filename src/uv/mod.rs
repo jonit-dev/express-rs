@@ -62,7 +62,7 @@ use crate::{
   },
   panic,
   raw_stream::StreamHandoff,
-  request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody},
+  request::{AbortGuard, AbortNotify, AbortSlot, Outcome, Reply, Request, RequestBody, DISPATCH_STRIDE},
   server::{
     bind, build, build_parts, guarded, left, plain, run_stages, runtime, stream_or_handoff, ListenInfo, Native, Notify,
     ResBody, StreamFlags, JS_DISPATCHES,
@@ -267,15 +267,15 @@ impl Server {
     unsafe {
       let mut scope = ptr::null_mut();
       sys::napi_open_handle_scope(env, &mut scope);
-      let (mut arg, mut func, mut recv) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-      let ok = <Request as ToNapiValue>::to_napi_value(env, request)
-        .map(|v| arg = v)
-        .is_ok()
+      // RX-27: the method code, the url and the header-name bloom ride along as arguments (no getter calls).
+      // The upgrade entry (RX-18) takes the same arguments.
+      let (mut args, mut func, mut recv) = ([ptr::null_mut(); DISPATCH_STRIDE], ptr::null_mut(), ptr::null_mut());
+      let ok = request.into_dispatch_values(env).map(|v| args = v).is_ok()
         && sys::napi_get_reference_value(env, handler, &mut func) == sys::Status::napi_ok
         && sys::napi_get_global(env, &mut recv) == sys::Status::napi_ok;
       if ok {
         let mut out: napi_value = ptr::null_mut();
-        let st = sys::napi_make_callback(env, self.ctx, recv, func, 1, &arg, &mut out);
+        let st = sys::napi_make_callback(env, self.ctx, recv, func, DISPATCH_STRIDE, args.as_ptr(), &mut out);
         if st == sys::Status::napi_pending_exception {
           let mut err = ptr::null_mut();
           sys::napi_get_and_clear_last_exception(env, &mut err);

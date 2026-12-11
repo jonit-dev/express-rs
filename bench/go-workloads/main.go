@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -133,6 +134,21 @@ func buildWorkload(name string) (http.Handler, bool) {
 	case "hello":
 		mux.HandleFunc("GET /users/{id}", handleHello)
 		return mux, true
+	case "hello-pure":
+		mux.HandleFunc("GET /users/{id}", handleHelloPure)
+		return mux, true
+	case "routes-pure":
+		for i := range 1000 {
+			route := i
+			mux.HandleFunc("GET /r"+strconv.Itoa(route)+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, http.StatusOK, struct {
+					Route int     `json:"route"`
+					ID    string  `json:"id"`
+					N     float64 `json:"n"`
+				}{Route: route, ID: r.PathValue("id"), N: rand.Float64()})
+			})
+		}
+		return mux, true
 	case "routes-1000":
 		for i := range 1000 {
 			route := i
@@ -197,6 +213,20 @@ func handleHello(w http.ResponseWriter, r *http.Request) {
 		Q:  qPtr,
 		N:  hits.Add(1),
 	})
+}
+
+// handleHelloPure is hello with rand.Float64() as the per-request value, like the JS Math.random() route.
+func handleHelloPure(w http.ResponseWriter, r *http.Request) {
+	var qPtr *string
+	if q := r.URL.Query(); q.Has("q") {
+		val := q.Get("q")
+		qPtr = &val
+	}
+	writeJSON(w, http.StatusOK, struct {
+		ID string  `json:"id"`
+		Q  *string `json:"q,omitempty"`
+		N  float64 `json:"n"`
+	}{ID: r.PathValue("id"), Q: qPtr, N: rand.Float64()})
 }
 
 func handleRealistic(w http.ResponseWriter, r *http.Request) {
