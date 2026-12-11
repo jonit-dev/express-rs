@@ -15,5 +15,5 @@ export async function start(app) {
     const s = app.listen(0, '127.0.0.1', (err) => (err ? reject(err) : resolve(s)))
   })
   const base = `http://127.0.0.1:${server.address().port}`
-  return { base, close: () => new Promise((r) => server.close(() => r())) }
+  return { server, base, close: () => new Promise((r) => server.close(() => r())) }
 }

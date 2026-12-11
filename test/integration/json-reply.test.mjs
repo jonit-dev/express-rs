@@ -112,15 +112,16 @@ test('res.json() honours the json and etag settings and a patched res.send', asy
   }
 })
 
-// A lone express-rs check: the stock shape sets its headers without res.setHeader, any other shape goes through it.
-test('stock res.json() takes the lean path (no setHeader), a custom etag does not', { skip: isExpress }, async () => {
+// A lone express-rs check: the stock shape sets its headers without res.get, any other shape goes through it. (A patched res.set or
+// res.setHeader also leaves the lean path: see lowering-parity 'res.setHeader patched'.)
+test('stock res.json() takes the lean path (no res.get), a custom etag does not', { skip: isExpress }, async () => {
   let calls = 0
   const app = express()
   app.use((req, res, next) => {
-    const set = res.setHeader
-    res.setHeader = function (...args) {
+    const get = res.get
+    res.get = function (...args) {
       calls++
-      return set.apply(this, args)
+      return get.apply(this, args)
     }
     next()
   })

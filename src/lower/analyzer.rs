@@ -333,9 +333,10 @@ impl<'r> Compiler<'r> {
     match group {
       "params" => {
         let i = self.route_params.iter().position(|p| *p == name);
+        let i = i.ok_or("req.params field is not in the route pattern")?;
         self
           .ops
-          .push(Op::Param(i.ok_or("req.params field is not in the route pattern")? as u8));
+          .push(Op::Param(u8::try_from(i).map_err(|_| "too many route params")?));
       }
       "query" => self.ops.push(Op::Query(name.into())),
       _ => return Err("unsupported member access"),

@@ -1,6 +1,7 @@
 // RX-25 AC-1: a lowered route answers exactly like Express (status, headers, body) for many inputs, and a happy
 // request never reaches JS. Every case runs on real express@5 too (TARGET=express makes both sides the same).
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import http from 'node:http'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
@@ -524,6 +525,120 @@ test('AC-1: settings that stay lowerable still lower; a late app.set stops lower
     assert.equal(jsCalls() - j0, 1)
     assert.equal(r.body, '{\n  "id": "1"\n}')
   } finally {
+    await s.close()
+  }
+})
+
+// A fake that is already installed when listen() runs must keep the route in V8, and the reply must match Express.
+async function fakedBeforeListen(owner, name, fake, reply) {
+  const handler = new Function(`return (req, res) => res.json(${reply})`)() // closure-free source, so it would lower
+  const real = owner[name]
+  owner[name] = fake
+  try {
+    const s = await servers((app) => app.get('/g/:id', handler))
+    try {
+      const before = native.loweredCount()
+      const got = normal(await call(s.rs.base, 'GET', '/g/1'), 'g')
+      const want = normal(await call(s.ex.base, 'GET', '/g/1'), 'g')
+      assert.deepEqual(got, want)
+      assert.equal(native.loweredCount(), before)
+    } finally {
+      await s.close()
+    }
+  } finally {
+    owner[name] = real
+  }
+}
+
+test('AC-1: a fake Date.now installed before listen() keeps the route in V8', { skip: isExpress }, async () => {
+  // A plain function prints its own source, not "[native code]": the identity check alone would not see this at load.
+  await fakedBeforeListen(Date, 'now', () => 1234, '{ n: Date.now() }')
+})
+
+test('AC-1: a fake Math.random installed before listen() keeps the route in V8', { skip: isExpress }, async () => {
+  await fakedBeforeListen(Math, 'random', () => 0.5, '{ n: Math.random() }')
+})
+
+test('AC-1: a fake installed before express-rs loads (test-runner preload) keeps the route in V8', {
+  skip: isExpress,
+}, () => {
+  const script = `
+    Date.now = () => 1234
+    const express = require(${JSON.stringify(require.resolve('../..'))})
+    const native = require(${JSON.stringify(require.resolve('../../index.js'))})
+    const app = express()
+    app.get('/g/:id', (req, res) => res.json({ n: Date.now() }))
+    const s = app.listen(0, async () => {
+      const r = await fetch('http://127.0.0.1:' + s.address().port + '/g/1')
+      console.log(JSON.stringify([await r.text(), native.loweredCount()]))
+      s.close()
+    })`
+  const out = execFileSync(process.execPath, ['-e', script], { encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(out), ['{"n":1234}', 0])
+})
+
+test('AC-1: a patched JSON.stringify keeps the route in V8', { skip: isExpress }, async () => {
+  const real = JSON.stringify
+  const sorted = (v, r, sp) =>
+    real(
+      v,
+      r ??
+        ((k, x) =>
+          x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x),
+      sp,
+    )
+  await fakedBeforeListen(JSON, 'stringify', sorted, '{ b: 1, a: 2 }')
+})
+
+test('AC-1: a native-looking bound JSON.stringify keeps the route in V8', { skip: isExpress }, async () => {
+  await fakedBeforeListen(JSON, 'stringify', JSON.stringify.bind(JSON), '{ a: 1 }')
+})
+
+test('AC-1: a replaced global JSON object keeps the route in V8', { skip: isExpress }, async () => {
+  const realJSON = globalThis.JSON
+  globalThis.JSON = Object.create(realJSON)
+  try {
+    const s = await servers((app) => app.get('/g/:id', (req, res) => res.json({ id: req.params.id })))
+    try {
+      const before = native.loweredCount()
+      await call(s.rs.base, 'GET', '/g/1')
+      assert.equal(native.loweredCount(), before)
+    } finally {
+      await s.close()
+    }
+  } finally {
+    globalThis.JSON = realJSON
+  }
+})
+
+test("AC-1: a 'request' listener (socket.io pattern) turns lowering off", { skip: isExpress }, async () => {
+  const app = express()
+  app.get('/:id', (req, res) => res.json({ id: req.params.id }))
+  const s = await start(app)
+  try {
+    const before = native.loweredCount()
+    const seen = []
+    s.server.on('request', (req) => seen.push(req.url))
+    const r = await call(s.base, 'GET', '/socket.io/?EIO=4')
+    assert.equal(native.loweredCount(), before)
+    assert.deepEqual(seen, ['/socket.io/?EIO=4'])
+    assert.equal(r.status, 200)
+  } finally {
+    await s.close()
+  }
+})
+
+test('AC-1 known limit: a Math.random mock installed after listen() is not observed', { skip: isExpress }, async () => {
+  const s = await servers((app) => app.get('/g/:id', (req, res) => res.json({ n: Math.random() })))
+  const real = Math.random
+  try {
+    Math.random = () => 0.5
+    const before = native.loweredCount()
+    const r = await call(s.rs.base, 'GET', '/g/1')
+    assert.equal(native.loweredCount() - before, 1) // Rust answered; the fake did not run
+    assert.notEqual(JSON.parse(r.body).n, 0.5)
+  } finally {
+    Math.random = real
     await s.close()
   }
 })
