@@ -1,6 +1,7 @@
 // RX-08 AC-6 / RX-24 AC-1: hold N idle SSE streams on one server process for HOLD seconds; record RSS, CPU & heartbeats.
 // Usage: node bench/sse-hold.mjs [go|express-rs|express|fulmine ...]
-// Env: N (10000), HOLD (60), HEARTBEAT_MS (15000), LANE (auto|uv|tokio), EXPRESS_RS_DIR, RESULT_JSON.
+// Env: N (10000), HOLD (60), HEARTBEAT_MS (15000), LANE (auto|uv|tokio), MODE (sse|ws), EXPRESS_RS_DIR, RESULT_JSON.
+// MODE=ws holds N idle WebSocket connections (`ws` on the JS targets, gorilla/websocket on go; no fulmine).
 // The server runs in a child process, so its numbers do not include the client sockets.
 import { execFileSync, fork, spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -17,8 +18,13 @@ const HOLD = Number(process.env.HOLD ?? 60)
 const HEARTBEAT_MS = Number(process.env.HEARTBEAT_MS ?? 15000)
 const MiB = 1024 * 1024
 const LOCAL_ADDRS = ['127.0.0.2', '127.0.0.3', '127.0.0.4', '127.0.0.5']
-const OPEN_TOKEN = Buffer.from(': open\n\n')
-const PING_TOKEN = Buffer.from(': ping\n\n')
+const WS = process.env.MODE === 'ws'
+// SSE: comment events. WS: unmasked server text frames (0x81, length, payload) with the same two payloads.
+const OPEN_TOKEN = WS ? Buffer.from('\x81\x04open', 'latin1') : Buffer.from(': open\n\n')
+const PING_TOKEN = WS ? Buffer.from('\x81\x04ping', 'latin1') : Buffer.from(': ping\n\n')
+const CLIENT_REQUEST = WS
+  ? 'GET /ws HTTP/1.1\r\nhost: x\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n\r\n'
+  : 'GET /sse HTTP/1.1\r\nhost: x\r\n\r\n'
 const TERM_CHUNK = Buffer.from('\r\n0\r\n\r\n')
 const TERM_HEAD = Buffer.from('0\r\n\r\n')
 
@@ -32,6 +38,7 @@ function serveJsTarget(target) {
   const rsDir = process.env.EXPRESS_RS_DIR ?? fileURLToPath(new URL('..', import.meta.url))
   const mod = { express: 'express', fulmine: 'fulmine.js', 'express-rs': `${rsDir}/lib/express.js` }[target]
   if (!mod) throw new Error(`Unknown JS target: ${target}`)
+  if (WS && target === 'fulmine') throw new Error('fulmine has no WebSocket upgrade path')
   const express = require(mod)
   // The usual SSE shape: the app keeps each client and forgets it on close.
   const clients = new Set()
@@ -54,12 +61,28 @@ function serveJsTarget(target) {
     }, HEARTBEAT_MS).unref()
   }
   const server = app.listen(0, '127.0.0.1', () => process.send({ port: server.address().port }))
+  if (WS) serveWebSockets(server)
   process.on('message', (m) => {
     if (m !== 'mem') return
     globalThis.gc?.()
     const { rss, heapUsed } = process.memoryUsage()
     process.send({ rss, heapUsed })
   })
+}
+
+// The usual `ws` shape: one WebSocketServer on the HTTP server, one shared heartbeat timer over its clients.
+function serveWebSockets(server) {
+  const { WebSocketServer } = require('ws')
+  const wss = new WebSocketServer({ server })
+  wss.on('connection', (ws) => {
+    ws.on('error', () => {})
+    ws.send('open')
+  })
+  if (HEARTBEAT_MS > 0) {
+    setInterval(() => {
+      for (const ws of wss.clients) ws.send('ping')
+    }, HEARTBEAT_MS).unref()
+  }
 }
 
 async function main() {
@@ -93,7 +116,7 @@ function printHeader(targets) {
     : ''
   const laneNote = process.env.LANE && targets.includes('express-rs') ? `, LANE=${process.env.LANE}` : ''
   console.log(
-    `N=${N} idle SSE streams, held ${HOLD} s, heartbeat ${HEARTBEAT_MS} ms, one server process (Node ${process.version}${goVer}${laneNote})\n`,
+    `N=${N} idle ${WS ? 'WebSocket connections' : 'SSE streams'}, held ${HOLD} s, heartbeat ${HEARTBEAT_MS} ms, one server process (Node ${process.version}${goVer}${laneNote})\n`,
   )
   console.log(
     '| Target | streams after ramp | streams still open after hold | server RSS idle → held (MiB) | KiB/stream | server CPU (s) | heartbeats (min/avg/total) | hb p99 lag (ms) | JS heap (MiB) |',
@@ -333,7 +356,7 @@ function openStream(port, idx, socks, hbCounts, lastPingMs, lags) {
   return new Promise((resolve, reject) => {
     const opts = { port, host: '127.0.0.1' }
     if (N > 20000) opts.localAddress = LOCAL_ADDRS[idx % LOCAL_ADDRS.length]
-    const s = net.connect(opts, () => s.write('GET /sse HTTP/1.1\r\nhost: x\r\n\r\n'))
+    const s = net.connect(opts, () => s.write(CLIENT_REQUEST))
     socks[idx] = s
     let settled = false
     let openMatch = 0

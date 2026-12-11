@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 var (
@@ -70,6 +72,47 @@ func sseHandler(heartbeatInterval time.Duration) http.HandlerFunc {
 	}
 }
 
+// wsHandler is the usual gorilla/websocket shape (its chat example): the handler goroutine reads, a second goroutine
+// writes. Defaults everywhere: no compression, default buffer sizes. RX-24 AC-4.
+func wsHandler(heartbeatInterval time.Duration) http.HandlerFunc {
+	upgrader := websocket.Upgrader{}
+	return func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if err := conn.WriteMessage(websocket.TextMessage, []byte("open")); err != nil {
+			return
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+		if heartbeatInterval <= 0 {
+			<-done
+			return
+		}
+		ticker := time.NewTicker(heartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if err := conn.WriteMessage(websocket.TextMessage, []byte("ping")); err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
 func main() {
 	heartbeatInterval := parseHeartbeatMs()
 	port := os.Getenv("PORT")
@@ -87,6 +130,7 @@ func main() {
 	handler := sseHandler(heartbeatInterval)
 	mux.HandleFunc("/sse", handler)
 	mux.HandleFunc("/events", handler)
+	mux.HandleFunc("/ws", wsHandler(heartbeatInterval))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
