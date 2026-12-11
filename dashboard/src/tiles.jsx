@@ -1,5 +1,6 @@
 import { WorkloadCard } from './bars.jsx'
 import {
+  allTargets,
   concurrencyLabel,
   fmtInt,
   fmtMb,
@@ -243,8 +244,9 @@ export function CompatTile({ run }) {
 export function ErrorsTile({ runs }) {
   const valid = runs.filter(Boolean)
   if (!valid.length) return null
-  const sum = (side) => valid.flatMap((run) => run.workloads ?? []).reduce((n, w) => n + (w[side]?.errors ?? 0), 0)
-  const has = (side) => valid.some((run) => (run.workloads ?? []).some((w) => w[side] != null))
+  const all = valid.flatMap(allTargets)
+  const sum = (side) => all.reduce((n, w) => n + (w[side]?.errors ?? 0), 0)
+  const has = (side) => all.some((w) => w[side] != null)
   const [e, r, f, g] = ['express', 'expressRs', 'fulmine', 'go'].map((s) => (has(s) ? sum(s) : null))
   return (
     <article className="card tile">

@@ -1,6 +1,6 @@
 // Production focus model: turns the selected run plus the weights in relevance.js into ranked rows,
 // a "Fix next" list and an "Already winning" list. Pure functions, no React.
-import { BASELINE_LABELS, fmtInt, friendlyName, metricOf, rssOf, speedupVs } from './data.js'
+import { allTargets, BASELINE_LABELS, fmtInt, friendlyName, metricOf, rssOf, speedupVs, workerRows } from './data.js'
 import { RELEVANCE, relevanceOf } from './relevance.js'
 
 const SIDES = ['express', 'expressRs', 'fulmine', 'go']
@@ -42,15 +42,15 @@ function workloadRows(runs) {
   )
 }
 
-function equalCoreRow(key, eq, run) {
-  if (!eq) return []
+function equalCoreRow({ key, name, eq }, run) {
   const vals = {
     express: null,
     expressRs: eq.expressRsRpsPerGib,
     fulmine: eq.fulmineRpsPerGib,
     go: eq.goRpsPerGib ?? null,
   }
-  return [{ key, run, vals }]
+  const alsoVals = { express: null, expressRs: eq.expressRs?.rps, fulmine: eq.fulmineCluster?.rps, go: eq.go?.rps }
+  return { key, run, vals, alsoVals, label: `equal-core ${name} (${eq.cores} cores)` }
 }
 
 function sseRow(run) {
@@ -90,11 +90,11 @@ function compatRow(run) {
 }
 
 function errorsRow(run, others) {
-  const all = [run, ...others].filter(Boolean)
-  const sum = (s) => all.flatMap((r) => r.workloads ?? []).reduce((n, w) => n + (w[s]?.errors ?? 0), 0)
+  const all = [run, ...others].flatMap(allTargets)
+  const sum = (s) => all.reduce((n, w) => n + (w[s]?.errors ?? 0), 0)
+  const ran = (s) => all.some((w) => w[s] != null)
+  if (!ran('expressRs')) return []
   const rs = sum('expressRs')
-  if (!all.some((r) => (r.workloads ?? []).some((w) => w.expressRs != null))) return []
-  const ran = (s) => all.some((r) => (r.workloads ?? []).some((w) => w[s] != null))
   const peers = ['express', 'fulmine', 'go']
     .map((s) => `${BASELINE_LABELS[s]} ${ran(s) ? fmtInt(sum(s)) : 'not run'}`)
     .join(' · ')
@@ -187,8 +187,7 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
   const shown = [run, bridge, tls].filter(Boolean)
   const raw = [
     ...workloadRows(shown),
-    ...equalCoreRow('equal-core', run?.equalCore, run),
-    ...equalCoreRow('equal-core-hello', run?.equalCoreHello, run),
+    ...workerRows(run).map((row) => equalCoreRow(row, run)),
     ...sseRow(run),
     ...memoryRow(run),
     ...compatRow(compat),

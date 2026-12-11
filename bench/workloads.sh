@@ -3,7 +3,7 @@
 # Usage: bench/workloads.sh [workload ...]   (default: all)
 #   workloads: hello routes-1000 hello-pure routes-pure realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install equal-core
 #   (static-br runs a br and a gzip row; dynamic-gzip / dynamic-br compress a fresh ~22 KB body per request, no cache; json-post runs @1c, @4c and the equal-core row; hello adds equal-core-hello)
-#   (equal-core alone runs only the two equal-core rows, json-post and hello)
+#   (equal-core alone runs the worker rows for json-post, hello and realistic-stack)
 #   Equal-core rows (RX-28): fulmine `cluster: N` and express-rs `{ workers: N }` on the same N cores. Every other row
 #   runs every target as one process (no cluster, no workers).
 # Env: CONNS (100), DUR (10), RUNS (3), PORT, CORES (4, the json-post@Nc and equal-core size),
@@ -98,8 +98,11 @@ want routes-1000 && row routes-1000 routes-1000 - - "${TARGETS[@]}" -- "$BASE/r9
 # Closure-free twins of hello / routes-1000 (Math.random() per request): route lowering can apply on express-rs.
 want hello-pure && row hello-pure hello-pure - - "${TARGETS[@]}" -- "$BASE/users/42?q=x"
 want routes-pure && row routes-pure routes-pure - - "${TARGETS[@]}" -- "$BASE/r987/42"
-want realistic-stack && row realistic-stack realistic-stack - - "${TARGETS[@]}" -- \
-  -H cookie:sid=abc -H origin:https://app.example "$BASE/api/items/7"
+STACK=(-H cookie:sid=abc -H origin:https://app.example "$BASE/api/items/7")
+want realistic-stack && row realistic-stack realistic-stack - - "${TARGETS[@]}" -- "${STACK[@]}"
+if want realistic-stack || want equal-core; then
+  row equal-core-realistic-stack realistic-stack "$(cpus 0 "$CORES")" "$CORES" fulmine express-rs go -- "${STACK[@]}"
+fi
 if want static-br; then
   row static-br static-br - - "${TARGETS[@]}" -- -H accept-encoding:br "$BASE/app.css"
   row static-gzip static-br - - "${TARGETS[@]}" -- -H accept-encoding:gzip "$BASE/app.css"
@@ -184,22 +187,25 @@ function equalCoreRow(key, r) {
   const goRatio = record.goRpsPerGib ? record.expressRsRpsPerGib / record.goRpsPerGib : null
   record.pass = ratio >= 1 && r['express-rs'].errors === 0 && r.fulmine.errors === 0 && (r.go?.errors ?? 0) === 0
   const [rs, fu, go] = [r['express-rs'], r.fulmine, r.go]
-  const name = key === 'equal-core' ? 'equal-core json-post' : 'equal-core hello'
+  const name = key === 'equal-core' ? 'equal-core json-post' : key.replace('equal-core-', 'equal-core ')
   const line = `| ${name} (${cores}c, express-rs workers=${cores} vs fulmine cluster=${cores}; vs fulmine = RPS per GiB RSS) | - / ${Math.round(rs.rps)} / ${Math.round(fu.rps)} / ${num(go, (s) => Math.round(s.rps))} | - / ${rs.p99Ms.toFixed(1)} / ${fu.p99Ms.toFixed(1)} / ${num(go, (s) => s.p99Ms.toFixed(1))} | - / ${rs.rssMb.toFixed(0)} / ${fu.rssMb.toFixed(0)} / ${num(go, (s) => s.rssMb.toFixed(0))} | - | ${x(ratio)} (${Math.round(record.expressRsRpsPerGib)} vs ${Math.round(record.fulmineRpsPerGib)}) | ${x(goRatio)}${record.goRpsPerGib ? ` (${Math.round(record.expressRsRpsPerGib)} vs ${Math.round(record.goRpsPerGib)})` : ''} | vs fulmine >=1.00x | ${record.pass ? 'pass' : 'FAIL'} |`
   return { line, record }
 }
 const table = []
 const results = []
-let equalCore = null
-let equalCoreHello = null
+const workerRows = {}
+const workerKeys = {
+  'equal-core': 'equalCore',
+  'equal-core-hello': 'equalCoreHello',
+  'equal-core-realistic-stack': 'equalCoreStack',
+}
 
 for (const key of rows) {
   const r = Object.fromEntries(Object.keys(keys).map((t) => [t, stat(key, t)]))
-  if (key === 'equal-core' || key === 'equal-core-hello') {
+  if (workerKeys[key]) {
     const eq = equalCoreRow(key, r)
     table.push(eq.line)
-    if (key === 'equal-core') equalCore = eq.record
-    else equalCoreHello = eq.record // its own key: the dashboard's equalCore card reads json-post only
+    workerRows[workerKeys[key]] = eq.record
     continue
   }
   const g = goals[key]
@@ -239,8 +245,7 @@ if (table.length) {
       oha: { connections: +conns, durationSec: +dur, runs: +runs, flags: `-c ${conns} -z ${dur}s -w`, aggregate: 'median' },
       lane: process.env.LANE,
       workloads: results,
-      ...(equalCore && { equalCore }),
-      ...(equalCoreHello && { equalCoreHello }),
+      ...workerRows,
       ...(sse && { sse }),
     })
   }

@@ -957,3 +957,69 @@ Tokio and client CPUs, realistic-stack, oha -q 30000 -c 100 -z 120s after
 Peak samples 222.7 → 155.9 MiB. The final window was 31% lower. The rising
 candidate RSS shows why the shorter dashboard reading cannot size a pod.
 One two-minute pair cannot establish hours-long growth or a stable plateau.
+
+## RX-45 — Mixed middleware and four workers (2026-12-11)
+
+Runtime ffcc8a7, Node 24.22.1, oha -c 100 -z 8s -w after -c 50 -z 2s,
+three interleaved rounds. The same GET /api/items/7 uses a session cookie,
+Origin, Helmet, CORS, cookie parsing, a JSON middleware layer, Morgan to a sink
+and a freshly serialized 40-item response. No database, external log service
+or request body. Go used the same repository binary built on Ryzen.
+[AMD Ryzen 9 5900X](../bench/results/20261211-233153-workloads-ffcc8a7.json)
+load 14.1 and [Intel i7-1360P](../bench/results/20261211-233206-workloads-ffcc8a7.json)
+load 8.0. All reported error counts were zero.
+
+The ordinary comparison uses unrestricted processes. The equal-core comparison
+pins servers to CPUs 0–3 and client to 4–7 on Ryzen. On Intel, the harness
+selects server CPUs 0,2,4,6 and client 8–11 using the first thread per core
+from lscpu. It uses four express-rs isolates,
+Fulmine cluster size four and Go GOMAXPROCS=4. RSS is summed over the server
+session after each timed run. No container memory cap was applied.
+
+| Host | Configuration | express-rs req/s | Fulmine req/s | Go req/s | vs Fulmine | vs Go |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Ryzen | Ordinary | 25,342 | 22,038 | 70,976 | 1.15× | 0.36× |
+| Ryzen | Four cores | 47,073 | 92,233 | 84,486 | 0.51× | 0.56× |
+| Intel | Ordinary | 43,297 | 50,379 | 87,728 | 0.86× | 0.49× |
+| Intel | Four cores | 79,718 | 134,712 | 128,135 | 0.59× | 0.62× |
+
+Four-core p99 in ms for express-rs / Fulmine / Go was 4.9 / 2.7 / 5.9 on
+Ryzen and 5.0 / 1.5 / 3.0 on Intel. RSS in MiB was 237 / 421 / 17 on Ryzen
+and 250 / 401 / 17 on Intel. Throughput per GiB reached 0.91× and 0.95×
+Fulmine respectively, and 0.04× Go on both. Neither host passed the
+equal-core efficiency target. The two rows have different CPU affinity, so
+their quotient cannot isolate the worker benefit.
+
+### Worker count at fixed affinity
+
+Temporary bench/ab.sh copy passed each numeric label as WORKERS to the
+unchanged app and sampled server RSS after the timed window. Auto lane,
+three rotating rounds of realistic-stack with oha -c 100 -z 8s after 1 s
+warm-up. Each row lists medians for one, two and four workers respectively.
+Scaling is the median of matched four-worker / one-worker ratios.
+
+| Host and server CPUs | Client | Load | req/s | p99 ms | RSS MiB | Scaling |
+| --- | --- | ---: | --- | --- | --- | ---: |
+| Ryzen 9 5900X 0–3 | 4–7 | 13.93 | 26,415 / 42,265 / 47,077 | 7.36 / 6.45 / 5.50 | 133 / 192 / 236 | 1.83× |
+| Intel i7-1360P 0–3 (two physical cores) | 4–7 | 4.91 | 40,474 / 53,115 / 50,759 | 4.20 / 3.98 / 5.21 | 136 / 174 / 236 | 1.25× |
+| Intel i7-1360P 0,2,4,6 (four physical cores) | 8–11 | 4.21 | 45,574 / 67,562 / 76,337 | 3.70 / 3.67 / 5.30 | 123 / 171 / 248 | 1.63× |
+
+On Intel, lscpu places logical CPUs 0 and 1 on one core, and 2 and 3 on
+another. The first Intel control exercises four hardware threads across two
+physical cores. This also applies to earlier Intel experiments explicitly
+using taskset 0–3. The standard equal-core suite uses the four-core layout.
+
+### Four-worker transport choice
+
+Five rotating realistic-stack pairs, WORKERS=4, oha -c 100 -z 6s after 1 s
+warm-up. Force libuv then Tokio in the existing harness. CPU layouts above.
+
+| Host and server CPUs | Load | req/s libuv → Tokio | Paired | p99 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Ryzen 9 5900X 0–3 | 13.51 | 43,016 → 48,663 | 1.174× | 5.76 → 6.83 |
+| Intel i7-1360P 0–3 | 5.16 | 50,438 → 50,993 | 1.012× | 5.46 → 6.02 |
+| Intel i7-1360P 0,2,4,6 | 6.58 | 78,087 → 67,797 | 0.873× | 5.10 → 5.03 |
+
+Keep the existing crossover. Forcing Tokio lost throughput on four distinct
+Intel cores. On Ryzen the throughput gain came with higher p99 and a noisy
+baseline (24,043–48,646 req/s). Neither result supports changing the default.

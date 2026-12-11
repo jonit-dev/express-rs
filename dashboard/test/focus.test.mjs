@@ -128,3 +128,26 @@ test('memory identifies the workload or the number of rows in the median', () =>
   assert.match(mixed.label, /2 workloads/)
   assert.equal(mixed.vals.expressRs, 139)
 })
+
+test('mixed workers keep throughput per GiB distinct from single-process RSS and count worker errors', () => {
+  const f = focus.buildFocus({
+    run: {
+      workloads: [{ key: 'realistic-stack', expressRs: side(30, 5, 125), fulmine: side(40) }],
+      equalCoreStack: {
+        cores: 2,
+        expressRs: { ...side(60, 6, 240), errors: 3 },
+        fulmineCluster: side(80, 4, 640),
+        expressRsRpsPerGib: 256,
+        fulmineRpsPerGib: 128,
+      },
+    },
+  })
+  const row = (key) => f.rows.find((r) => r.key === key)
+  assert.equal(row('equal-core-realistic-stack').vs.fulmine, 2)
+  assert.equal(row('equal-core-realistic-stack').vsAlso.fulmine, 0.75)
+  assert.ok(!f.winning.includes(row('equal-core-realistic-stack')))
+  assert.match(row('equal-core-realistic-stack').label, /2 cores/)
+  assert.equal(row('realistic-stack').vs.fulmine, 0.75)
+  assert.equal(row('memory').vals.expressRs, 125)
+  assert.equal(row('errors').gate.text, '3 errors')
+})

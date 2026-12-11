@@ -51,13 +51,23 @@ export const RELEVANCE = {
     why: 'One pinned core with CORS, body parse, validation and a JSON reply is the typical 1 vCPU API pod. It maps to cost per request.',
     caveat: 'Saturated RPS is not the SLO point. Read p99 at about 60% load too.',
   },
+  'equal-core-realistic-stack': {
+    tier: 1,
+    weight: 8,
+    metric: 'gib',
+    also: 'rps',
+    label: 'equal-core realistic-stack',
+    why: 'Compares middleware throughput per GiB across workers on the same number of pinned cores.',
+    caveat: 'RSS includes all workers. No memory cap is enforced. Compare raw throughput and p99 separately.',
+  },
   'equal-core': {
     tier: 1, // review A: tier 1 w8, review B: tier 2 w7 -> tier 1 w8 (best cost-per-request proxy)
     weight: 8,
     metric: 'gib',
+    also: 'rps',
     label: 'equal-core json-post (4 cores)',
-    why: 'Same cores, same memory: the nearest proxy for cost per request in a container with a memory limit.',
-    caveat: 'fulmine cluster mode duplicates heaps. Check against one pod of equal size.',
+    why: 'Compares JSON throughput per GiB on the same number of pinned cores.',
+    caveat: 'RSS includes all workers. No memory cap is enforced.',
   },
   memory: {
     tier: 1,
@@ -140,9 +150,10 @@ export const RELEVANCE = {
     tier: 3,
     weight: 3,
     metric: 'gib',
+    also: 'rps',
     label: 'equal-core hello (4 cores)',
     why: 'Framework overhead per core and per GiB with no middleware.',
-    caveat: 'A tiny route repeats what equal-core already says with a realistic stack.',
+    caveat: 'A small GET omits application middleware.',
   },
   'routes-1000': {
     tier: 3,
