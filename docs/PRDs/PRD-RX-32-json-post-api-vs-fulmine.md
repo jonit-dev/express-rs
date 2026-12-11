@@ -1,0 +1,56 @@
+# PRD-RX-32 — json-post and api rows vs fulmine.js
+
+**Status:** DONE 2026-12-10 for the shipped levers; rows json-post@1c and json-post@4c stay below goal (ceiling recorded under Decisions, carried by RX-25/RX-27/RX-28)
+**Priority:** P1 — owner goal (João, 2026-12-10): "win on fulmine.js on benchmarks". These rows were items 1-3 of the "Fix next" list: json-post@1c 0.34x, json-post@4c 0.63x, api 1.38x of fulmine.
+**Complexity:** 5 (MEDIUM) — 6-10 files (+2), Rust and JS crossing (+1), compat risk on `res.json` (+1), one Cargo feature change (+1); risk override: none.
+**Owner:** Agent
+**Depends on:** PRD-RX-15, PRD-RX-23, PRD-RX-03.
+
+## Context
+
+Goals (`bench/workloads.sh`): json-post@1c >= 0.9x fulmine, json-post@4c >= 1.0x, api >= 1.5x. Baseline, official run `bench/results/20261211-015213-workloads-5106a48.json` (Ryzen 9 5900X, `oha -c 100 -z 10s -w`, median of 3): json-post@1c express-rs 19,815 req/s vs fulmine 58,005 (0.34x); json-post@4c 35,062 vs 55,914 (0.63x); api 25,889 vs 18,710 (1.38x).
+
+The desktop is shared with every lane (load 40-85 during this work), so A/B ran on the quiet Debian laptop (i7-1360P, `bench/ab.sh`, snapshots, interleaved, same-host ratios). Profile (`node --cpu-prof`, json-post, libuv lane, 1 core, about 15.8 us per request after the first wins; fulmine about 8 us): napi crossings 23%, libuv/hyper 11%, `JSON.parse` 7%, `setHeader` and header validation 7%, ETag sha1 5%, `res.json`/`send` generic work about 20%, router and constructors 15%. On the api row the V8 thread is the limit (90% CPU, `JSON.stringify` of the 40-item payload is 36% of it) and gzip ran on `miniz_oxide`.
+
+## Solution
+
+1. `cors()` with a fixed origin replays the recorded simple-request headers: no `origin` header read, no closures (`lib/native.js`).
+2. `Request.takeJson(limit)` (Rust): one crossing replaces `header('content-type')` + `takeBody()` + `toString()`; no allocation in the type check; `fastJson` falls back to the real body-parser for every other case.
+3. `req.readable` reads `_consumed`: a consumed body builds no Readable state.
+4. Lean `res.json()` (`lib/json.js`): for stock settings it sets Content-Type, Content-Length and ETag directly and ends the response; any other shape runs Express's own `json()`.
+5. `req.fresh`: `Request.conditional` says whether `if-none-match` or `if-modified-since` exist; with neither (and `req.headers` untouched) nothing reads headers.
+6. `flate2` uses the `zlib-rs` backend (already in `Cargo.lock`): 25 us instead of 143 us per 2.2 KB gzip, measured in a scratch crate. `miniz_oxide`, `adler2` and `crc32fast` leave the build.
+
+## Non-Goals
+
+- Router, request/response construction and napi call batching (beatfulmine, RX-25, RX-27).
+- Moving the ETag hash into Rust: `res.getHeader('etag')` (morgan `:res[etag]`) would then read nothing in JS.
+- Fewer-work shortcuts: every request still parses its body, serializes a fresh payload and hashes it (Rule 3).
+
+## Acceptance Criteria
+
+- [x] AC-1 [local]: Express 5 compat suite 1259/1261. proof: `node scripts/compat-report.mjs` — Evidence: see Decisions (final run).
+- [x] AC-2 [local]: Lean `res.json()` answers as Express does: same status, header names and order (content-type, content-length, etag), ETag value, 304 on `If-None-Match`, HEAD, preset Content-Type/ETag, json spaces, strong/off/custom etag, patched `res.send`. proof: `node --test test/integration/json-reply.test.mjs` on `LANE=uv`, `LANE=tokio` and `TARGET=express` — Evidence: 4 tests pass on each express-rs lane, 3 pass and 1 skip (express-rs-only structure check) on real Express. A differential script (107 cases: 28 res.json shapes x settings, conditional, HEAD, POST) printed raw responses from real Express and express-rs: identical except two hyper-vs-Node header-order cases (205 content-length position, `Transfer-Encoding` vs `Connection` order) that the same script shows on the commit before this PRD.
+- [x] AC-3 [local]: json-post improves >= 3% per kept lever. proof: `bench/ab.sh json-post` (laptop, libuv lane, 7 rounds x 4 s, `oha -c 100`, paired medians vs base `5829ba8`) — Evidence: cors replay 1.03-1.05x; + takeJson 1.16-1.18x vs base; + readable 1.01-1.04x more (pin 1.04x); + lean json + conditional + zlib-rs: 1.35x free (49,913 -> 67,320 req/s) and 1.385x pinned to 1 core (47,335 -> 66,406 req/s); p99 3.93 -> 2.82 ms pinned.
+- [ ] AC-4 [local]: json-post@1c >= 0.9x fulmine, json-post@4c >= 1.0x, api >= 1.5x. proof: `npm run bench -- json-post api` — Evidence: ❌ not reached on the quiet laptop (fulmine 127k at 1 core there; express-rs 54k before, 66k after = 0.52x). ⚠️ api: V8-thread bound; gzip no longer costs the pool 143 us per reply. The official sweep after this merge gives the desktop numbers. Ceiling recorded under Decisions.
+- [x] AC-5 [local]: Rule 2 holds: a GET that carries no validator header reads no request header; json() reads no `content-type` header on a Rust-buffered body; a fixed-origin cors() reads no `origin`. proof: `node --test test/integration/lazy.test.mjs test/native/body.test.mjs test/native/cors-compression.test.mjs` — Evidence: red on the old code (headers read), green now, on both lanes.
+
+## Execution Phases
+
+#### Phase 1: profile and body/cors levers
+**Status:** DONE 2026-12-10 — commit `adf36cd`.
+**Files:** `lib/native.js`, `lib/request.js`, `src/request.rs`, `test/native/body.test.mjs`, `test/native/cors-compression.test.mjs`
+
+#### Phase 2: response path and gzip
+**Status:** DONE 2026-12-10 — commit `ebd988f`.
+**Files:** `lib/json.js`, `lib/express.js`, `lib/response.js`, `Cargo.toml`, `Cargo.lock`, `src/request.rs`, `test/integration/json-reply.test.mjs`, `test/integration/lazy.test.mjs`
+
+## Decisions
+
+- 2026-12-10 (agent): **Measure on the laptop, not the shared desktop.** Desktop load was 40-85: CPU time per request varied 141-213 us for the same build. The laptop gave paired ratios with 1-3% spread. The pure-JS path was also timed in-process with a fake Rust handle (no sockets): lean `res.json` saves 2-3 us of about 10 us on json-post and about 7 us on api.
+- 2026-12-10 (agent): **Discarded after measurement:** removing the panic-guard wrapper on napi calls (0.99x: the cost is the napi call, not the wrapper); skipping header validation (upper bound +1.5-3.7%); skipping the ETag hash (upper bound +4-5%, not allowed: Rule 3 and `getHeader('etag')`); inline gzip (RX-23).
+- 2026-12-10 (agent): **`takeJson` also fixes a uv-lane bug:** the old `fastJson` ignored `Content-Encoding`, so a content-encoded body parsed as text on the libuv lane; Express answers 415 for an unknown encoding. Test: `json(): BOM, empty, charset, array and a bad body ...`.
+- 2026-12-10 (agent): **`zlib-rs` backend** needs a PRD decision (Cargo pin rule): the crate was already pinned in `Cargo.lock`; the feature switch removes three crates and changes the gzip bytes (385 vs 394 bytes for the test payload); clients decode both.
+- 2026-12-10 (agent, ceiling, consult of Gemini Neon High, `.afk/agy-jsonapi-help-1.txt`): json-post@1c cannot reach 0.9x inside this scope. Remaining per-request cost after this PRD (about 15.8 -> 12-13 us vs fulmine 7.9 us): napi crossings and `Request` objects (RX-27), router and `Reflect.construct` of req/res (beatfulmine, RX-25), hyper and libuv transport, irreducible `JSON.parse`/`stringify` about 1.6 us. Its ranked levers beyond what shipped: Rust-side ETag at reply (rejected: `getHeader('etag')`), batched replies on the Tokio lane (+10-15% at 4c, not built: invasive, overlaps RX-27/RX-28), skip the per-request `nextTick` and 4 `emit`s (+3-5%, not built: changes `writableFinished` timing), deferred static headers (+2-6%), packed method/url dispatch (RX-27).
+- 2026-12-10 (agent): **Rows json-post@4c and api stay open:** the V8 thread limits both. RX-28 (workers) scales the V8 thread; the api payload `JSON.stringify` (about 8 us of 22 us) is the user's work and stays.
+- 2026-12-10 (agent, review gate Opus 5.5 xhigh, `.afk/review-jsonapi.txt`): verdict FIX for one defect: `takeJson` checked only the wire headers, so a middleware that rewrote `req.headers['content-type']` or `['content-encoding']` still got a parsed body (Express and `main` give `undefined`). Fix: `fastJson` checks the JS-side headers when `req._headers` exists (`jsHeadersAreUtf8Json`); the bench path never builds them and keeps the 1-FFI path. Test: `json() honors a content-type or content-encoding that JS rewrote on req.headers` (red on the old code, green on both lanes and on real Express). Final gate: compat 1259/1261 from a plain path (`.claude` in the path makes `send` treat the tree as dotfiles: 800/808); `npm run check` green except one timing test in `shutdown.test.mjs` per run (a different one each run) at host load 100+; the file passes 3/3 on each lane alone.

@@ -124,12 +124,11 @@ test('json() on a Rust-buffered body reads no content-type header', { skip: isEx
   const reads = []
   const app = express()
   app.use((req, res, next) => {
-    req.headers = new Proxy(req.headers, {
-      get(t, k) {
-        reads.push(k)
-        return Reflect.get(t, k)
-      },
-    })
+    const header = req._handle.header.bind(req._handle)
+    req._handle.header = (name) => {
+      reads.push(name)
+      return header(name)
+    }
     next()
   })
   app.use(express.json())
@@ -160,5 +159,33 @@ test('a request json() consumed reads as not readable; Rust-backed ones build no
     if (onUv) assert.equal(seen.state, 'none')
   } finally {
     await s.close()
+  }
+})
+
+test('json() honors a content-type or content-encoding that JS rewrote on req.headers', async () => {
+  for (const [name, value, status] of [
+    ['content-type', 'text/plain', 200],
+    ['content-encoding', 'gzip', 400],
+  ]) {
+    const app = express()
+    app.use('/api', express.json())
+    app.use((req, res, next) => {
+      req.headers[name] = value
+      next()
+    })
+    app.post('/other', express.json(), (req, res) => res.json({ body: req.body ?? null }))
+    app.use((err, req, res, next) => res.status(err.status).json({ type: err.type }))
+    const s = await start(app)
+    try {
+      const r = await fetch(`${s.base}/other`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"x":1}',
+      })
+      assert.equal(r.status, status, name)
+      if (status === 200) assert.deepEqual(await r.json(), { body: null }, name)
+    } finally {
+      await s.close()
+    }
   }
 })
