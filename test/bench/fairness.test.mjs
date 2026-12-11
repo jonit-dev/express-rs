@@ -19,7 +19,7 @@ const TLS_APP = path.join(ROOT, 'bench', 'tls-app.mjs')
 const GO_DIR = path.join(ROOT, 'bench', 'go-workloads')
 const PUBLIC_CSS = fs.readFileSync(path.join(ROOT, 'bench', 'public', 'app.css'))
 const TARGETS = ['express', 'express-rs', 'fulmine', 'go']
-const TLS_TARGETS = ['express', 'express-rs', 'go']
+const TLS_TARGETS = ['express', 'express-rs', 'fulmine', 'go']
 
 const children = new Set()
 let tmpDir = ''
@@ -333,6 +333,9 @@ async function testTls(target, proto) {
 for (const target of TLS_TARGETS) {
   describe(`fairness tls: ${target}`, () => {
     test('tls-h1: HTTPS/1.1 parses :id and ?q with strictly increasing n', () => testTls(target, 'h1'))
-    test('tls-h2: HTTP/2 ALPN parses :id and ?q with strictly increasing n', () => testTls(target, 'h2'))
+    // fulmine runs on uWebSockets.js, which has no HTTP/2.
+    test('tls-h2: HTTP/2 ALPN parses :id and ?q with strictly increasing n', { skip: target === 'fulmine' }, () =>
+      testTls(target, 'h2'),
+    )
   })
 }
