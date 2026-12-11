@@ -11,14 +11,23 @@ const require = createRequire(import.meta.url)
 const { WebSocket, WebSocketServer } = require('ws')
 
 test('300 WebSocket connections that open, echo and close leave no live request handle behind', async () => {
-  v8.setFlagsFromString('--expose-gc')
-  const gc = vm.runInNewContext('gc')
   const server = await new Promise((resolve) => {
     const s = express().listen(0, '127.0.0.1', () => resolve(s))
   })
   const wss = new WebSocketServer({ server })
   wss.on('connection', (ws) => ws.on('message', (m) => ws.send(m)))
   const { port } = server.address()
+  try {
+    await cycle(port, wss)
+  } finally {
+    wss.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+async function cycle(port, wss) {
+  v8.setFlagsFromString('--expose-gc')
+  const gc = vm.runInNewContext('gc')
   for (let i = 0; i < 300; i += 10) {
     await Promise.all(
       Array.from({ length: 10 }, async () => {
@@ -31,6 +40,8 @@ test('300 WebSocket connections that open, echo and close leave no live request 
       }),
     )
   }
+  // The client's close event can come before the server socket's own: wait for the server to see them all go.
+  for (let i = 0; i < 100 && wss.clients.size > 0; i++) await sleep(20)
   assert.equal(wss.clients.size, 0)
   if (!isExpress) {
     const { liveRequestCount } = require('../../index.js')
@@ -42,6 +53,4 @@ test('300 WebSocket connections that open, echo and close leave no live request 
     }
     assert.equal(live, 0, `${live} request handles still alive`)
   }
-  wss.close()
-  await new Promise((resolve) => server.close(resolve))
-})
+}

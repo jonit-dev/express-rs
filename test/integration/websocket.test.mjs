@@ -106,8 +106,10 @@ test('AC-3: a socket.io server on the express-rs server round-trips an event ove
   await io.close()
 })
 
-test('AC-3: socket.io starts on long-polling, upgrades to websocket, and keeps working', async () => {
-  const server = await listen(express())
+test('AC-3: socket.io starts on long-polling, upgrades to websocket, and keeps working (app with routes)', async () => {
+  const app = express()
+  app.get('/hello', (req, res) => res.send('hi')) // a simple route enables the libuv lane's native 404: it must stand aside
+  const server = await listen(app)
   const io = new IoServer(server)
   io.on('connection', (socket) => socket.on('double', (n, ack) => ack(n * 2)))
   const { port } = server.address()
@@ -260,6 +262,26 @@ test('terminate() on a socket whose peer reads nothing ends the connection (serv
   assert.equal(await Promise.race([drained, sleep(3000).then(() => 'stuck')]), 'drained')
   client.destroy()
   wss.close()
+})
+
+test('terminate() settles every write callback still queued behind a stalled peer', async () => {
+  const server = await listen(express())
+  const wss = new WebSocketServer({ server })
+  const connected = new Promise((resolve) => wss.once('connection', resolve))
+  const { port } = server.address()
+  const client = rawClient(port)
+  client.pause()
+  const ws = await connected
+  const block = randomBytes(MiB)
+  let settled = 0
+  for (let i = 0; i < 64; i++) ws.send(block, { binary: true }, () => settled++)
+  await sleep(300)
+  ws.terminate()
+  for (let i = 0; i < 100 && settled < 64; i++) await sleep(20)
+  assert.equal(settled, 64)
+  client.destroy()
+  wss.close()
+  await closeServer(server)
 })
 
 test('a write error after the peer half-closed still closes the server socket', async () => {

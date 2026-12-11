@@ -138,6 +138,8 @@ pub struct Server {
   handler: napi_ref,
   /// RX-18: the JS entry for upgrade requests (null until a server listener asks for them).
   upgrade: Cell<napi_ref>,
+  /// A library took over the `'request'` event (socket.io's engine.io): Tier 0 must not answer for the app.
+  bypass_tier0: Cell<bool>,
   abort_notify: RefCell<Option<Arc<AbortNotify>>>,
   lp: *mut std::ffi::c_void,
   listener: Cell<*mut Handle>,
@@ -415,8 +417,10 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
   if !server.upgrade.get().is_null() && upgrade::is_upgrade(&parts) {
     return Box::pin(serve_upgrade(server, handoff, active, parts, *peer)).await;
   }
-  if let Some(res) = server.tier0.answer(&parts) {
-    return Ok(left(res));
+  if !server.bypass_tier0.get() {
+    if let Some(res) = server.tier0.answer(&parts) {
+      return Ok(left(res));
+    }
   }
   let choice = server.native.compressor().map(|_| Compressor::choose(&parts));
   let (is_h11, req_close, head_req) = StreamFlags::from_parts(&parts);
@@ -649,6 +653,9 @@ impl UvServer {
     let Some(server) = &self.server else {
       return Ok(());
     };
+    if server.finished.get() {
+      return Ok(()); // drained: nothing would delete the reference
+    }
     let mut own = ptr::null_mut();
     // SAFETY: handler is a live function value of this env; the server deletes the reference when it finishes.
     unsafe {
@@ -660,6 +667,14 @@ impl UvServer {
       }
     }
     Ok(())
+  }
+
+  /// Another listener took the server's `'request'` event: JS must see every request (no Tier 0 answers).
+  #[napi(catch_unwind)]
+  pub fn bypass_tier0(&self) {
+    if let Some(server) = &self.server {
+      server.bypass_tier0.set(true);
+    }
   }
 
   /// A leading `cors()` layer: its preflight is answered without JS.
@@ -899,6 +914,7 @@ fn start(
       ctx,
       handler,
       upgrade: Cell::new(ptr::null_mut()),
+      bypass_tier0: Cell::new(false),
       abort_notify: RefCell::new(abort_notify),
       lp: lp.cast(),
       listener: Cell::new(ptr::null_mut()),
