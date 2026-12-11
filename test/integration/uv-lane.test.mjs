@@ -85,7 +85,7 @@ test('pipelined requests on one socket are answered in order', opts, async () =>
   const sock = net.connect(new URL(s.base).port, '127.0.0.1')
   try {
     const req = (n) => `GET /p/${n} HTTP/1.1\r\nHost: x\r\n\r\n`
-    sock.write(req(1) + req(2) + `GET /p/3 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`)
+    sock.write(`${req(1)}${req(2)}GET /p/3 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`)
     let text = ''
     for await (const chunk of sock) text += chunk
     assert.deepEqual(
