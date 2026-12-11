@@ -1,0 +1,86 @@
+{
+  "suite": "workloads",
+  "date": "2026-12-11",
+  "recordedAt": "2026-12-11T15:32:47.889Z",
+  "commit": "85658fa",
+  "dirty": false,
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "load": 13.6,
+  "node": "v22.22.0",
+  "source": "bench/workloads.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 5,
+    "runs": 2,
+    "flags": "-c 100 -z 5s -w",
+    "aggregate": "median"
+  },
+  "lane": "auto",
+  "workloads": [
+    {
+      "key": "hello-pure",
+      "name": "hello-pure",
+      "express": {
+        "rps": 10265.228041532122,
+        "p99Ms": 16.527196,
+        "rssMb": 135.38671875,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 424968.5400880726,
+        "p99Ms": 0.5605570000000001,
+        "rssMb": 72.76171875,
+        "errors": 0
+      },
+      "fulmine": {
+        "rps": 107170.79001027996,
+        "p99Ms": 1.83666,
+        "rssMb": 76.109375,
+        "errors": 0
+      },
+      "go": {
+        "rps": 228828.65955275888,
+        "p99Ms": 2.3594969999999997,
+        "rssMb": 21.27734375,
+        "errors": 0
+      },
+      "vsExpress": 41.39884066566187,
+      "vsFulmine": 3.9653392500634648,
+      "vsGo": 1.8571473560989487,
+      "pass": true
+    },
+    {
+      "key": "routes-pure",
+      "name": "routes-pure",
+      "express": {
+        "rps": 4596.684189512743,
+        "p99Ms": 28.108551,
+        "rssMb": 150.2890625,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 429970.04704824963,
+        "p99Ms": 0.543457,
+        "rssMb": 82.484375,
+        "errors": 0
+      },
+      "fulmine": {
+        "rps": 70152.99842068086,
+        "p99Ms": 2.625774,
+        "rssMb": 94.50390625,
+        "errors": 0
+      },
+      "go": {
+        "rps": 295065.76600014034,
+        "p99Ms": 2.216208,
+        "rssMb": 23.7421875,
+        "errors": 0
+      },
+      "vsExpress": 93.53917504909714,
+      "vsFulmine": 6.129033066696348,
+      "vsGo": 1.4572007213064668,
+      "pass": true
+    }
+  ]
+}
