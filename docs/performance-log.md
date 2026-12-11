@@ -833,3 +833,41 @@ row failed its 1× Fulmine target at 0.85×. Go throughput ratio was 0.49×.
 [Final bridge gate](../bench/results/20261211-230150-bridge-gate-d86fb85.json),
 Ryzen 9 5900X, load 20.0, oha -c 500 -z 30s -w, three runs. All checks
 passed at 114,631 vs 17,301 req/s (6.63× Express), zero errors and -4.8% drift.
+
+## RX-43 — Batched reply metadata (2026-12-11)
+
+119f084 vs the packed status and flags word. Both releases run Node 24.22.1.
+The ordinary synchronous reply still sends the original request handle,
+response headers and body to Rust. Only one typed array element read is
+removed. The separate specialized JSON dispatch has no such field.
+
+Intel i7-1360P, Tokio CPUs 0–3, client 4–7, load 1.35, realistic-stack,
+oha -c 100 -z 5s after 1 s warm-up, five rotating pairs. A process.hrtime.bigint
+wrapper timed flushReplies, including warm-up, divided by the native frame count
+on shutdown. Median 2.480 → 2.430 µs per response, 71.6 → 69.5 responses per
+flush. Four pairs got cheaper. One was slightly more expensive. Median throughput
+40,725 → 40,387 req/s, median within-pair ratio 1.000×, p99 4.30 → 4.53 ms.
+The sub-microsecond RX-35 target remains open for ordinary replies. These
+measurements do not cover flushJson.
+
+Uninstrumented Intel i7-1360P, oha -c 100 after 1 s warm-up, five rotating
+pairs each. Free Tokio uses client 8–11, pinned Tokio uses server 0–3 and
+client 4–7, libuv uses server 0 and client 4–7. Ratios use within-pair medians.
+
+| Workload | Duration | Load | req/s | Paired | p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| realistic-stack Tokio free | -z 8s | 4.45 | 42,931 → 42,597 | 0.999× | 4.39 → 4.49 |
+| hello Tokio pinned | -z 5s | 7.33 | 205,983 → 206,370 | 1.006× | 1.18 → 1.17 |
+| realistic-stack libuv | -z 5s | 3.50 | 27,991 → 28,190 | 1.006× | 6.03 → 6.09 |
+
+The experimental bridge gate passed on Ryzen 9 5900X, load 15.1, oha -c 500
+-z 30s -w, three runs per server. Express-rs 116,992 vs Express 17,301 req/s
+(6.76×), zero errors, -9.3% RSS drift. Keep this rejected experiment out of
+the dashboard's latest release results.
+
+Matched realistic-stack traffic on Intel i7-1360P, load 2.87, Tokio CPUs 0–3,
+client 4–7, oha -q 30000 -c 100 -z 12s after 1 s at the same rate, three
+rotating pairs. Median throughput 29,995 → 29,994 req/s, p99 2.77 → 2.47 ms,
+server RSS immediately after traffic 163.4 → 164.8 MiB. The fixed-rate p99
+improvement did not carry over to saturation. Keep the original format.
+The rebuilt release matched the 119f084 native binary byte for byte.
