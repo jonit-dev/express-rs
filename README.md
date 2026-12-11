@@ -56,6 +56,15 @@ process.on('SIGTERM', () => server.close()) // main thread: every worker stops a
 - A worker that crashes makes the main server emit `'error'`.
 - Not supported yet: TLS with `workers` (throws). Windows has no `SO_REUSEPORT`: it warns and serves from one isolate.
 
+## Sizing memory
+
+For a memory-constrained service, compare your usual startup command with
+`node --max-semi-space-size=8 server.js`. This limits one semi-space of V8's young generation
+to 8 MiB. The process also uses memory for the rest of the heap, native code and buffers.
+Smaller semi-spaces can increase collection frequency. Measure RSS, throughput and p99
+under your own traffic before adopting the setting. See the
+[Node 24 middleware measurements](docs/performance-log.md#2026-12-11--rx-39-realistic-stack-rss).
+
 ## What runs in Rust and what runs as real Express
 
 | Part                                                       | Where it runs                                                                                                     |

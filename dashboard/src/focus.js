@@ -66,7 +66,8 @@ function memoryRow(run) {
   const ws = run?.workloads ?? []
   if (!ws.length) return []
   const vals = Object.fromEntries(SIDES.map((s) => [s, median(ws.map((w) => rssOf(w[s])))]))
-  return [{ key: 'memory', run, vals }]
+  const scope = ws.length === 1 ? ws[0].key : `median of ${ws.length} workloads`
+  return [{ key: 'memory', run, vals, label: `${RELEVANCE.memory.label} (${scope})` }]
 }
 
 function compatRow(run) {
@@ -157,7 +158,7 @@ function finish(m) {
     badGate,
     loses: badGate || slowerThanFulmine,
     priority,
-    label: rel.label ?? m.name ?? m.key,
+    label: m.label ?? rel.label ?? m.name ?? m.key,
   }
 }
 

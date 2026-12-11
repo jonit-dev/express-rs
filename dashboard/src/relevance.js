@@ -63,9 +63,10 @@ export const RELEVANCE = {
     tier: 1,
     weight: 8,
     metric: 'rss',
-    label: 'Resident memory under load',
-    why: 'The memory limit sets pod size and OOM-kill risk. RSS growth is the most common production incident.',
-    caveat: 'Median RSS over the throughput rows, not a growth slope. The hours-long slope is what counts.',
+    label: 'Resident memory after load',
+    why: 'Resident memory affects how many instances fit on a host.',
+    caveat:
+      'The runner samples RSS just after traffic stops. Worker comparisons are separate. A snapshot cannot show leaks or peak memory.',
   },
   api: {
     tier: 1,

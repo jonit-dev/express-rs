@@ -484,3 +484,77 @@ Ryzen used three rounds of oha -c 100 -z 4s, client 16–23. Intel used five pai
 - Ryzen 9 5900X, load 26.16–26.70, Node 24.22.1 with --expose-gc. In five pairs of fresh processes, collect GC and sample process RSS after loading the module, listen on 32 ephemeral loopback ports with independent JSON apps, collect GC again and subtract the first reading. Median incremental RSS fell 10.41 → 3.38 MiB. Median time to listen fell 30.45 → 17.08 ms. This measures listener setup. It cannot establish a per-worker saving of 7 MiB or a long-term RSS slope.
 - The new test failed on the API-only listener before the change (one MIME call). Both lanes now pass all ten targeted static and middleware cases. The integration test varies cookies, malformed JSON, the size limit, async errors and request context across file reads. Morgan must log every response once. It also passed against Express. A separate 60-request probe per server matched Express response bodies, ETags, CSP and log statuses.
 - The release passed 1261/1261 on both compatibility lanes. Fairness maxGap was 22 ms. The bridge passed all three checks at 7.73× Express, zero errors and -0.5% RSS drift (Ryzen 9 5900X, load 22.5, oha -c 500 -z 30s -w, three runs). The dirty flag on the bridge record reflects this uncommitted listener change.
+
+## 2026-12-11 — RX-39 realistic-stack RSS
+
+Ryzen 9 5900X, Node 24.22.1, 2aa076e release, default Tokio, one process. All realistic-stack
+tests below used the stock handler, cookie and origin headers, oha -c 50 -z 2s warm-up and
+-c 100 -w for timed traffic. Load varied enough to treat absolute throughput cautiously.
+
+- The 178 MiB on the dashboard came from realistic-stack alone. The 84 MiB on the JSON run
+  combined 1c and 4c. The harness samples process-group RSS just after traffic stops.
+- Diagnostic run with --expose-gc, load 12.86–18.18, two 30 s windows in one process.
+  Sample process.memoryUsage(), v8.getHeapStatistics() and liveRequestCount() every second.
+  RSS started at 72 MiB, reached 178 MiB with 82 MiB of physical V8 heap, then 210 MiB
+  with 128 MiB of physical heap. The second window peaked at 213 MiB. After each window,
+  wait 3 s and force two collections for diagnosis. Both times live handles reached zero
+  and heapUsed fell to 8 MiB. RSS remained 207 MiB after the second collection. Collection
+  frees objects without guaranteeing that the OS gets pages back. This test cannot rule out
+  a slow leak.
+- Rejected three scratch changes. Moving header proxy traps to a shared prototype reached
+  207–210 MiB (-z 8s), splitting batches into groups of 16 reached 172–173 MiB (-z 12s),
+  and moving proxy state out of the WeakMap reached 160 MiB (-z 25s). These exploratory
+  runs overlapped other probes. None established a repeatable saving.
+- Node --max-semi-space-size=8 kept new_space at 16 MiB in a 30 s probe with
+  v8.getHeapSpaceStatistics(). RSS held at 118 MiB from second 10 through idle.
+  Diagnostic traffic and settings stay out of the dashboard.
+
+### Deployment experiment
+
+Start a fresh server for each trial with PORT, TARGET=express-rs and EXPRESS_RS_DIR set.
+Run `node bench/workloads-app.mjs realistic-stack` with either stock Node or
+`--max-semi-space-size=N` before the script name. Use the same warm-up, request headers,
+path and timed oha flags as above. Sample RSS with `ps -p "$pid" -o rss=` immediately
+after the timed window. Rotate stock/8/16, 16/stock/8, 8/16/stock. No preload or forced GC.
+Medians of three runs, all HTTP 200 and zero transport errors.
+
+| Host and flags | Semi-space MiB | RSS MiB | req/s | p99 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Ryzen 9 5900X, load 9.13–15.11, -z 10s | default | 164 | 24,214 | 9.7 |
+| same | 8 | 128 | 26,859 | 6.3 |
+| same | 16 | 153 | 26,651 | 8.5 |
+| i7-1360P, load 2.44–5.19, -z 12s | default | 165 | 41,131 | 4.9 |
+| same | 8 | 114 | 42,455 | 4.5 |
+| same | 16 | 130 | 40,690 | 4.8 |
+
+The 8 MiB runs used less RSS in every group. Throughput varied with load. On Intel the
+stock runs ranged from 19,779 to 45,286 req/s and the first 8 MiB run was 6.3% slower
+than its stock counterpart. Avoid inferring a speedup from the medians.
+
+At matched load on i7-1360P (load 4.27–5.39), oha -q 15000 -c 100 -z 10s -w,
+stock/8, 8/stock, stock/8, RSS was 147/114, 128/122, 166/122 MiB respectively.
+Median stock → 8 MiB results were 147 → 122 MiB, 14,993 → 14,995 req/s, p99
+11.9 → 11.9 ms. All requests returned 200. Sample each process right after load.
+
+[Stock comparison](../bench/results/20261211-215427-workloads-2aa076e.json), 2aa076e, Ryzen 9 5900X,
+load 12.7, oha -c 100 -z 8s -w, three interleaved trials. Express-rs, Express, Fulmine
+and Go gave 23,157 / 10,100 / 20,223 / 75,027 req/s, 8.6 / 17.5 / 9.9 / 8.9 ms p99
+and 166 / 108 / 98 / 26 MiB. All four had zero errors. The dirty flag reflects docs and
+dashboard work. The server and benchmark code match 2aa076e. Neither the difference from
+178 MiB nor the throughput change from the previous dashboard sample proves a runtime gain.
+
+### RX-37 floor recheck
+
+Ryzen 9 5900X, default Tokio, client CPUs 16–23, three rotating rounds of oha -c 100
+-z 6s, 60a6189 vs 2aa076e and Fulmine. The paired column uses the median within-round
+ratio. The Fulmine column divides the two throughput medians.
+
+| Workload | Load | Original req/s | Branch req/s | Fulmine req/s | Paired | vs Fulmine | Handoff floor |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| api | 15.12 | 46,386 | 43,776 | 20,878 | 0.944× | 2.10× | 2.29× |
+| routes-pure | 26.27 | 282,261 | 321,548 | 48,978 | 1.070× | 6.57× | 5.93× |
+| static-br | 23.78 | 318,816 | 275,527 | 13,756 | 0.896× | 20.03× | 22× |
+| static-gzip | 23.83 | 284,931 | 288,486 | 16,664 | 1.015× | 17.31× | 16× |
+
+The API and Brotli floors remain open. CPU load and the disagreement with the earlier
+Intel pairs limit confidence in the size of either regression.

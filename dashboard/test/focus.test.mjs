@@ -119,3 +119,12 @@ test('a tier 3 row below Express fails the gate and shows in Fix next; a gate fa
   assert.ok(!f.winning.some((r) => r.key === 'api'))
   assert.ok(!f.synthWins.some((r) => r.key === 'hello'))
 })
+
+test('memory identifies the workload or the number of rows in the median', () => {
+  const memory = (workloads) => focus.buildFocus({ run: { ...run, workloads } }).rows.find((r) => r.key === 'memory')
+  const stack = { key: 'realistic-stack', expressRs: side(30, 5, 178) }
+  assert.match(memory([stack]).label, /realistic-stack/)
+  const mixed = memory([stack, run.workloads[0]])
+  assert.match(mixed.label, /2 workloads/)
+  assert.equal(mixed.vals.expressRs, 139)
+})
