@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import zlib from 'node:zlib'
-import { hostLag } from './_lag.mjs'
+import { hostLag, runqueueWaitMs } from './_lag.mjs'
 import { express, isExpress, start } from './_target.mjs'
 
 const require = createRequire(import.meta.url)
@@ -20,7 +20,7 @@ function readEvents(url, headers = {}) {
         body.on('data', (c) => {
           buf += c
           for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
-            events.push({ data: buf.slice(6, i), at: performance.now() })
+            events.push({ data: buf.slice(6, i), wait: runqueueWaitMs(), at: performance.now() })
             buf = buf.slice(i + 2)
           }
         })
@@ -41,7 +41,7 @@ function sseApp(withCompression) {
     res.flushHeaders()
     for (let i = 0; i < 5; i++) {
       await sleep(100)
-      writes.push(performance.now())
+      writes.push({ at: performance.now(), wait: runqueueWaitMs() })
       res.write(`data: ${i}\n\n`)
       res.flush?.() // compression's documented SSE call; a no-op without compression
     }
@@ -67,10 +67,11 @@ for (const withCompression of [false, true]) {
         events.map((e) => e.data),
         ['0', '1', '2', '3', '4'],
       )
+      // Latency of an event minus the time this thread waited for a CPU in between (host load, not the server).
       // One late event is host noise (a busy host stalls the Rust threads, which no probe sees); a flush that waits
       // for a timer or a full buffer delays every event, so the median is bounded, plus the pause the probe saw.
-      const late = events.map((e, i) => e.at - writes[i]).sort((x, y) => x - y)
-      const pause = lag.gap(performance.timeOrigin + writes[0], performance.timeOrigin + endAt)
+      const late = events.map((e, i) => e.at - writes[i].at - (e.wait - writes[i].wait)).sort((x, y) => x - y)
+      const pause = lag.gap(performance.timeOrigin + writes[0].at, performance.timeOrigin + endAt)
       assert.ok(
         late[2] < 20 + 2 * pause,
         `median event latency ${late[2].toFixed(1)} ms (host pause ${pause.toFixed(1)} ms)`,

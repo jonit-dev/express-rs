@@ -24,15 +24,21 @@ test('/:a-:b: dash-heavy paths answer fast (no ReDoS) and match express', async 
     app.get('/c/:x', (req, res) => res.json(req.params))
     return app
   }
-  const medianMs = async (base, path) => {
-    await timed(base, path) // warm up
-    const times = []
-    for (let i = 0; i < 5; i++) {
-      const { r, ms } = await timed(base, path)
-      assert.notEqual(r.status, 431, 'the path must reach the router, not the header cap')
-      times.push(ms)
+  const sample = async (base, path, list) => {
+    const { r, ms } = await timed(base, path)
+    assert.notEqual(r.status, 431, 'the path must reach the router, not the header cap')
+    list.push(ms)
+  }
+  // Medians of 7 requests each, taken alternately: a host stall hits both paths alike.
+  const medians = async (base, path, controlPath) => {
+    const [times, controls] = [[], []]
+    await sample(base, path, [])
+    await sample(base, controlPath, []) // warm up
+    for (let i = 0; i < 7; i++) {
+      await sample(base, path, times)
+      await sample(base, controlPath, controls)
     }
-    return median(times)
+    return [median(times), median(controls)]
   }
   const s = await start(mk(express))
   const o = await start(mk(realExpress))
@@ -48,8 +54,7 @@ test('/:a-:b: dash-heavy paths answer fast (no ReDoS) and match express', async 
     // request of the same size measured in the same run (2 ms floor): a busy host slows both alike, while a
     // quadratic ReDoS at n = 10,000 takes 100 ms or more.
     for (const path of [`/${'-'.repeat(10_000)}`, `/${'a-'.repeat(5000)}b`, `/${'-'.repeat(10_000)}!`]) {
-      const control = await medianMs(s.base, `/c/${'a'.repeat(10_000)}`)
-      const ms = await medianMs(s.base, path)
+      const [ms, control] = await medians(s.base, path, `/c/${'a'.repeat(10_000)}`)
       assert.ok(
         ms < 5 * Math.max(control, 2),
         `median ${ms.toFixed(1)} ms for ${path.slice(0, 12)} (control ${control.toFixed(1)} ms)`,

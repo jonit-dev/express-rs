@@ -23,13 +23,12 @@ async function listen(app, timeouts) {
 // Connects, writes `data`, and resolves with ms from connect to the server closing the socket.
 function closedAfter(port, data) {
   return new Promise((resolve) => {
+    // t0 is taken before connect: the server counts from the accept, so a late 'connect' event on a busy host must
+    // not make the close look early.
+    const t0 = performance.now()
     const s = net.connect(port, '127.0.0.1')
-    let t0
     let got = ''
-    s.on('connect', () => {
-      t0 = performance.now()
-      s.write(data)
-    })
+    s.on('connect', () => s.write(data))
     s.on('data', (c) => {
       got += c
     })
