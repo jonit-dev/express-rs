@@ -160,6 +160,8 @@ pub struct Reply {
   pub body: Bytes,
   /// The JS `compression()` layer ran for this request: Rust compresses the reply.
   pub compress: bool,
+  /// RX-29: 0 = none, 1 = Rust adds the weak default ETag over `body`, 2 = the strong one.
+  pub etag: u8,
 }
 
 /// Owned copy of hyper's head. A live `Parts` pins the connection's 8 KiB `read_buf` (the uri and every header
@@ -606,6 +608,7 @@ impl Request {
     headers: String,
     body: Either<String, &[u8]>,
     compress: Option<bool>,
+    etag: Option<u8>,
   ) -> Result<bool> {
     let tx = self
       .reply
@@ -622,6 +625,7 @@ impl Request {
       headers,
       body,
       compress: compress.unwrap_or(false),
+      etag: etag.unwrap_or(0),
     }));
     Ok(sent.is_ok())
   }
@@ -640,6 +644,7 @@ impl Request {
       headers,
       body: Bytes::new(),
       compress: compress.unwrap_or(false),
+      etag: 0,
     };
     Ok(tx.send(Outcome::Stream(head, receiver)).is_ok())
   }
