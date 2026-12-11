@@ -128,6 +128,12 @@ function gcRow(run) {
   ]
 }
 
+export const fulmineTarget = (metric) => (metric === 'rps' ? 2 : 1)
+
+function shortfall(ratio, metric) {
+  return ratio == null ? 0 : Math.max(0, 1 - ratio / fulmineTarget(metric))
+}
+
 // ---- Finish one row: attach relevance, ratios and state.
 function finish(m) {
   const rel = relevanceOf(m.key)
@@ -140,10 +146,9 @@ function finish(m) {
   const alsoMm = state === 'ratio' && rel.also ? metricOf(rel.also) : null
   const vsAlso = alsoMm && m.alsoVals ? ratios(m.alsoVals, alsoMm.high) : null
   const belowExpress = m.rpsVsExpress != null && m.rpsVsExpress < 1
-  const gaps = [vs?.fulmine, vsAlso?.fulmine].filter((x) => x != null && x < 1).map((x) => 1 - x)
-  const slowerThanFulmine = gaps.length > 0
+  const gap = Math.max(shortfall(vs?.fulmine, rel.metric), shortfall(vsAlso?.fulmine, rel.also))
+  const belowTarget = gap > 0
   const badGate = m.gate?.level === 'bad' || belowExpress
-  const gap = slowerThanFulmine ? Math.max(...gaps) : 0
   const priority = rel.weight * (badGate ? GATE_BOOST + gap : gap)
   return {
     ...m,
@@ -153,10 +158,10 @@ function finish(m) {
     vsAlso,
     state,
     vs,
-    slowerThanFulmine,
+    belowTarget,
     belowExpress,
     badGate,
-    loses: badGate || slowerThanFulmine,
+    loses: badGate || belowTarget,
     priority,
     label: m.label ?? rel.label ?? m.name ?? m.key,
   }
@@ -209,11 +214,11 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
     .sort((a, b) => b.priority - a.priority)
   const fix = losers.slice(0, FIX_MAX)
   const winning = real
-    .filter((r) => r.vs?.fulmine >= 1 && !r.slowerThanFulmine && !r.badGate)
+    .filter((r) => r.vs?.fulmine >= 1 && !r.belowTarget && !r.badGate)
     .sort((a, b) => b.rel.weight - a.rel.weight || b.vs.fulmine - a.vs.fulmine)
   // Tier 3 wins are real numbers but not production proof: list them apart, biggest first.
   const synthWins = rows
-    .filter((r) => r.rel.tier === 3 && r.vs?.fulmine >= 1 && !r.badGate)
+    .filter((r) => r.rel.tier === 3 && r.vs?.fulmine >= 1 && !r.loses)
     .sort((a, b) => b.vs.fulmine - a.vs.fulmine)
   const sources = [
     ['workloads', run],
@@ -232,7 +237,7 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
     sources,
     counts: {
       leads: winning.length,
-      trails: real.filter((r) => r.slowerThanFulmine).length,
+      trails: real.filter((r) => r.belowTarget).length,
       gates: rows.filter((r) => r.badGate).length,
     },
   }

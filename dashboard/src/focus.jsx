@@ -1,5 +1,5 @@
 import { fmtX, hostOf, isLoaded } from './data.js'
-import { buildFocus, gapText, PEERS } from './focus.js'
+import { buildFocus, fulmineTarget, gapText, PEERS } from './focus.js'
 import { Check, Cross, Status } from './parts.jsx'
 import { NOT_MEASURED, TIERS } from './relevance.js'
 
@@ -26,9 +26,9 @@ function Capped({ items, render, noun = 'more', className }) {
 }
 
 // Above 1.00x always means express-rs is better, for RSS and p99 too (the ratio is flipped there).
-function Chip({ peer, x }) {
+function Chip({ peer, x, metric }) {
   if (x == null) return <span className="vchip vchip--na">{SHORT[peer]} not run</span>
-  const ok = x >= 1
+  const ok = x >= (peer === 'fulmine' ? fulmineTarget(metric) : 1)
   return (
     <span className={`vchip ${ok ? 'vchip--ok' : 'vchip--bad'}`}>
       {ok ? <Check /> : <Cross />}
@@ -50,13 +50,13 @@ function Standing({ r }) {
   const raw = ['express', 'expressRs', 'fulmine', 'go'].map((s) => `${s}: ${r.mm.fmt(r.vals[s])}`).join(' · ')
   return (
     <div className="fstand" title={raw}>
-      <Metric mm={r.mm} vals={r.vals} vs={r.vs} />
-      {r.vsAlso && <Metric mm={r.alsoMm} vals={r.alsoVals} vs={r.vsAlso} />}
+      <Metric metric={r.rel.metric} mm={r.mm} vals={r.vals} vs={r.vs} />
+      {r.vsAlso && <Metric metric={r.rel.also} mm={r.alsoMm} vals={r.alsoVals} vs={r.vsAlso} />}
     </div>
   )
 }
 
-function Metric({ mm, vals, vs }) {
+function Metric({ metric, mm, vals, vs }) {
   return (
     <>
       <p className="fval">
@@ -64,7 +64,7 @@ function Metric({ mm, vals, vs }) {
       </p>
       <p className="chips">
         {PEERS.map((p) => (
-          <Chip key={p} peer={p} x={vs[p]} />
+          <Chip key={p} peer={p} metric={metric} x={vs[p]} />
         ))}
       </p>
     </>
@@ -135,7 +135,7 @@ function Tier({ tier, rows }) {
 function fixLine(r) {
   if (r.belowExpress) return `${fmtX(r.rpsVsExpress)} of Express RPS: below the 1.00x gate`
   if (r.gate) return `${r.gate.text} · ${r.gate.note}`
-  const also = r.vsAlso?.fulmine < 1 ? gapText(r, 'fulmine', true) : null
+  const also = r.vsAlso?.fulmine < fulmineTarget(r.rel.also) ? gapText(r, 'fulmine', true) : null
   return [gapText(r, 'fulmine'), also].filter(Boolean).join(' · ')
 }
 
@@ -143,9 +143,9 @@ function FixNext({ items, more }) {
   return (
     <article className="card fixcard">
       <h3>Fix next</h3>
-      <p className="hint">Priority = weight x gap to fulmine. Gate failures go first.</p>
+      <p className="hint">Target 2× Fulmine RPS and parity on other metrics. Gate failures go first.</p>
       {items.length === 0 ? (
-        <Status level="ok">No tier 1-2 row trails fulmine or Express</Status>
+        <Status level="ok">No recorded tier 1–2 comparison misses its target</Status>
       ) : (
         <ol className="fixlist">
           {items.map((r, i) => (
@@ -175,7 +175,7 @@ function Winning({ items, synth }) {
   return (
     <article className="card wincard">
       <h3>Already winning</h3>
-      <p className="hint">Tier 1-2 rows where express-rs leads fulmine.</p>
+      <p className="hint">Tier 1–2 rows meeting the Fulmine targets.</p>
       {items.length === 0 ? (
         <p className="fnote">None in this run.</p>
       ) : (
@@ -237,8 +237,8 @@ function HowToRead() {
         <li>
           Weights and tiers are an editorial judgment, not a measurement. Edit <code>dashboard/src/relevance.js</code>.
         </li>
-        <li>Chips show express-rs against each peer. Above 1.00x is always better, also for RSS and p99.</li>
-        <li>Fix next ranks by weight x gap to fulmine. A row below Express (the hard gate) goes first.</li>
+        <li>Checks require 2× Fulmine RPS and parity elsewhere. Lower RSS and p99 score higher.</li>
+        <li>Fix next ranks by weight × fractional shortfall from target. Gate failures come first.</li>
         <li>Tier 3 rows are synthetic. They never lead a headline. Rows with no data show "not recorded yet".</li>
       </ul>
     </article>
@@ -278,13 +278,13 @@ export function FocusSection(props) {
             <strong>Focus first:</strong> {first.label}, {fixLine(first)}.
           </>
         ) : (
-          <strong>No tier 1-2 row trails fulmine or Express in this run.</strong>
+          <strong>No recorded tier 1–2 comparison misses its target in this run.</strong>
         )}
       </p>
       <p className="focus-counts">
         <span className="fnote">Tier 1-2 rows</span>
-        <Status level="ok">Lead fulmine: {f.counts.leads}</Status>
-        <Status level={f.counts.trails ? 'bad' : 'ok'}>Trail fulmine: {f.counts.trails}</Status>
+        <Status level="ok">On target {f.counts.leads}</Status>
+        <Status level={f.counts.trails ? 'bad' : 'ok'}>Below target {f.counts.trails}</Status>
         <Status level={f.counts.gates ? 'bad' : 'ok'}>Fail a gate, any tier: {f.counts.gates}</Status>
       </p>
       <div className="focus-grid">

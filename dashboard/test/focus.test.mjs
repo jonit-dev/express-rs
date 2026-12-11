@@ -23,7 +23,7 @@ const run = {
   cpu: 'AMD Ryzen 9 5900X 12-Core Processor',
   workloads: [
     { key: 'json-post@1c', express: side(10), expressRs: side(34), fulmine: side(100), go: side(80) },
-    { key: 'api', express: side(10), expressRs: side(138), fulmine: side(100) },
+    { key: 'api', express: side(10), expressRs: side(238), fulmine: side(100) },
     { key: 'brand-new-row', express: side(10), expressRs: side(20), fulmine: side(10) },
     { key: 'hello', express: side(80), expressRs: side(90), fulmine: side(10) },
   ],
@@ -81,7 +81,7 @@ test('realistic-stack shows RPS first and ranks by the worse of RPS and p99 gap'
   const r = f.fix.find((x) => x.key === 'realistic-stack')
   assert.equal(focus.gapText(r, 'fulmine'), '0.67x of fulmine.js RPS')
   assert.match(focus.gapText(r, 'fulmine', true), /^\+1\.0 ms p99 vs fulmine\.js$/)
-  assert.ok(Math.abs(r.priority - 10 * 0.33) < 1e-9)
+  assert.ok(Math.abs(r.priority - 10 * (1 - 0.67 / 2)) < 1e-9)
   assert.deepEqual(
     f.synthWins.map((x) => x.key),
     ['static-br'],
@@ -150,4 +150,28 @@ test('mixed workers keep throughput per GiB distinct from single-process RSS and
   assert.equal(row('realistic-stack').vs.fulmine, 0.75)
   assert.equal(row('memory').vals.expressRs, 125)
   assert.equal(row('errors').gate.text, '3 errors')
+})
+
+test('2x raw throughput is required even when worker memory efficiency leads', () => {
+  function result(rps, efficiency = 2) {
+    const expressRs = side(rps)
+    const fulmine = side(100)
+    return focus.buildFocus({
+      run: {
+        workloads: [{ key: 'realistic-stack', expressRs, fulmine }],
+        equalCoreStack: {
+          cores: 4,
+          expressRs,
+          fulmineCluster: fulmine,
+          expressRsRpsPerGib: efficiency * 100,
+          fulmineRpsPerGib: 100,
+        },
+      },
+    })
+  }
+  for (const key of ['realistic-stack', 'equal-core-realistic-stack']) {
+    assert.ok(result(199).fix.some((r) => r.key === key))
+    assert.ok(result(200).winning.some((r) => r.key === key))
+  }
+  assert.ok(result(200, 0.99).fix.some((r) => r.key === 'equal-core-realistic-stack'))
 })

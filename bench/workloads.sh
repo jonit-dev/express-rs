@@ -146,26 +146,15 @@ function stat(row, target) {
   return { rps: med(js.map((j) => j.summary.requestsPerSec)), p99Ms: med(js.map((j) => j.latencyPercentiles.p99 * 1000)), rssMb: med(rss) / MiB, errors }
 }
 
-// Goals: ratio floors (rps, higher is better) vs express (e) and fulmine (f); p99 ceiling vs express (p99e).
-// Sources: FR doc "Acceptance benchmarks" (static >=15x, JSON POST >=5x and p99 <=0.5x express, SSE RSS <=0.4x) and the
-// architecture "Realistic targets" (hello >=0.9x, 1,000 routes >=1.0x, static >=1.0x of fulmine). Rows with no
-// stated target use "not slower than fulmine" (realistic-stack) or the FR wording "competitive" (@1c: 0.9x).
-// Owner goal 2026-12-11: 2.00x fulmine where the request can leave V8 (RX-25 lowered routes, native static), and 2.00x
-// as the open target on the native-middleware rows that carry no user JS beyond res.json (api, json-post@4c). Measured
-// 2026-12-11: hello-pure 4.24x, routes-pure 6.41x, static-br 22.29x, static-gzip 15.42x, api 1.95x, json-post@4c 1.84x.
-const goals = {
-  hello: { f: 0.9 },
-  'routes-1000': { f: 1 },
-  'hello-pure': { f: 2 },
-  'routes-pure': { f: 2 },
-  'realistic-stack': { f: 1 },
-  'static-br': { e: 15, f: 2 },
-  'static-gzip': { e: 15, f: 2 },
-  api: { f: 2 },
-  'dynamic-gzip': { e: 1, f: 1 },
-  'dynamic-br': { e: 1, f: 1 },
-  'json-post@1c': { e: 5, f: 0.9, p99e: 0.5 },
-  [`json-post@${cores}c`]: { e: 5, f: 2, p99e: 0.5 },
+// Owner minimum 2026-12-11: 2x raw Fulmine RPS, including workers. Keep independent efficiency and Express gates.
+const minRps = 2
+const expressGoals = {
+  'static-br': { e: 15 },
+  'static-gzip': { e: 15 },
+  'dynamic-gzip': { e: 1 },
+  'dynamic-br': { e: 1 },
+  'json-post@1c': { e: 5, p99e: 0.5 },
+  [`json-post@${cores}c`]: { e: 5, p99e: 0.5 },
 }
 const x = (n) => (n == null ? '-' : `${n.toFixed(2)}x`)
 const num = (v, f) => (v == null ? '-' : f(v))
@@ -185,10 +174,11 @@ function equalCoreRow(key, r) {
   }
   const ratio = record.expressRsRpsPerGib / record.fulmineRpsPerGib
   const goRatio = record.goRpsPerGib ? record.expressRsRpsPerGib / record.goRpsPerGib : null
-  record.pass = ratio >= 1 && r['express-rs'].errors === 0 && r.fulmine.errors === 0 && (r.go?.errors ?? 0) === 0
+  const rawRatio = record.expressRs.rps / record.fulmineCluster.rps
+  record.pass = rawRatio >= minRps && ratio >= 1 && r['express-rs'].errors === 0 && r.fulmine.errors === 0 && (r.go?.errors ?? 0) === 0
   const [rs, fu, go] = [r['express-rs'], r.fulmine, r.go]
   const name = key === 'equal-core' ? 'equal-core json-post' : key.replace('equal-core-', 'equal-core ')
-  const line = `| ${name} (${cores}c, express-rs workers=${cores} vs fulmine cluster=${cores}; vs fulmine = RPS per GiB RSS) | - / ${Math.round(rs.rps)} / ${Math.round(fu.rps)} / ${num(go, (s) => Math.round(s.rps))} | - / ${rs.p99Ms.toFixed(1)} / ${fu.p99Ms.toFixed(1)} / ${num(go, (s) => s.p99Ms.toFixed(1))} | - / ${rs.rssMb.toFixed(0)} / ${fu.rssMb.toFixed(0)} / ${num(go, (s) => s.rssMb.toFixed(0))} | - | ${x(ratio)} (${Math.round(record.expressRsRpsPerGib)} vs ${Math.round(record.fulmineRpsPerGib)}) | ${x(goRatio)}${record.goRpsPerGib ? ` (${Math.round(record.expressRsRpsPerGib)} vs ${Math.round(record.goRpsPerGib)})` : ''} | vs fulmine >=1.00x | ${record.pass ? 'pass' : 'FAIL'} |`
+  const line = `| ${name} (${cores}c, express-rs workers=${cores} vs fulmine cluster=${cores}; vs fulmine = RPS per GiB RSS) | - / ${Math.round(rs.rps)} / ${Math.round(fu.rps)} / ${num(go, (s) => Math.round(s.rps))} | - / ${rs.p99Ms.toFixed(1)} / ${fu.p99Ms.toFixed(1)} / ${num(go, (s) => s.p99Ms.toFixed(1))} | - / ${rs.rssMb.toFixed(0)} / ${fu.rssMb.toFixed(0)} / ${num(go, (s) => s.rssMb.toFixed(0))} | - | ${x(ratio)} (${Math.round(record.expressRsRpsPerGib)} vs ${Math.round(record.fulmineRpsPerGib)}) | ${x(goRatio)}${record.goRpsPerGib ? ` (${Math.round(record.expressRsRpsPerGib)} vs ${Math.round(record.goRpsPerGib)})` : ''} | RPS ${x(rawRatio)} >=${minRps}x, RPS/GiB >=1.00x vs fulmine | ${record.pass ? 'pass' : 'FAIL'} |`
   return { line, record }
 }
 const table = []
@@ -208,14 +198,14 @@ for (const key of rows) {
     workerRows[workerKeys[key]] = eq.record
     continue
   }
-  const g = goals[key]
+  const g = expressGoals[key] ?? {}
   const ve = r.express ? r['express-rs'].rps / r.express.rps : null
   const vf = r.fulmine ? r['express-rs'].rps / r.fulmine.rps : null
   const vg = r.go ? r['express-rs'].rps / r.go.rps : null
   const p99e = r.express ? r['express-rs'].p99Ms / r.express.p99Ms : null
   const errs = Object.values(r).reduce((n, s) => n + (s?.errors ?? 0), 0)
-  const pass = errs === 0 && (g.e == null || (ve != null && ve >= g.e)) && (vf != null && vf >= g.f) && (g.p99e == null || (p99e != null && p99e <= g.p99e))
-  const goal = [g.e && `vs express >=${g.e}x`, `vs fulmine >=${g.f.toFixed(2)}x`, g.p99e && `p99 <=${g.p99e}x express`].filter(Boolean).join(', ')
+  const pass = errs === 0 && (g.e == null || (ve != null && ve >= g.e)) && (vf != null && vf >= minRps) && (g.p99e == null || (p99e != null && p99e <= g.p99e))
+  const goal = [g.e && `vs express >=${g.e}x`, `vs fulmine >=${minRps.toFixed(2)}x`, g.p99e && `p99 <=${g.p99e}x express`].filter(Boolean).join(', ')
   table.push(`| ${key} | ${quad(r, (s) => Math.round(s.rps))} | ${quad(r, (s) => s.p99Ms.toFixed(1))} | ${quad(r, (s) => s.rssMb.toFixed(0))} | ${x(ve)} | ${x(vf)} | ${x(vg)} | ${goal} | ${pass ? 'pass' : 'FAIL'}${errs ? ` (${errs} errors)` : ''} |`)
   const out = (s) => (s ? { rps: s.rps, p99Ms: s.p99Ms, rssMb: s.rssMb, errors: s.errors } : null)
   results.push({ key, name: key, express: out(r.express), expressRs: out(r['express-rs']), fulmine: out(r.fulmine), go: out(r.go), vsExpress: ve, vsFulmine: vf, vsGo: vg, pass })
