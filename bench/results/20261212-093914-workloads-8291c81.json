@@ -1,0 +1,80 @@
+{
+  "suite": "workloads",
+  "date": "2026-12-12",
+  "recordedAt": "2026-12-12T09:39:14.521Z",
+  "commit": "8291c81",
+  "dirty": false,
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "load": 19.6,
+  "node": "v24.22.1",
+  "source": "bench/workloads.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 5,
+    "runs": 3,
+    "flags": "-c 100 -z 5s -w",
+    "aggregate": "median"
+  },
+  "lane": "auto",
+  "workloads": [
+    {
+      "key": "stack-snapshot",
+      "name": "stack-snapshot",
+      "express": {
+        "rps": 11241.590908389591,
+        "p99Ms": 15.237867,
+        "rssMb": 107.0625,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 131798.76216516437,
+        "p99Ms": 1.67479,
+        "rssMb": 89.05859375,
+        "errors": 0
+      },
+      "fulmine": {
+        "rps": 19440.38960699174,
+        "p99Ms": 8.207298999999999,
+        "rssMb": 87.078125,
+        "errors": 0
+      },
+      "go": {
+        "rps": 63969.662848567736,
+        "p99Ms": 10.582205,
+        "rssMb": 30.09375,
+        "errors": 0
+      },
+      "vsExpress": 11.724209076742246,
+      "vsFulmine": 6.779635842162491,
+      "vsGo": 2.0603322934054717,
+      "pass": true
+    }
+  ],
+  "equalCoreSnapshot": {
+    "cores": 4,
+    "workers": 4,
+    "fulmineCluster": {
+      "rps": 77497.27542813547,
+      "p99Ms": 3.1823609999999998,
+      "rssMb": 416.66796875,
+      "errors": 0
+    },
+    "expressRs": {
+      "rps": 188199.50021303585,
+      "p99Ms": 1.435771,
+      "rssMb": 177.3671875,
+      "errors": 0
+    },
+    "go": {
+      "rps": 94409.72956801766,
+      "p99Ms": 5.178858,
+      "rssMb": 18.84765625,
+      "errors": 0
+    },
+    "goRpsPerGib": 5129314.849301227,
+    "fulmineRpsPerGib": 190456.70891497037,
+    "expressRsRpsPerGib": 1086538.5584250113,
+    "pass": true
+  }
+}

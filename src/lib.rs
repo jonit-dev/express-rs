@@ -8,6 +8,7 @@ mod raw_stream;
 mod replies;
 mod request;
 mod server;
+mod snapshot;
 mod stream;
 mod tls;
 mod upgrade;

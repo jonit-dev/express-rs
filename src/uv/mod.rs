@@ -479,7 +479,7 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
   } else {
     Box::pin(take_body(st, idle, server.timeouts.request(), body)).await?
   };
-  if let Some(res) = server.json_reply(&parts, &body) {
+  if let Some(res) = server.json_reply(&parts, &body, *peer) {
     return Ok(left(res));
   }
   let (tx, rx) = oneshot::channel();
@@ -770,10 +770,21 @@ impl UvServer {
     self.lowering.store(on, std::sync::atomic::Ordering::Relaxed);
   }
 
+  // Older binaries expect an immediate string and cannot resume after a deferred log.
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn set_stock_route(&mut self, path: String, source: String, lines: String) -> bool {
+    self.native.set_stack_route(path, source, lines)
+  }
+
   // Internal agreement with lib/native.js. The registered parser asks for buffered JSON only.
   #[napi(catch_unwind, skip_typescript)]
   pub fn set_json_route(&mut self, method: String, path: String, limit: u32, source: String) -> bool {
     self.native.set_json_route(method, path, limit, source)
+  }
+
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn set_stack_route(&mut self, path: String, source: String, lines: String) -> bool {
+    self.native.set_stack_route(path, source, lines)
   }
 
   /// Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).

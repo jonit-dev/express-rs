@@ -18,6 +18,14 @@ export declare class BatchQueue {
   take(): any[]
 }
 
+/** Rust copy of one frozen snapshot. JS keeps it alive exactly as long as the frozen value. */
+export declare class JsonSnapshot {
+  constructor(kinds: string, strings: Array<string>, numbers: Array<number>)
+  get id(): number
+  /** JS compares the Rust output with JSON.stringify once before it uses the snapshot. */
+  matches(expected: string): boolean
+}
+
 /** Validated constant middleware fields. Each reply owns its dynamic headers. */
 export declare class PreparedHeaders {
   constructor(lines: string)

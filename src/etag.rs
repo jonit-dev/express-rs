@@ -6,29 +6,44 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 
 /// The ETag header value for `body`: weak (`W/` prefix) or strong.
 pub fn etag(body: &[u8], weak: bool) -> String {
-  let sum = Sha1::digest(body);
-  // 20 bytes of SHA-1 encode to 27 base64 characters plus one `=` that the package cuts off.
   let mut out = String::with_capacity(48);
+  append(&mut out, body, weak);
+  out
+}
+
+/// Write into the HTTP response buffer directly on the libuv lane.
+pub fn append(out: &mut String, body: &[u8], weak: bool) {
+  use std::fmt::Write;
+
   if weak {
     out.push_str("W/");
   }
-  out.push_str(&format!("\"{:x}-", body.len()));
-  for chunk in sum.chunks(3) {
-    let n = chunk
-      .iter()
-      .enumerate()
-      .fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
-    for i in 0..=chunk.len() {
-      out.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]));
-    }
+  write!(out, "\"{:x}-", body.len()).unwrap();
+  let sum = Sha1::digest(body);
+  // SHA-1 has six full triples and two final bytes. Express omits the padding.
+  let mut digit = |n: u8| out.push(char::from(ALPHABET[usize::from(n & 63)]));
+  for &[a, b, c] in sum.as_slice().as_chunks::<3>().0 {
+    digit(a >> 2);
+    digit(a << 4 | b >> 4);
+    digit(b << 2 | c >> 6);
+    digit(c);
   }
+  digit(sum[18] >> 2);
+  digit(sum[18] << 4 | sum[19] >> 4);
+  digit(sum[19] << 2);
   out.push('"');
-  out
 }
 
 #[cfg(test)]
 mod tests {
   use super::etag;
+
+  #[test]
+  fn append_preserves_the_prefix_and_hashes_utf8_bytes() {
+    let mut wire = String::from("etag: ");
+    super::append(&mut wire, "😀".repeat(1024).as_bytes(), true);
+    assert_eq!(wire, r#"etag: W/"1000-G8SYYqvIBJTffw9MTH6eDWOQ0v0""#);
+  }
 
   #[test]
   fn matches_the_etag_package() {

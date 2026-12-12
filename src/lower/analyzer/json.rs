@@ -3,6 +3,10 @@
 use super::*;
 
 pub(crate) fn accepts(src: &str, get: bool) -> bool {
+  accepts_with_cookies(src, get, false)
+}
+
+pub(crate) fn accepts_with_cookies(src: &str, get: bool, cookies: bool) -> bool {
   let allocator = Allocator::default();
   let text = format!("(\n{src}\n)");
   let parsed = Parser::new(&allocator, &text, SourceType::script()).parse();
@@ -20,6 +24,7 @@ pub(crate) fn accepts(src: &str, get: bool) -> bool {
   };
   let mut c = Compiler::new(&[]);
   c.json_get = get;
+  c.json_cookies = cookies;
   if f.r#async || c.bind_params(&f.params).is_err() {
     return false;
   }
@@ -102,6 +107,7 @@ impl Compiler<'_> {
         if self.is_ident(&m.object, &self.req) {
           if self.json_get {
             matches!(m.property.name.as_str(), "params" | "query")
+              || (self.json_cookies && m.property.name == "cookies")
           } else {
             m.property.name == "body"
           }

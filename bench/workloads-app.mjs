@@ -29,6 +29,11 @@ const publicDir = fileURLToPath(new URL('./public', import.meta.url))
 let hits = 0 // makes every body differ per request, so no target can precompile or cache a response
 
 const items = Array.from({ length: 40 }, (_, i) => ({ id: i, name: `item-${i}`, price: i * 3.5, tags: ['a', 'b'] }))
+const data = items // realistic-stack shadows items
+const deepFreeze = (v) => {
+  if (v !== null && typeof v === 'object') for (const k of Object.keys(v)) deepFreeze(v[k])
+  return Object.freeze(v)
+}
 
 // Hand-written schema check for json-post: { user: { id: integer, name: non-empty string }, items: number[1..100] }.
 function invalid(b) {
@@ -83,9 +88,16 @@ const routes = {
   'realistic-stack'() {
     app.use(helmet())
     app.use(cors())
-    app.use(require('cookie-parser')())
+    const mode = target === 'express-rs' ? process.env.STACK_ADAPTERS : undefined
+    const both = mode === 'both' || mode === 'snapshot'
+    const cookies = both || mode === 'cookies' ? express.cookieParser : require('cookie-parser')
+    const logger = both || mode === 'logging' ? express.accessLog : require('morgan')
+    // stack-snapshot: the opt-in rows plus a deep-frozen copy of the item data (plain Object.freeze).
+    // express-rs finds it and Rust serializes it again for every reply.
+    const items = mode === 'snapshot' ? deepFreeze(structuredClone(data)) : data
+    app.use(cookies())
     app.use(express.json())
-    app.use(require('morgan')('combined', { stream: { write() {} } }))
+    app.use(logger('combined', { stream: { write() {} } }))
     app.get('/api/items/:id', (req, res) => res.json({ id: req.params.id, sid: req.cookies.sid, n: ++hits, items }))
   },
   // static file; the client's accept-encoding picks br or gzip.

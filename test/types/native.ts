@@ -23,3 +23,21 @@ app.post(
 )
 // @ts-expect-error dest and onFile are exclusive
 express.multipart({ dest: '/tmp', onFile() {} })
+
+app.use(express.cookieParser())
+app.use(express.cookieParser(['current', 'previous'], { decode: (value) => value }))
+app.use(
+  express.accessLog('combined', {
+    stream: {
+      write(line) {
+        line.toLowerCase()
+      },
+    },
+  }),
+)
+// @ts-expect-error a log stream must implement write
+express.accessLog('combined', { stream: {} })
+const items = express.snapshot([{ id: 1, name: 'one' }])
+app.get('/items', (_req, res) => res.json({ n: items[0].id, items }))
+// @ts-expect-error a snapshot is read-only
+items.push({ id: 2, name: 'two' })

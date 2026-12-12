@@ -231,7 +231,13 @@ impl Conn {
       queue: server.queue().clone(),
     });
     let conn = Box::into_raw(Box::new(Conn {
-      direct: Cell::new(server.native.json.as_ref().is_some_and(|route| route.method != "GET")),
+      direct: Cell::new(
+        server
+          .native
+          .json
+          .as_ref()
+          .is_some_and(|route| route.method != "GET" || route.stack.is_some()),
+      ),
       tcp,
       io: io.clone(),
       fut: RefCell::new(Some(fut)),
@@ -269,7 +275,8 @@ impl Conn {
       return false;
     }
     let data = self.io.borrow_mut().take_unread(usize::MAX);
-    let Some(text) = self.server.json_body(&data) else {
+    let get = self.server.stack_get(&data, self.peer);
+    let Some(text) = get.as_deref().or_else(|| self.server.json_body(&data)) else {
       self.io.borrow_mut().prepend_unread(&data);
       return false;
     };

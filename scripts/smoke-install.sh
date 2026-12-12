@@ -41,4 +41,28 @@ const server = app.listen(0, "127.0.0.1", async () => {
 })
 JS
   node app.js
+  npm install cookie-parser@1.4.7 morgan@1.12.1 helmet@9.0.0
+  cat > adapters.js <<JS
+const assert = require("node:assert/strict")
+const express = require("express-rs")
+const app = express()
+const lines = []
+app.use(express.helmet())
+app.use(express.cors())
+app.use(express.cookieParser())
+app.use(express.json())
+app.use(express.accessLog("combined", { stream: { write(line) { lines.push(line) } } }))
+app.get("/items/:id", (req, res) => res.json({ id: req.params.id, sid: req.cookies.sid }))
+const server = app.listen(0, "127.0.0.1", async () => {
+  const response = await fetch("http://127.0.0.1:" + server.address().port + "/items/7", {
+    headers: { cookie: "sid=abc" }
+  })
+  assert.deepEqual(await response.json(), { id: "7", sid: "abc" })
+  assert.equal(lines.length, 1)
+  assert.ok(lines[0].includes("GET /items/7 HTTP/1.1"))
+  console.log("smoke-install: parsed a cookie and recorded one access log")
+  server.close()
+})
+JS
+  node adapters.js
 '

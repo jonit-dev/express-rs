@@ -125,7 +125,7 @@ pub static HEADER_FFI_CALLS: AtomicU64 = AtomicU64::new(0);
 pub enum Outcome {
   Reply(Reply),
   /// Three status digits and the freshly serialized JSON, owned by the worker.
-  Json(String),
+  Json(crate::snapshot::Frame),
   /// RX-08: the head now (its `body` is empty), the body as JS writes it.
   Stream(Reply, stream::Receiver),
   /// `socket.destroy()`: reset the connection, send nothing.
@@ -322,6 +322,7 @@ const HAS_VALIDATOR: u32 = 1 << 11;
 #[napi]
 pub struct Request {
   pub(crate) json_route: bool,
+  pub(crate) stack_input: Option<String>,
   parts: RequestParts,
   params: Vec<(String, String)>,
   reply: Option<oneshot::Sender<Outcome>>,
@@ -344,7 +345,10 @@ impl Drop for Request {
 }
 
 impl Request {
-  pub(crate) fn json_text(&self) -> Result<String> {
+  pub(crate) fn json_text(&mut self) -> Result<String> {
+    if let Some(text) = self.stack_input.take() {
+      return Ok(text);
+    }
     if self.parts.method == hyper::Method::GET {
       return Ok(self.url_str().to_owned());
     }
@@ -356,7 +360,7 @@ impl Request {
       .ok_or_else(|| Error::from_reason("invalid buffered JSON"))
   }
 
-  pub(crate) fn send_json(mut self, frame: String) {
+  pub(crate) fn send_json(mut self, frame: crate::snapshot::Frame) {
     self.drop_body();
     if let Some(tx) = self.reply.take() {
       let _ = tx.send(Outcome::Json(frame));
@@ -426,6 +430,7 @@ impl Request {
     };
     Self {
       json_route: false,
+      stack_input: None,
       parts: RequestParts::owned(parts),
       params,
       reply: Some(reply),
@@ -653,6 +658,15 @@ impl Request {
   #[napi(catch_unwind)]
   pub fn header(&self, name: String) -> Option<String> {
     self.parts.header(&name)
+  }
+
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn simple_cookies(&self) -> Option<String> {
+    let mut output = String::new();
+    if let Some(value) = self.parts.header("cookie") {
+      crate::native::middleware::append_cookies(&mut output, &value)?;
+    }
+    Some(output)
   }
 
   /// Flat `[name, value, name, value, ...]` list, lower-case names.

@@ -4,6 +4,7 @@ pub mod body;
 pub mod cache;
 pub mod compress;
 pub mod cors;
+pub(crate) mod middleware;
 pub mod multipart;
 pub mod rate_limit;
 pub mod static_files;

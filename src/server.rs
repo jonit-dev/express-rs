@@ -106,14 +106,17 @@ impl ToNapiValue for Batch {
 ///
 /// # Safety
 /// `env` must be the live env of the V8 thread, inside a handle scope (a `ToNapiValue` call or a napi method).
-unsafe fn batch_value(env: sys::napi_env, requests: Vec<Request>, flat: bool) -> Result<sys::napi_value> {
+unsafe fn batch_value(env: sys::napi_env, mut requests: Vec<Request>, flat: bool) -> Result<sys::napi_value> {
   if !flat {
     return Vec::<Request>::to_napi_value(env, requests);
   }
   // A single opaque owner for the batch avoids one JS wrapper and finalizer per request.
   // Mixed batches keep the original order and ordinary dispatch representation.
   if !requests.is_empty() && requests.iter().all(|r| r.json_route) {
-    let texts = requests.iter().map(Request::json_text).collect::<Result<Vec<_>>>()?;
+    let texts = requests
+      .iter_mut()
+      .map(Request::json_text)
+      .collect::<Result<Vec<_>>>()?;
     let handles = External::new(requests.into_iter().map(Some).collect::<Vec<_>>());
     return ToNapiValue::to_napi_value(env, (texts, handles));
   }
@@ -177,7 +180,11 @@ impl BatchQueue {
     }
     for (slot, frame) in batch.iter_mut().zip(frames) {
       if let Some(request) = slot.take() {
-        request.send_json(frame.ok_or_else(|| Error::from_reason("missing JSON reply"))?);
+        let frame = frame.ok_or_else(|| Error::from_reason("missing JSON reply"))?;
+        // An unknown snapshot drops this request (500) and keeps the rest of the batch.
+        if let Ok(frame) = crate::snapshot::Frame::resolve(frame) {
+          request.send_json(frame);
+        }
       }
     }
     Ok(())
@@ -284,13 +291,87 @@ pub(crate) struct Native {
 }
 
 pub(crate) struct JsonRoute {
+  pub(crate) stack: Option<crate::replies::Fields>,
+  /// The stack fields as `name: value` lines, when a HeaderMap would keep them as they are:
+  /// unique names and none of the reply's own content-type, content-length or etag.
+  pub(crate) head: Option<String>,
   prefix_len: usize,
   pub(crate) method: String,
   pub(crate) path: String,
   pub(crate) limit: u32,
 }
 
+fn plain_head(fields: &crate::replies::Fields) -> Option<String> {
+  let mut names = std::collections::HashSet::new();
+  let mut head = String::new();
+  for (name, value) in fields.iter() {
+    if !names.insert(name)
+      || [
+        hyper::header::CONTENT_TYPE,
+        hyper::header::CONTENT_LENGTH,
+        hyper::header::ETAG,
+      ]
+      .contains(name)
+    {
+      return None;
+    }
+    head.push_str(name.as_str());
+    head.push_str(": ");
+    head.push_str(value.to_str().ok()?);
+    head.push_str("\r\n");
+  }
+  Some(head)
+}
+
+/// Send URL, log prefix and suffix, then cookie pairs. Only the URL is also needed by the router.
+/// Header values were checked for quotes, backslashes and tabs. Both transports build the frame here.
+pub(crate) fn stack_text(uri: &str, peer: SocketAddr, cookie: &str, referer: &str, agent: &str) -> Option<String> {
+  if uri.contains(['"', '\\']) {
+    return None;
+  }
+  let referer = if referer.is_empty() { "-" } else { referer };
+  let agent = if agent.is_empty() { "-" } else { agent };
+  let mut input = format!("{uri}\n{} - - [\n \"{referer}\" \"{agent}\"", peer.ip());
+  crate::native::middleware::append_cookies(&mut input, cookie)?;
+  Some(input)
+}
+
 impl JsonRoute {
+  // A miss must precede all handler effects so the original middleware can run once.
+  pub(crate) fn stack_input(&self, parts: &hyper::http::request::Parts, peer: SocketAddr) -> Option<String> {
+    let h = &parts.headers;
+    if parts.version != hyper::Version::HTTP_11
+      || ["authorization", "content-length", "transfer-encoding", "upgrade"]
+        .iter()
+        .any(|k| h.contains_key(*k))
+    {
+      return None;
+    }
+    let single = |name: &'static str| {
+      let mut all = h.get_all(name).iter();
+      let value = match all.next() {
+        Some(v) => v.to_str().ok()?,
+        None => "",
+      };
+      if all.next().is_some() || value.contains(['"', '\\', '\t']) {
+        return None;
+      }
+      Some(value)
+    };
+    let cookie = single("cookie")?;
+    let mut referer = single("referer")?;
+    if referer.is_empty() {
+      referer = single("referrer")?;
+    }
+    let agent = single("user-agent")?;
+    stack_text(parts.uri.path_and_query()?.as_str(), peer, cookie, referer, agent)
+  }
+
+  /// The route path up to its first parameter: a request outside it cannot match.
+  pub(crate) fn prefix(&self) -> &str {
+    &self.path[..self.prefix_len]
+  }
+
   pub(crate) fn text<'a>(&self, parts: &'a hyper::http::request::Parts, body: &'a RequestBody) -> Option<&'a str> {
     if parts.method.as_str() != self.method || parts.uri.authority().is_some() {
       return None;
@@ -298,7 +379,7 @@ impl JsonRoute {
     if parts.method == Method::GET {
       // Express evaluates freshness after the handler. Validators need the full reply path.
       // Only rule out misses. Express still matches every candidate and handles case folding.
-      if !parts.uri.path().starts_with(&self.path[..self.prefix_len])
+      if !parts.uri.path().starts_with(self.prefix())
         || parts.headers.contains_key(hyper::header::IF_NONE_MATCH)
         || parts.headers.contains_key(hyper::header::IF_MODIFIED_SINCE)
       {
@@ -326,7 +407,14 @@ impl Native {
     let mut res = Response::new(());
     *res.status_mut() = status;
     let h = res.headers_mut();
-    h.insert("x-powered-by", HeaderValue::from_static("Express"));
+    if let Some(fields) = self.json.as_ref().and_then(|j| j.stack.as_ref()) {
+      h.reserve(fields.len() + 3);
+      for (k, v) in fields.iter() {
+        h.append(k.clone(), v.clone());
+      }
+    } else {
+      h.insert("x-powered-by", HeaderValue::from_static("Express"));
+    }
     if let Some(Stage::Cors(spec)) = self.stages.first() {
       cors::add_simple(spec, h);
     }
@@ -342,8 +430,8 @@ impl Native {
     Some((res.into_parts().0, body))
   }
 
-  async fn json_response(&self, frame: String, choice: Option<&Choice>) -> Response<Full<Bytes>> {
-    let Some((head, body)) = self.json_parts(frame) else {
+  async fn json_response(&self, frame: crate::snapshot::Frame, choice: Option<&Choice>) -> Response<Full<Bytes>> {
+    let Some((head, body)) = self.json_parts(frame.expand()) else {
       return plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
     };
     match self.compressor().zip(choice) {
@@ -358,9 +446,31 @@ impl Native {
     }
     let prefix_len = path.find([':', '*', '{', '\\']).unwrap_or(path.len());
     self.json = Some(JsonRoute {
+      head: None,
+      stack: None,
       method,
       path,
       limit,
+      prefix_len,
+    });
+    true
+  }
+
+  pub(crate) fn set_stack_route(&mut self, path: String, source: String, lines: String) -> bool {
+    if !crate::lower::analyzer::json::accepts_with_cookies(&source, true, true) {
+      return false;
+    }
+    let Ok(block) = crate::replies::PreparedHeaders::new(lines) else {
+      return false;
+    };
+    let prefix_len = path.find([':', '*', '{', '\\']).unwrap_or(path.len());
+    let head = plain_head(&block.fields);
+    self.json = Some(JsonRoute {
+      head,
+      stack: Some(block.fields),
+      method: "GET".into(),
+      path,
+      limit: 0,
       prefix_len,
     });
     true
@@ -579,6 +689,11 @@ impl RustServer {
   #[napi(catch_unwind, skip_typescript)]
   pub fn set_json_route(&mut self, method: String, path: String, limit: u32, source: String) -> bool {
     self.native.set_json_route(method, path, limit, source)
+  }
+
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn set_stack_route(&mut self, path: String, source: String, lines: String) -> bool {
+    self.native.set_stack_route(path, source, lines)
   }
 
   /// RX-25: stops (false) or resumes lowered routes; JS calls it when an app setting they copied changes.
@@ -1156,15 +1271,21 @@ async fn handle(
     armed: true,
     _active: active,
   };
-  let json = shared
-    .native
-    .json
-    .as_ref()
-    .and_then(|route| route.text(&parts, &body))
-    .is_some();
+  let mut stack_input = None;
+  let json = shared.native.json.as_ref().is_some_and(|route| {
+    if route.text(&parts, &body).is_none() {
+      return false;
+    }
+    if route.stack.is_none() {
+      return true;
+    }
+    stack_input = route.stack_input(&parts, peer);
+    stack_input.is_some()
+  });
   let mut request =
     Request::new(parts, body, peer, params, tx, guard.slot.clone(), native_miss).with_encrypted(shared.encrypted);
   request.json_route = json;
+  request.stack_input = stack_input;
   let status = dispatch_handle(&shared, idx, request);
   JS_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
   if status != Status::Ok {
@@ -1411,6 +1532,10 @@ pub(crate) fn build_parts(reply: Reply) -> (hyper::http::response::Parts, Bytes)
   let mut res = Response::new(());
   *res.status_mut() = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
   let headers = res.headers_mut();
+  // Reserve once for the prepared block and the common type, length and ETag.
+  if let Some(fields) = &reply.fields {
+    headers.reserve(fields.len() + 3);
+  }
   for line in reply.headers.split('\n') {
     let Some((k, v)) = line.split_once(':') else { continue };
     if let (Ok(k), Ok(v)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
@@ -1418,7 +1543,6 @@ pub(crate) fn build_parts(reply: Reply) -> (hyper::http::response::Parts, Bytes)
     }
   }
   if let Some(fields) = reply.fields {
-    headers.reserve(fields.len());
     for (name, value) in fields.iter() {
       headers.append(name.clone(), value.clone());
     }

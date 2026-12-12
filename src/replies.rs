@@ -29,7 +29,7 @@ pub(crate) type Fields = Arc<[(HeaderName, HeaderValue)]>;
 /// Validated constant middleware fields. Each reply owns its dynamic headers.
 #[napi]
 pub struct PreparedHeaders {
-  fields: Fields,
+  pub(crate) fields: Fields,
 }
 
 #[napi]

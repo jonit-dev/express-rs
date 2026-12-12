@@ -10,6 +10,14 @@ export const onUv = process.env.LANE === 'uv'
 const forced = (lane) => Object.assign(() => Object.assign(rs(), { [Symbol.for('express-rs.lane')]: lane }), rs)
 export const express = isExpress ? require('express') : forced(onUv ? 'uv' : 'tokio')
 
+// Resolve lazily because loading Morgan before accessLog affects adapter eligibility.
+export function hasMiddlewareMetadata() {
+  return (
+    typeof require('cookie-parser')[Symbol.for('cookie-parser.default.v1')] === 'function' &&
+    typeof require('morgan')[Symbol.for('morgan.combined.v1')] === 'function'
+  )
+}
+
 export async function start(app) {
   const server = await new Promise((resolve, reject) => {
     const s = app.listen(0, '127.0.0.1', (err) => (err ? reject(err) : resolve(s)))

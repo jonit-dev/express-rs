@@ -54,7 +54,7 @@ flowchart LR
 | [RX-30](PRD-RX-30-native-json-body-validation.md) | Opt-in `express.validate({ body })` JSON Schema subset in Rust | **No (opt-in)** | 6 (MEDIUM) | RX-03, RX-19, RX-23 | 400 with 0 JS calls + Ajv parity + ≥20% RPS vs Ajv or floor |
 | [RX-37](done/PRD-RX-37-equal-core-go-throughput.md) | Choose the lane per isolate and dispatch synchronous JSON GET | **No (opt-in workers)** | 3 (LOW) | RX-28, RX-32 | Four-worker GET and POST exceed Go req/s with zero errors |
 | RX-54 | [Compiled native middleware pipeline](PRD-RX-54-compiled-native-middleware-pipeline.md) | Yes | 6 (HIGH, compatibility) | RX-27, RX-49 | Unchanged realistic-stack ≥2× Fulmine on ordinary and worker rows |
-| RX-55 | [Opt-in native cookies and access logging](PRD-RX-55-native-cookies-access-logging.md) | **No (opt-in)** | 6 (HIGH, compatibility) | RX-54 profile and continuation | Cookie and log parity, separate opt-in comparison ≥2× Fulmine |
+| RX-55 | [Opt-in native cookies and access logging](done/PRD-RX-55-native-cookies-access-logging.md) | **No (opt-in)** | 6 (HIGH, compatibility) | RX-54 profile and continuation | Cookie and log parity, separate opt-in comparison ≥2× Fulmine |
 
 ## Risks & invariants
 
