@@ -197,7 +197,9 @@ test('a part header that never ends is a 413, not a hang', opts, async () => {
 test('10,000 tiny fields are a 413 LIMIT_FIELD_COUNT by default', opts, async () => {
   await withApp(undefined, async (s) => {
     const field = (i) => `${head(`f${i}`)}v\r\n`
-    const r = await post(s.base, [...Array.from({ length: 10_000 }, (_, i) => field(i)), '--XX--\r\n'])
+    // Keep the same multipart fields without depending on the platform's writev limit.
+    const fields = Array.from({ length: 10_000 }, (_, i) => field(i)).join('')
+    const r = await post(s.base, [fields, '--XX--\r\n'])
     expectLimit(r, 'LIMIT_FIELD_COUNT')
   })
 })

@@ -97,8 +97,9 @@ jobs:
           name: bindings-${{ matrix.abi }}
           path: .
       - name: Tests
+        timeout-minutes: 10
         if: ${{ !matrix.alpine }}
-        run: node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
+        run: node --test --test-timeout=120000 test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
       # node_modules is pure JS, so the host's npm ci tree mounts into the musl container as is.
       - name: Tests (musl, node:24-alpine)
         if: ${{ matrix.alpine }}
