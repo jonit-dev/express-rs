@@ -659,3 +659,20 @@ remaining 58% must shrink by more than half, and it is spread over
 router, dispatch and libuv code with no single hot spot. A hand-specialized
 JS serializer for this shape measured 7.95 µs against 7.46 µs for
 `JSON.stringify` with identical output, so that lever is closed.
+
+### 2026-12-12 — Stock realistic-stack profile: no express-rs hot spot left
+
+Ryzen 9 5900X at load 8–10 (other agents), commit c24a811, one express-rs
+process on the libuv lane pinned to CPU 2, stock `cookie-parser` and
+`morgan`, oha `-c 100 -z 8s` on CPUs 12–19, `node --cpu-prof`.
+`JSON.stringify` takes 23% of the JS thread. Native calls take 14%,
+mostly `flushReplies` (the socket writes). The rest is many small slices:
+router `next` 4.7%, then `morgan`, `cookie`, `ee-first`, `events`,
+`nextTick` and express-rs request/response code, each under 2%.
+A call counter over 2,000 requests shows 5 native calls per stock request:
+`Request.header` ×2, `remoteAddress`, `watchAbort` and `flushReplies`.
+
+Fulmine runs the same stock middleware and the same `JSON.stringify`, so
+the stock row stays near 1.0×. Only a replacement of the stock packages'
+work can move it, and the owner chose no `require()` interception
+(2026-12-12). The stock row stays visible as the honest drop-in number.
