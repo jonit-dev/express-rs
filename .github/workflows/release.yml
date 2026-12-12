@@ -115,6 +115,16 @@ jobs:
           pass=$(echo "$out" | sed -n 's|^express-rs: \([0-9]*\)/.*|\1|p')
           test "${pass:-0}" -ge 1261
 
+      - name: Verify optional middleware patch
+        if: ${{ matrix.compat }}
+        run: |
+          git apply --whitespace=error patches/stock-middleware.patch
+          trap 'git apply -R patches/stock-middleware.patch' EXIT
+          node --input-type=module -e "import { hasMiddlewareMetadata } from './test/integration/_target.mjs'; if (!hasMiddlewareMetadata()) process.exit(1)"
+          for lane in tokio uv express; do
+            LANE=$lane TARGET=$lane node --test test/integration/{middleware-pipeline,native-middleware,stock-middleware,snapshot}.test.mjs
+          done
+
   publish:
     name: publish
     needs: test

@@ -58,8 +58,30 @@ supports synchronous JSON GET handlers after unsigned cookie parsing and
 combined logging to a stream. Helmet, default CORS after Helmet, and the
 JSON parser are optional. Custom decoding, secrets, unsupported cookie
 encodings, custom log formats, conditional requests and streams retain
-the normal middleware chain. Loading Morgan before the adapter also keeps
+the normal middleware chain. With unmodified packages, loading Morgan before the adapter also keeps
 its normal logger so previously registered tokens are respected.
+
+### Keep the existing middleware imports
+
+A source checkout includes an optional [dependency patch](patches/stock-middleware.patch)
+for `cookie-parser@1.4.7` and `morgan@1.12.1`. It lets the factories
+identify eligible middleware without exposing secrets or writing a test log.
+The application keeps `cookieParser()` and `morgan('combined', { stream })`.
+Secrets, custom decoders, other formats, buffering, `skip` and `immediate`
+keep their ordinary behavior.
+
+After `npm ci` in the source checkout, run these commands from its root.
+
+```sh
+git apply --check patches/stock-middleware.patch
+git apply patches/stock-middleware.patch
+npm run build
+```
+
+This edits the two installed dependencies. Reinstalling them removes the
+edits. To undo them directly, run `git apply -R patches/stock-middleware.patch`.
+No install hook applies this file. With untouched packages or a different
+copy of either package, the existing imports use the normal middleware chain.
 
 ## Constant JSON data: freeze it
 

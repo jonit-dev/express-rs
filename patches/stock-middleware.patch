@@ -1,0 +1,145 @@
+diff --git a/node_modules/cookie-parser/index.js b/node_modules/cookie-parser/index.js
+index dd6d479..01f2f24 100644
+--- a/node_modules/cookie-parser/index.js
++++ b/node_modules/cookie-parser/index.js
+@@ -20,6 +20,11 @@ var signature = require('cookie-signature')
+  * @public
+  */
+
++var defaults = new WeakSet()
++Object.defineProperty(cookieParser, Symbol.for('cookie-parser.default.v1'), {
++  value: function (fn) { return defaults.has(fn) }
++})
++
+ module.exports = cookieParser
+ module.exports.JSONCookie = JSONCookie
+ module.exports.JSONCookies = JSONCookies
+@@ -41,7 +46,7 @@ function cookieParser (secret, options) {
+     ? (secret || [])
+     : [secret]
+
+-  return function cookieParser (req, res, next) {
++  var parser = function cookieParser (req, res, next) {
+     if (req.cookies) {
+       return next()
+     }
+@@ -70,6 +75,9 @@ function cookieParser (secret, options) {
+
+     next()
+   }
++
++  if (arguments.length === 0) defaults.add(parser)
++  return parser
+ }
+
+ /**
+diff --git a/node_modules/morgan/index.js b/node_modules/morgan/index.js
+index 86f8955..b107ddd 100644
+--- a/node_modules/morgan/index.js
++++ b/node_modules/morgan/index.js
+@@ -129,7 +129,15 @@ function morgan (format, options) {
+     stream = createBufferStream(stream, interval)
+   }
+
+-  return function logger (req, res, next) {
++  function write (line) {
++    if (stream.writableObjectMode && typeof line === 'object') {
++      stream.write(line)
++    } else {
++      stream.write(line + '\n')
++    }
++  }
++
++  var middleware = function logger (req, res, next) {
+     // request data
+     req._startAt = undefined
+     req._startTime = undefined
+@@ -156,11 +164,7 @@ function morgan (format, options) {
+       }
+
+       debug('log request')
+-      if (stream.writableObjectMode && typeof line === 'object') {
+-        stream.write(line)
+-      } else {
+-        stream.write(line + '\n')
+-      }
++      write(line)
+     };
+
+     if (immediate) {
+@@ -176,6 +180,23 @@ function morgan (format, options) {
+
+     next()
+   }
++
++  if (fmt === 'combined' && formatLine === standard && !immediate && !skip && !buffer) {
++    loggers.set(middleware, Object.freeze({
++      intact: intact,
++      date: defaults[keys.indexOf('date')],
++      // A resumed response finishes one tick later. Keep the tokens at the original finish.
++      capture: function () {
++        var tokens = capture()
++        if (!tokens) return
++        return morgan(function (_, req, res) {
++          return standard(tokens, req, res)
++        }, { stream: stream })
++      },
++      write: write
++    }))
++  }
++  return middleware
+ }
+
+ /**
+@@ -407,6 +428,39 @@ morgan.token('res', function getResponseHeader (req, res, field) {
+     : header
+ })
+
++// Only the factory knows which closure has default semantics.
++var original = morgan.combined
++var standard
++var loggers = new WeakMap()
++var keys = ['remote-addr', 'remote-user', 'date', 'method', 'url', 'http-version', 'status', 'res', 'referrer', 'user-agent']
++var defaults = keys.map(function (key) { return morgan[key] })
++
++function intact () {
++  return !debug.enabled && keys.every(function (key, i) {
++    var d = Object.getOwnPropertyDescriptor(morgan, key)
++    return d && d.value === defaults[i]
++  })
++}
++
++// At finish Morgan reads each token once. Allocate a copy only for a replacement.
++function capture () {
++  var tokens = debug.enabled ? Object.create(null) : null
++  for (var i = 0; i < keys.length; i++) {
++    var token = morgan[keys[i]]
++    if (!tokens && token === defaults[i]) continue
++    if (!tokens) {
++      tokens = Object.create(null)
++      for (var j = 0; j < i; j++) tokens[keys[j]] = defaults[j]
++    }
++    tokens[keys[i]] = typeof token === 'function' ? token.bind(morgan) : token
++  }
++  return tokens
++}
++
++Object.defineProperty(morgan, Symbol.for('morgan.combined.v1'), {
++  value: function (fn) { return loggers.get(fn) }
++})
++
+ /**
+  * Format a Date in the common log format.
+  *
+@@ -515,6 +569,11 @@ function getFormatFunction (name) {
+   // lookup format
+   var fmt = morgan[name] || name || morgan.default
+
++  if (name === 'combined' && fmt === original) {
++    if (!standard) standard = compile(fmt)
++    return standard
++  }
++
+   // return compiled format
+   return typeof fmt !== 'function'
+     ? compile(fmt)

@@ -770,6 +770,12 @@ impl UvServer {
     self.lowering.store(on, std::sync::atomic::Ordering::Relaxed);
   }
 
+  // Older binaries expect an immediate string and cannot resume after a deferred log.
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn set_stock_route(&mut self, path: String, source: String, lines: String) -> bool {
+    self.native.set_stack_route(path, source, lines)
+  }
+
   // Internal agreement with lib/native.js. The registered parser asks for buffered JSON only.
   #[napi(catch_unwind, skip_typescript)]
   pub fn set_json_route(&mut self, method: String, path: String, limit: u32, source: String) -> bool {

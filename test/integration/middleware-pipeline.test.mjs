@@ -10,7 +10,7 @@ import cors from 'cors'
 import oracle from 'express'
 import helmet from 'helmet'
 import morgan from 'morgan'
-import { express, isExpress, start } from './_target.mjs'
+import { express, hasMiddlewareMetadata, isExpress, start } from './_target.mjs'
 
 const origin = 'https://app.example'
 const stats = Symbol.for('express-rs.pipelineStats')
@@ -76,11 +76,12 @@ function realistic(app, api, events) {
   app.get('/api/items/:id', (req, res) => res.json({ id: req.params.id, sid: req.cookies.sid, n: ++hits, items }))
 }
 
-test('realistic-stack skips two layers per dispatch and preserves each reply and combined log', async () => {
+test('realistic-stack preserves replies and logs for simple and encoded cookies', async () => {
   const counts = await compare(realistic, async (base, app, logs) => {
     const replies = []
-    for (const n of [1, 2]) {
-      const reply = await request(`${base}/api/items/7`, 'GET', { origin, cookie: 'sid=abc' })
+    for (const n of [1, 2, 3]) {
+      const cookie = n === 3 ? 'sid=a%62c' : 'sid=abc'
+      const reply = await request(`${base}/api/items/7`, 'GET', { origin, cookie })
       assert.equal(reply.status, 200)
       assert.equal(JSON.parse(reply.text).n, n)
       await nextTurn()
@@ -89,7 +90,9 @@ test('realistic-stack skips two layers per dispatch and preserves each reply and
     }
     return replies
   })
-  if (!isExpress) assert.deepEqual(counts, { dispatches: 2, skipped: 4, calls: 0 })
+  if (isExpress) return
+  if (hasMiddlewareMetadata()) assert.deepEqual(counts, { dispatches: 3, skipped: 2, calls: 0, stack: 2 })
+  else assert.deepEqual(counts, { dispatches: 3, skipped: 6, calls: 0 })
 })
 
 function prefix(app, api) {

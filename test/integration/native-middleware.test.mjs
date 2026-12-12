@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import net from 'node:net'
 import { Writable } from 'node:stream'
 import { test } from 'node:test'
-import { express, isExpress, start } from './_target.mjs'
+import { express, hasMiddlewareMetadata, isExpress, start } from './_target.mjs'
 
 const require = createRequire(import.meta.url)
 const cookies = isExpress ? require('cookie-parser') : express.cookieParser
@@ -271,6 +271,29 @@ test('plain Node listeners and a replaced Morgan token retain the npm middleware
   assert.match(lines[0], / "custom"\n$/)
 })
 
+test('combined adapters read the URL token at finish when serialization changes it', async (t) => {
+  const lines = []
+  const app = stack(lines)
+  const morgan = require('morgan')
+  const original = morgan.url
+  t.after(() => {
+    morgan.url = original
+  })
+  const item = {
+    toJSON() {
+      process.nextTick(() => morgan.token('url', (req, res) => `/late/${req.cookies.sid}/${res.statusCode}`))
+      return 42
+    },
+  }
+  app.get('/items', (_req, res) => res.json({ item }))
+  const { base, close } = await start(app)
+  t.after(close)
+  const response = await fetch(`${base}/items`, { headers: { cookie: 'sid=abc' } })
+  assert.equal(await response.text(), '{"item":42}')
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /"GET \/late\/abc\/200 HTTP\/1.1"/)
+})
+
 test('a custom named combined format keeps the Morgan formatter', async (t) => {
   const morgan = require('morgan')
   const saved = morgan.combined
@@ -303,7 +326,7 @@ test('a thrown handler preserves edits to the per-request cookie object', async 
   assert.equal(lines.length, 1)
 })
 
-for (const [mode, expected] of Object.entries({
+for (const [mode, fallback] of Object.entries({
   both: [3, 0, 0],
   cookies: [0, 3, 0],
   logging: [0, 0, 3],
@@ -335,7 +358,9 @@ for (const [mode, expected] of Object.entries({
       assert.equal(lines.length, n)
       assert.ok(lines[n - 1].includes(`"GET /api/items/7 HTTP/1.1" 200 ${r.headers.get('content-length')} `))
     }
-    if (!isExpress) assert.deepEqual([stats.stack ?? 0, stats.cookies ?? 0, stats.logs ?? 0], expected)
+    if (isExpress) return
+    const expected = hasMiddlewareMetadata() ? [3, 0, 0] : fallback
+    assert.deepEqual([stats.stack ?? 0, stats.cookies ?? 0, stats.logs ?? 0], expected)
   })
 }
 

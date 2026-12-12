@@ -65,6 +65,14 @@ impl Server {
       sys::napi_fatal_exception(env, err);
     }
     check(status)?;
+    // A stock logger commits only after Node drains nextTick. Missing frame resumes the real request.
+    let mut kind = sys::ValueType::napi_undefined;
+    check(sys::napi_typeof(env, out, &mut kind))?;
+    if kind == sys::ValueType::napi_object {
+      let mut frame = ptr::null_mut();
+      check(sys::napi_get_named_property(env, out, c"frame".as_ptr(), &mut frame))?;
+      out = frame;
+    }
     Option::<String>::from_napi_value(env, out)
   }
 
