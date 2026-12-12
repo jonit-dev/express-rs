@@ -43,8 +43,14 @@ function post(base, chunks, { contentType = CT } = {}) {
     let done = false
     let sent = 0
     const closed = new Promise((r) => req.on('close', r))
+    // An early 413 may race a write error. Once the socket closes without
+    // a response, stop the RSS sampler instead of waiting for a reply forever.
+    req.once('close', () => {
+      if (!req.res) reject(new Error('upload closed before the server replied'))
+    })
     req.on('error', (e) => !done && e.code !== 'EPIPE' && e.code !== 'ECONNRESET' && reject(e))
     req.on('response', (res) => {
+      res.on('error', reject)
       const parts = []
       res.on('data', (c) => parts.push(c))
       res.on('end', () => {

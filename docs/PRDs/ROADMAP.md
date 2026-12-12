@@ -50,6 +50,8 @@
 | RX-33 | [Native WebSocket routes (`app.ws`)](PRD-RX-33-native-websocket-routes.md) | Agent | 1–2 days | RX-18, RX-22, RX-23 | `express-ws` API on Rust framing; echo ≥ `fulmine.js` msg/s and ≥3x Express, or floor recorded |
 | RX-34 | [Compiled route call: a short stack view for large route tables](PRD-RX-34-compiled-route-call.md) | Agent | 1 day | RX-15 | routes-1000: router walk -10 us per request, Express semantics unchanged (parity tests on both targets) — ✅ DONE 2026-12-11 (merged; routes-1000 0.61x → 1.15x of fulmine) |
 | RX-35 | [Batched reply ABI: one napi call per batch](PRD-RX-35-batched-reply-abi.md) (Wave 7 — the reply half of RX-27) | Agent | 1–2 days | RX-23, RX-27, RX-29 | `reply` < 1.0 us per response (2.0 to 3.6 today, 16% of api and 22% of json-post@4c); api and json-post@4c ≥ 2.00x fulmine |
+| RX-54 | [Compiled native middleware pipeline](PRD-RX-54-compiled-native-middleware-pipeline.md) | Agent | 3–5 days | RX-27, RX-49 | Unchanged realistic-stack ≥2× Fulmine, ordinary and workers |
+| RX-55 | [Opt-in native cookies and access logging](PRD-RX-55-native-cookies-access-logging.md) | Agent | 3–5 days | RX-54 profile and continuation | Cookie and access-log parity with separately measured opt-in results |
 
 ## Order
 

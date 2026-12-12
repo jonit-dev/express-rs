@@ -3,6 +3,7 @@ node_modules/
 *.node
 compat-report*.json
 .claude/worktrees/
+/.worktrees/
 .afk/
 bench/go-workloads/go-workloads
 bench/go-sse/go-sse

@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
 import { createTestCerts } from './_certs.mjs'
-import { hostLag } from './_lag.mjs'
+import { hostLag, runqueueWaitMs } from './_lag.mjs'
 import { express, isExpress } from './_target.mjs'
 
 const c = createTestCerts()
@@ -239,40 +239,55 @@ test('HTTP/2 streaming upload without content-length completes cleanly', { skip 
 test('AC-4: server.close() sends GOAWAY, rejects new streams, and lets in-flight h2 streams finish', {
   skip,
 }, async () => {
+  let goawaySeen = false
+  let endedBeforeGoaway = null
+  let endedAt = 0
+  let started
+  const handlerRan = new Promise((resolve) => (started = resolve))
+  let onGoaway
+  const goawayGate = new Promise((resolve) => (onGoaway = resolve))
   const app = express()
   app.get('/slow', async (req, res) => {
     res.setHeader('content-type', 'text/plain')
     res.write('first-')
-    await sleep(800) // close() must return in under half of this: a close() that waits for the drain takes all of it
+    started() // close() must see the stream in flight, whatever the host load did to the client
+    // The response ends only after the client saw GOAWAY: a GOAWAY that waits for the drain never comes in time.
+    await Promise.race([goawayGate, sleep(5000)])
+    endedBeforeGoaway = !goawaySeen
+    endedAt = performance.now()
     res.end('second')
   })
   const server = await startH2(app)
   const client = await connectH2(server.address().port)
-  let goawaySeen = false
   client.on('goaway', () => {
     goawaySeen = true
+    onGoaway()
   })
   try {
     const inflight = h2Request(client, { ':path': '/slow' })
-    await sleep(50)
+    await handlerRan
     let closedAt = 0
     const t0 = performance.now()
+    const wait0 = runqueueWaitMs()
     const closed = new Promise((resolve) =>
       server.close(() => {
         closedAt = performance.now()
         resolve()
       }),
     )
-    assert.ok(performance.now() - t0 < 400, 'close() does not block')
+    // Time spent waiting for a CPU is host load; a real blocking wait (sleep, join, condvar) stays in the number.
+    const wait1 = runqueueWaitMs()
+    const took = performance.now() - t0 - (wait1 - wait0)
+    assert.ok(took < 20, `close() blocked ${took.toFixed(1)} ms`)
     for (let i = 0; i < 500 && !goawaySeen; i++) await sleep(10)
     assert.equal(goawaySeen, true, 'client received HTTP/2 GOAWAY')
     await assert.rejects(h2Request(client, { ':path': '/slow' }))
     const res = await inflight
-    const finishedAt = performance.now()
     assert.equal(res.headers[':status'], 200)
     assert.equal(res.body.toString(), 'first-second')
+    assert.equal(endedBeforeGoaway, false, 'GOAWAY arrived while the in-flight response was still open')
     await closed
-    assert.ok(closedAt >= finishedAt - 10, 'close callback fired after in-flight h2 stream finished')
+    assert.ok(closedAt >= endedAt, 'close callback fired after the handler ended the in-flight h2 stream')
   } finally {
     client.close()
   }
@@ -371,7 +386,7 @@ test('keepAliveTimeout sends GOAWAY and closes idle HTTP/2 session cleanly', { s
     await new Promise((resolve) => client.once('close', resolve))
     const ms = performance.now() - t0
     assert.equal(goaway, true)
-    // The timeout is 250 ms: never early, and late only by the scheduler pause seen in the same window.
+    // The timeout is 250 ms: never early, and late only by the scheduler pause (two wake-ups) seen in the same window.
     const pause = lag.gap(performance.timeOrigin + t0, performance.timeOrigin + performance.now())
     assert.ok(
       ms >= 150 && ms <= 500 + 2 * pause,

@@ -104,7 +104,7 @@ jobs:
         if: ${{ matrix.alpine }}
         run: >-
           docker run --rm -e CI -v "$PWD:/w" -w /w node:24-alpine
-          sh -c "apk add --no-cache curl >/dev/null && node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'"
+          sh -c "apk add --no-cache curl coreutils >/dev/null && node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'"
       # The Express compat gate runs once, on the Linux x64 glibc binary: 1261 of 1261 pass today.
       - name: Compat gate (at least 1261 passes)
         if: ${{ matrix.compat }}
