@@ -271,3 +271,53 @@ serializer warrants further work, while the separate parser increased
 paired throughput by only 15.5% in the three rotations. The prototype
 assumes a plain object with the snapshot last and no custom serialization.
 Do not publish an implicit snapshot optimization for mutable JS data.
+
+### 2026-12-11 — Compact log completion
+
+Keep the original closure, live mutable data and nextTick stream write.
+Rust now prepares the address and quoted header fields in the request
+frame. JS completes the line with the original URL, final status and
+byte length. Sample the clock at completion and reuse Morgan's CLF date
+only within that second. Avoid a return trip to Rust with six strings.
+The independent logging adapter still uses Morgan's completion hooks.
+
+A clock installed before listen disables compact dispatch. Install it
+after listen and assert the compact counter. The old implementation
+used the system date across a mocked UTC rollover. The new one matched
+Express on three replies including a clock change inside the handler.
+An instrumented 100-request probe with distinct URLs, user agents and
+referrers saw 100 full log formatting calls before and zero after,
+with 100 correct lines per transport. The cookie and logging tests
+passed 17/17 on Express and both transports. HTTP/2 passed 9/9 on
+both lane settings. Vendored compatibility passed 1,261/1,261 per
+transport from a non-hidden release copy.
+
+On Core i7-1360P with the same three-rotation protocol above, 6e9a4e4
+vs this change, ordinary medians were 82,960 → 87,949 req/s vs Fulmine
+50,221. Four workers were 158,407 → 164,963 vs 129,328. No errors.
+Median paired gains were 4.86% ordinary and 0.46% workers. Worker CPU
+fell from 25.00 to 23.99 µs per success. Keep the worker throughput
+claim open. On Ryzen 9 5900X under concurrent load, libuv on CPU 10
+vs client 14–17, Node 24.22.1, three alternating oha -c 100 -n 30000
+runs after -n 14000, median main-thread user instructions per response
+fell from 176,435 to 168,878. All measured replies were 200.
+
+Separately, the disposable snapshot and GET shortcut used four log fields
+including a second URL copy. The retained implementation uses three.
+On Core i7-1360P, same three-rotation worker protocol and a sink copying
+each line into a Buffer on all targets, the prototype rose from 231,983
+to 246,358 req/s vs Fulmine 127,539, zero errors. That is still 1.93×
+and cannot count for a mutable data gate.
+
+The repository check passed 50 Rust, 497 default, 164 libuv and 332
+Express tests. Release loop fairness gaps were 28 ms Tokio and 21 ms
+libuv. The release rebuild reproduced the tested binary.
+
+Five additional alternating worker rounds with the same consuming sink
+gave 246,338 vs 246,587 req/s after specializing callback arguments
+and hoisting two guard closures. The median paired ratio was 1.0004.
+Discard that follow-up. Fulmine served 128,093 req/s. No errors.
+
+Bridge AC-4/5/6 passed on Ryzen 9 5900X, load 54.1, Node 24.22.1,
+three oha -c 500 -z 30s -w runs. Median 40,918 vs 8,582 req/s,
+zero errors and −2.5% RSS drift.

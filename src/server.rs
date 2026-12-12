@@ -326,7 +326,10 @@ impl JsonRoute {
       referer = single("referrer")?;
     }
     let agent = single("user-agent")?;
-    let mut input = format!("{uri}\n{}\n{referer}\n{agent}", peer.ip());
+    // Send URL, log prefix and suffix, then cookie pairs. Only the URL is also needed by the router.
+    let referer = if referer.is_empty() { "-" } else { referer };
+    let agent = if agent.is_empty() { "-" } else { agent };
+    let mut input = format!("{uri}\n{} - - [\n \"{referer}\" \"{agent}\"", peer.ip());
     crate::native::middleware::append_cookies(&mut input, cookie)?;
     Some(input)
   }

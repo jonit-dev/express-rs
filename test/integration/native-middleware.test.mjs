@@ -354,3 +354,31 @@ test('combined writes retain the context at logger registration when a handler c
   await (await fetch(`${base}/ctx`, { headers: { cookie: 'sid=a' } })).text()
   assert.deepEqual(writes, ['listener'])
 })
+
+test('compact logs use the completion second across a UTC date change', async (t) => {
+  const lines = []
+  const app = express()
+  const stats = { skipped: 0 }
+  app[Symbol.for('express-rs.pipelineStats')] = stats
+  app.use(cookies())
+  app.use(log('combined', { stream: { write: (line) => lines.push(line) } }))
+  function tick(id) {
+    if (id === '2') t.mock.timers.tick(500)
+    return id
+  }
+  app.get('/clock/:id', (req, res) => res.json({ id: tick(req.params.id) }))
+  const { base, close } = await start(app)
+  t.after(close)
+  // Mock only after listen so the global guards select the compact route.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2025, 11, 31, 23, 59, 59, 500) })
+  for (const id of ['0', '1', '2']) {
+    const response = await fetch(`${base}/clock/${id}`, { headers: { 'user-agent': 'clock' } })
+    assert.deepEqual(await response.json(), { id })
+  }
+  if (!isExpress) assert.equal(stats.stack, 3)
+  const dates = ['31/Dec/2025:23:59:59', '31/Dec/2025:23:59:59', '01/Jan/2026:00:00:00']
+  assert.deepEqual(
+    lines,
+    dates.map((date, i) => `127.0.0.1 - - [${date} +0000] "GET /clock/${i} HTTP/1.1" 200 10 "-" "clock"\n`),
+  )
+})
