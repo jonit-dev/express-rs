@@ -85,7 +85,7 @@ counters. Do not execute arbitrary JS during listen-time detection.
 - [ ] The combined opt-in route reaches ≥2× Fulmine raw throughput with zero errors on both ordinary and equal-core worker comparisons. Report distance to Go, matched-load p99, RSS and CPU per request using the [RX-54 measurement protocol](PRD-RX-54-compiled-native-middleware-pipeline.md#measurement-and-release-gates). Keep the unchanged realistic-stack row visible alongside it.
 - [x] Pass RX-54's compatibility, fairness, bridge, regression and repository gates. Verify the dashboard labels opt-in and drop-in rows separately. No opt-in measurement may satisfy a drop-in criterion.
 
-Status 2026-12-12: the `stack-snapshot` opt-in passes the first criterion on Intel (3.52× ordinary, 2.23× workers, better matched-load p99 and RSS). The Ryzen rows were measured at load 36.9 on 24 threads and miss (1.47×, 1.92×). The combined adapters without snapshots remain at 1.63× and 1.24× on Intel. Keep the first box open until a quiet Ryzen run passes.
+Status 2026-12-12: the `stack-snapshot` opt-in passes the first criterion on Intel (3.52× ordinary, 2.23× workers, better matched-load p99 and RSS). The Ryzen rows were measured at load 36.9 on 24 threads and miss (1.47×, 1.92×). The combined adapters without snapshots remain at 1.63× and 1.24× on Intel. Keep the first box open until a quiet Ryzen run passes. Update: the 8291c81 Ryzen run passed (6.78×, 2.43×) at load 19.6.
 
 ## Decisions
 
@@ -516,3 +516,21 @@ passed 164 and the Express suite 342 tests. `npm run check` stopped once
 on `test/native/offload.test.mjs` AC-2 (hello p99 under Brotli load) at
 load 35. The same test failed 2 of 3 times on the ef7a6a0 base at the
 same load, so the failure does not come from this change.
+
+### 8291c81 — Ryzen run, 2026-12-12
+
+Ryzen 9 5900X, release 6dc6f80e (3f0322b code), same protocol, client on
+the default CPUs. The load fell to 9.9 before the start and rose to 19.6
+from other agents during the run. Zero errors.
+[Record](../../bench/results/20261212-093914-workloads-8291c81.json).
+
+| Row | Snapshot req/s | Fulmine | Go | vs Fulmine | p99 ms rs / Fulmine | RSS MiB rs / Fulmine |
+|---|---:|---:|---:|---:|---:|---:|
+| Ordinary | 131,799 | 19,440 | 63,970 | 6.78× | 1.7 / 8.2 | 89 / 87 |
+| Four workers | 188,200 | 77,497 | 94,410 | 2.43× | 1.4 / 3.2 | 177 / 417 |
+
+Both hosts now pass the opt-in 2× rows with a lower p99. Ordinary RSS is
+2 MiB above Fulmine on Ryzen and 10 MiB below on Intel. Worker RSS is
+less than half. Fulmine's ordinary row (19,440 vs 54,054 on Intel)
+looks hurt by the background load more than express-rs. Read the
+ordinary ratio as indicative. The four-worker row is pinned to four cores.
