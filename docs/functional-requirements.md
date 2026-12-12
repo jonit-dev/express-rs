@@ -20,6 +20,8 @@ Competitor facts (checked 2026-12-09): `fulmine.js` 5.34.4 ("Drop-in Express 5 r
 
 **Goal (João, 2026-12-09): beat `fulmine.js`.** Target architecture: [architecture.md](architecture.md) (dual-lane hybrid). Local head-to-head, same run, one process each: hello 0.39x, JSON POST 0.42x, CORS + gzip + JSON 0.97x, static 1.41x of fulmine. Realistic targets per workload class are in the architecture doc. On JS-handled routes parity is the ceiling, because both servers run the same V8 code.
 
+**Owner goal (João, 2026-12-11): 2x `fulmine.js`.** Measured the same run (2026-12-11, `bench/results/20261211-164010-workloads-42f952a.json`): 4.24x and 6.41x on closure-free routes lowered to Rust (RX-25), 22.3x and 15.4x on static files, 1.95x on CORS + gzip + JSON, 1.84x on JSON POST at 4 cores; 1.15x on 1,000 routes, 1.05x realistic stack, 0.93x hello, 0.50x JSON POST on one core. 2x holds for every row whose request can leave V8; `api` and `json-post@4c` are the open 2x targets and both are `JSON.stringify`-bound on the V8 thread.
+
 ## Functional requirements
 
 ### 1. Drop-in Express 5 compatibility (the adoption hook)

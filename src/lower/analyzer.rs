@@ -6,6 +6,8 @@
 //! as the arrow body or as a `return` / expression statement. `E` is built from literals, template literals,
 //! `+`, array and object literals, `req.params.x`, `req.query.x`, locals, and `Date.now()`. Any other identifier
 //! (a closure variable, a global, `this`, `arguments`) is a free variable and rejects the handler.
+pub(crate) mod json;
+
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
   Argument, ArrayExpressionElement, ArrowFunctionBody, BinaryOperator, BindingPattern, CallExpression, Expression,
@@ -64,6 +66,7 @@ pub fn lower(src: &str, route_params: &[&str]) -> Res<Program> {
 
 struct Compiler<'r> {
   route_params: &'r [&'r str],
+  json_get: bool,
   req: String,
   res: String,
   locals: Vec<String>,
@@ -76,6 +79,7 @@ impl<'r> Compiler<'r> {
   fn new(route_params: &'r [&'r str]) -> Self {
     Self {
       route_params,
+      json_get: false,
       req: String::new(),
       res: String::new(),
       locals: Vec::new(),

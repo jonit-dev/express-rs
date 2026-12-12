@@ -150,3 +150,22 @@ test('a fixed-origin cors() does not read the request origin header', { skip: is
     await s.close()
   }
 })
+
+test('gzip preserves the strong ETag and status of a Unicode JSON reply', async () => {
+  const app = express()
+  app.set('etag', 'strong')
+  app.use(compression())
+  app.use((_req, res) => res.status(202).json({ value: '雪'.repeat(1024) }))
+  const s = await start(app)
+  try {
+    const plain = await get(s.base, '/')
+    const gzip = await get(s.base, '/', { headers: { 'accept-encoding': 'gzip' } })
+    assert.equal(gzip.status, 202)
+    assert.equal(gzip.headers['content-encoding'], 'gzip')
+    assert.match(plain.headers.etag, /^"/)
+    assert.equal(gzip.headers.etag, plain.headers.etag)
+    assert.deepEqual(zlib.gunzipSync(gzip.body), plain.body)
+  } finally {
+    await s.close()
+  }
+})

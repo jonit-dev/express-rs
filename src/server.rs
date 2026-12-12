@@ -110,6 +110,13 @@ unsafe fn batch_value(env: sys::napi_env, requests: Vec<Request>, flat: bool) ->
   if !flat {
     return Vec::<Request>::to_napi_value(env, requests);
   }
+  // A single opaque owner for the batch avoids one JS wrapper and finalizer per request.
+  // Mixed batches keep the original order and ordinary dispatch representation.
+  if !requests.is_empty() && requests.iter().all(|r| r.json_route) {
+    let texts = requests.iter().map(Request::json_text).collect::<Result<Vec<_>>>()?;
+    let handles = External::new(requests.into_iter().map(Some).collect::<Vec<_>>());
+    return ToNapiValue::to_napi_value(env, (texts, handles));
+  }
   let mut array = std::ptr::null_mut();
   if sys::napi_create_array_with_length(env, requests.len() * DISPATCH_STRIDE, &mut array) != sys::Status::napi_ok {
     return Err(Error::from_reason("napi could not create the batch"));
@@ -152,6 +159,30 @@ pub struct BatchQueue {
 
 #[napi]
 impl BatchQueue {
+  // A parser miss or a handler error needs the ordinary request exactly once.
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn resume_json(&self, batch: &mut External<Vec<Option<Request>>>, index: u32) -> Result<Taken> {
+    let mut req = batch
+      .get_mut(index as usize)
+      .and_then(Option::take)
+      .ok_or_else(|| Error::from_reason("missing JSON request"))?;
+    req.json_route = false;
+    Ok(Taken(vec![req], true))
+  }
+
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn flush_json(&self, batch: &mut External<Vec<Option<Request>>>, frames: Vec<Option<String>>) -> Result<()> {
+    if batch.len() != frames.len() {
+      return Err(Error::from_reason("incomplete JSON batch"));
+    }
+    for (slot, frame) in batch.iter_mut().zip(frames) {
+      if let Some(request) = slot.take() {
+        request.send_json(frame.ok_or_else(|| Error::from_reason("missing JSON reply"))?);
+      }
+    }
+    Ok(())
+  }
+
   #[napi(catch_unwind, ts_return_type = "any[]")]
   pub fn take(&self) -> Taken {
     Taken(take_batch(&self.queue), self.flat)
@@ -240,6 +271,7 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 /// RX-03 native stages: the leading run of native middleware, in Express order.
 #[derive(Default)]
 pub(crate) struct Native {
+  pub(crate) json: Option<JsonRoute>,
   pub(crate) stages: Vec<Stage>,
   /// RX-19 stages that answer before `stages`.
   pub(crate) inline: Vec<Inline>,
@@ -251,7 +283,89 @@ pub(crate) struct Native {
   pub(crate) lowered: crate::lower::Lowered,
 }
 
+pub(crate) struct JsonRoute {
+  prefix_len: usize,
+  pub(crate) method: String,
+  pub(crate) path: String,
+  pub(crate) limit: u32,
+}
+
+impl JsonRoute {
+  pub(crate) fn text<'a>(&self, parts: &'a hyper::http::request::Parts, body: &'a RequestBody) -> Option<&'a str> {
+    if parts.method.as_str() != self.method || parts.uri.authority().is_some() {
+      return None;
+    }
+    if parts.method == Method::GET {
+      // Express evaluates freshness after the handler. Validators need the full reply path.
+      // Only rule out misses. Express still matches every candidate and handles case folding.
+      if !parts.uri.path().starts_with(&self.path[..self.prefix_len])
+        || parts.headers.contains_key(hyper::header::IF_NONE_MATCH)
+        || parts.headers.contains_key(hyper::header::IF_MODIFIED_SINCE)
+      {
+        return None;
+      }
+      return Some(parts.uri.path_and_query()?.as_str());
+    }
+    let bytes = body.buffered.as_ref()?;
+    if parts.uri.path() != self.path
+      || bytes.len() > self.limit as usize
+      || !crate::request::is_utf8_json(parts.headers.iter())
+    {
+      return None;
+    }
+    std::str::from_utf8(bytes).ok()
+  }
+}
+
 impl Native {
+  // JSON dispatch covers only the leading native middleware. All other layers use ordinary replies.
+  pub(crate) fn json_parts(&self, frame: String) -> Option<(hyper::http::response::Parts, Bytes)> {
+    let bytes = Bytes::from(frame);
+    let status = StatusCode::from_bytes(bytes.get(..3)?).ok()?;
+    let body = bytes.slice(3..);
+    let mut res = Response::new(());
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    h.insert("x-powered-by", HeaderValue::from_static("Express"));
+    if let Some(Stage::Cors(spec)) = self.stages.first() {
+      cors::add_simple(spec, h);
+    }
+    h.insert(
+      hyper::header::CONTENT_TYPE,
+      HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(hyper::header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+    h.insert(
+      hyper::header::ETAG,
+      HeaderValue::from_str(&crate::etag::etag(&body, true)).ok()?,
+    );
+    Some((res.into_parts().0, body))
+  }
+
+  async fn json_response(&self, frame: String, choice: Option<&Choice>) -> Response<Full<Bytes>> {
+    let Some((head, body)) = self.json_parts(frame) else {
+      return plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+    };
+    match self.compressor().zip(choice) {
+      Some((c, choice)) => c.apply_parts(choice, head, body).await,
+      None => Response::from_parts(head, Full::new(body)),
+    }
+  }
+
+  pub(crate) fn set_json_route(&mut self, method: String, path: String, limit: u32, source: String) -> bool {
+    if !crate::lower::analyzer::json::accepts(&source, method == "GET") {
+      return false;
+    }
+    let prefix_len = path.find([':', '*', '{', '\\']).unwrap_or(path.len());
+    self.json = Some(JsonRoute {
+      method,
+      path,
+      limit,
+      prefix_len,
+    });
+    true
+  }
+
   pub(crate) fn set_mime_types(&mut self, table: &str) {
     self.mime = table
       .lines()
@@ -460,6 +574,11 @@ impl RustServer {
   #[napi(catch_unwind)]
   pub fn set_lowered(&mut self, spec: crate::lower::LowerSpec) -> u32 {
     self.native.set_lowered(&spec, self.lowering.clone())
+  }
+
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn set_json_route(&mut self, method: String, path: String, limit: u32, source: String) -> bool {
+    self.native.set_json_route(method, path, limit, source)
   }
 
   /// RX-25: stops (false) or resumes lowered routes; JS calls it when an app setting they copied changes.
@@ -1037,8 +1156,15 @@ async fn handle(
     armed: true,
     _active: active,
   };
-  let request =
+  let json = shared
+    .native
+    .json
+    .as_ref()
+    .and_then(|route| route.text(&parts, &body))
+    .is_some();
+  let mut request =
     Request::new(parts, body, peer, params, tx, guard.slot.clone(), native_miss).with_encrypted(shared.encrypted);
+  request.json_route = json;
   let status = dispatch_handle(&shared, idx, request);
   JS_DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
   if status != Status::Ok {
@@ -1102,6 +1228,7 @@ async fn await_outcome(
   }
   guard.armed = false;
   let mut res = match outcome {
+    Ok(Ok(Outcome::Json(frame))) => shared.native.json_response(frame, choice.as_ref()).await,
     Ok(Ok(Outcome::Reply(reply))) => build_reply(&shared.native, choice.as_ref(), reply).await,
     // An Err from the service makes hyper drop the connection, as socket.destroy() does in Node.
     Ok(Ok(Outcome::Destroy)) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "socket destroyed")),
@@ -1290,6 +1417,18 @@ pub(crate) fn build_parts(reply: Reply) -> (hyper::http::response::Parts, Bytes)
       headers.append(k, v);
     }
   }
+  if let Some(fields) = reply.fields {
+    headers.reserve(fields.len());
+    for (name, value) in fields.iter() {
+      headers.append(name.clone(), value.clone());
+    }
+  }
+  if reply.etag != 0 {
+    // Over the body as JS sent it, before any compression: the value Express computes in `res.send`.
+    if let Ok(v) = HeaderValue::from_str(&crate::etag::etag(&reply.body, reply.etag == 1)) {
+      headers.append(hyper::header::ETAG, v);
+    }
+  }
   (res.into_parts().0, reply.body)
 }
 
@@ -1332,6 +1471,16 @@ mod tests {
   use std::{mem::size_of_val, sync::Arc};
 
   use super::{conn, peek_proto, ConnState, H1Phase, Lifecycle, Timeouts};
+
+  #[test]
+  fn json_response_owns_the_original_body_bytes() {
+    let frame = format!("202{{\"label\":\"{}\"}}", "雪".repeat(4096));
+    let original = frame[3..].as_ptr();
+    let (head, body) = super::Native::default().json_parts(frame).unwrap();
+    assert_eq!(head.status, 202);
+    assert_eq!(body.as_ptr(), original);
+    assert_eq!(head.headers["content-length"], body.len().to_string());
+  }
 
   #[test]
   fn peek_proto_and_h1_phase_stay_compact() {

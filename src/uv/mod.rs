@@ -10,6 +10,7 @@
 //! static file reads and compression run on the Tokio pool (RX-23, `offload_static` and `compress_reply`).
 mod conn;
 mod ffi;
+mod json;
 pub(crate) mod sink;
 mod stream;
 mod tier0;
@@ -478,21 +479,17 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
   } else {
     Box::pin(take_body(st, idle, server.timeouts.request(), body)).await?
   };
+  if let Some(res) = server.json_reply(&parts, &body) {
+    return Ok(left(res));
+  }
   let (tx, rx) = oneshot::channel();
   let mut guard = AbortGuard {
     slot: Arc::new(Mutex::new(AbortSlot::new(server.abort_notify.borrow().clone()))),
     armed: true,
     _active: active,
   };
-  if !server.call_js(Request::new(
-    *parts,
-    body,
-    *peer,
-    Vec::new(),
-    tx,
-    guard.slot.clone(),
-    native_miss,
-  )) {
+  let req = Request::new(*parts, body, *peer, Vec::new(), tx, guard.slot.clone(), native_miss);
+  if !server.call_js(req) {
     guard.armed = false;
     return Ok(left(plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")));
   }
@@ -771,6 +768,12 @@ impl UvServer {
   #[napi(catch_unwind)]
   pub fn set_lowering(&self, on: bool) {
     self.lowering.store(on, std::sync::atomic::Ordering::Relaxed);
+  }
+
+  // Internal agreement with lib/native.js. The registered parser asks for buffered JSON only.
+  #[napi(catch_unwind, skip_typescript)]
+  pub fn set_json_route(&mut self, method: String, path: String, limit: u32, source: String) -> bool {
+    self.native.set_json_route(method, path, limit, source)
   }
 
   /// Tier 0 needs the live app: its `router` and `settings` (read per answer, see `tier0.rs`).

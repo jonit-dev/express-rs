@@ -376,32 +376,13 @@ impl Trie {
   }
 }
 
-/// `etag` package output for `body`: `"<hex length>-<27 chars of base64 SHA-1>"`, weak adds `W/`.
+/// `etag` package output for `body` (see `crate::etag`).
 fn etag(body: &[u8], mode: Etag) -> Option<String> {
-  let hash = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, body);
-  let tag = format!("\"{:x}-{}\"", body.len(), base64_27(hash.as_ref()));
   match mode {
-    Etag::Weak => Some(format!("W/{tag}")),
-    Etag::Strong => Some(tag),
+    Etag::Weak => Some(crate::etag::etag(body, true)),
+    Etag::Strong => Some(crate::etag::etag(body, false)),
     Etag::Off => None,
   }
-}
-
-/// The first 27 base64 characters of a 20-byte digest (the 28th is padding).
-fn base64_27(d: &[u8]) -> String {
-  const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  let mut out = String::with_capacity(28);
-  for c in d.chunks(3) {
-    let n = c
-      .iter()
-      .enumerate()
-      .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
-    for k in 0..=c.len() {
-      out.push(A[(n >> (18 - 6 * k) & 63) as usize] as char);
-    }
-  }
-  out.truncate(27);
-  out
 }
 
 #[cfg(test)]

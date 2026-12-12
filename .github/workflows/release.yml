@@ -97,14 +97,15 @@ jobs:
           name: bindings-${{ matrix.abi }}
           path: .
       - name: Tests
+        timeout-minutes: 10
         if: ${{ !matrix.alpine }}
-        run: node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
+        run: node --test --test-timeout=120000 test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
       # node_modules is pure JS, so the host's npm ci tree mounts into the musl container as is.
       - name: Tests (musl, node:24-alpine)
         if: ${{ matrix.alpine }}
         run: >-
           docker run --rm -e CI -v "$PWD:/w" -w /w node:24-alpine
-          sh -c "apk add --no-cache curl >/dev/null && node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'"
+          sh -c "apk add --no-cache curl coreutils >/dev/null && node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'"
       # The Express compat gate runs once, on the Linux x64 glibc binary: 1261 of 1261 pass today.
       - name: Compat gate (at least 1261 passes)
         if: ${{ matrix.compat }}

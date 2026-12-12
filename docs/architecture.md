@@ -89,16 +89,23 @@ A Tokio pool of `cores - 1` threads does the CPU-heavy work that blocks µWS on 
 
 ## Realistic targets (single process each, same run)
 
-| Workload class | Target vs fulmine.js | Owner |
-|---|---|---|
-| hello, JSON POST (JS-handled) | ≥0.9x after RX-20, ≥1.0x after RX-21/RX-22 | RX-20, RX-21 |
-| 1,000-route table | ≥1.0x | RX-15 |
-| CORS + compression + JSON, large bodies | ≥1.5x | RX-23 |
-| TLS | ≥1.5x at 4+ cores | RX-12 |
-| static | ≥1.0x on the libuv lane (1.41x today on the Tokio lane) | RX-14 |
-| Alpine install, crash safety | Works vs fails (verified: fulmine installs µWS from git and ships no musl binary) | RX-05, RX-11 |
+Measured column: official suite 2026-12-11 (`bench/results/20261211-164010-workloads-42f952a.json`), one process per server, `oha -c 100 -z 8s -w`, median of 3 interleaved runs, load 15.3.
 
-"2x fulmine on every row" is not a target. On JS-handled routes both servers run the same V8 code, so parity is the ceiling.
+| Workload class | Target vs fulmine.js | Measured 2026-12-11 | Owner |
+|---|---|---|---|
+| Closure-free route lowered to Rust (`hello-pure`, `routes-pure`) | ≥2.0x | **4.24x / 6.41x** | RX-25 |
+| static file, br and gzip (native, frozen per file) | ≥2.0x | **22.29x / 15.42x** | RX-14 |
+| CORS + compression + JSON, 40-item body (`api`) | ≥2.0x | 1.95x (open) | RX-23, RX-29 |
+| JSON POST at 4 cores (`json-post@4c`) | ≥2.0x | 1.84x (open) | RX-15, RX-29 |
+| hello, JSON POST on one core (JS-handled) | ≥0.9x | hello **0.93x**, json-post@1c 0.50x (open) | RX-20, RX-21 |
+| 1,000-route table | ≥1.0x | **1.15x** | RX-15, RX-34 |
+| realistic-stack (npm middleware in JS) | ≥1.0x | **1.05x** | RX-19 |
+| TLS | ≥1.5x at 4+ cores | not measured | RX-12 |
+| Alpine install, crash safety | Works vs fails (verified: fulmine installs µWS from git and ships no musl binary) | verified | RX-05, RX-11 |
+
+2x is the floor for a row only while the request can leave V8: a lowered closure-free route or a native static file never enters the isolate, so it answers in Rust at 0.5 to 0.6 ms p99 against fulmine's 2 to 10 ms. A request that runs user JS runs the same V8 code as fulmine, so that class's ceiling is parity plus whatever the native middleware takes off the JS thread: `api` and `json-post@4c` are the 2x targets there, both bound by `JSON.stringify` (46% of the api JS thread, shared with fulmine) plus the napi bridge (22%). 2x on *every* row is not a target and never was; 2x on every row whose work can leave V8 is, and four rows meet it today.
+
+Measured limits of the two open rows (2026-12-11): on `api`, `JSON.stringify` of the row's own payload costs **11.9 us of the row's 21.0 us V8-thread time** (`res.json({id, items})` 42-45k RPS against 97-117k for the same 2248-byte body precomputed, same headers), and fulmine pays the same stringify: the row's ceiling is about 3.7x, and the remaining `reply` crossing (3.6 us) is napi marshaling that three measured attempts could not cut (see the performance log). A later suite run at load 19.8 (`bench/results/20261211-174753-workloads-f1955d9.json`) reproduced the ratios inside the harness spread: hello-pure 4.10x, routes-pure 5.29x, static-br 22.72x, static-gzip 15.76x, api 1.96x, json-post@4c 1.65x, hello 1.07x, routes-1000 1.18x, realistic-stack 0.98x.
 
 ## Horizon (Wave 7, post-launch): Beating Go on JS routes
 

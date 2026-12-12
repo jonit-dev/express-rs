@@ -52,8 +52,8 @@ function get(port, path) {
   })
 }
 
-for (const lane of ['tokio', 'uv']) {
-  test(`AC-1: workers: 4 serves from four threads, one Tokio pool (${lane} lane)`, opts, async (t) => {
+for (const lane of ['tokio', 'uv', '4', '8']) {
+  test(`AC-1: workers: 4 serves from four threads (lane or core count ${lane})`, opts, async (t) => {
     const app = boot({ LANE: lane })
     t.after(() => app.child.kill())
     const port = await app.ready
@@ -73,7 +73,11 @@ for (const lane of ['tokio', 'uv']) {
       // there the check is that the shared port serves with no conflict.
       if (process.platform === 'linux') assert.equal(seen.size, 4, `threads that answered: ${[...seen]}`)
       else assert.ok(seen.size >= 1)
-      assert.equal(runtimes, lane === 'tokio' ? 1 : 0, 'one process-wide Tokio pool, started only when a lane needs it')
+      assert.equal(
+        runtimes,
+        lane === 'tokio' || lane === '8' ? 1 : 0,
+        'one process-wide Tokio pool, started only when a lane needs it',
+      )
     }
     app.child.kill()
     await app.exited

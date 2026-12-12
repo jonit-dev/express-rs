@@ -475,7 +475,7 @@ test('two servers in one process each echo on their own ws route (connection ids
 })
 
 test('a ws server inside a worker thread echoes while the main thread serves its own', async () => {
-  const lib = isExpress ? 'express' : new URL('../../lib/express.js', import.meta.url).pathname
+  const lib = isExpress ? 'express' : require.resolve('../../lib/express.js')
   const code = `
     const { parentPort } = require('node:worker_threads')
     const express = require(${JSON.stringify(lib)})

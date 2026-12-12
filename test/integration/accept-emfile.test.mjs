@@ -68,18 +68,17 @@ test('out of descriptors: no accept spin, and new connections are served once de
   const port = await ready
   assert.equal(await get(port), 200)
   // 400 idle sockets against a limit of 128 descriptors: the server runs out and the rest wait in the backlog.
-  const idle = await Promise.all(
-    Array.from(
-      { length: 400 },
-      () =>
-        new Promise((resolve) => {
-          const s = net.connect(port, '127.0.0.1', () => resolve(s))
-          s.on('error', () => {})
-        }),
-    ),
-  )
+  // Once the listen backlog fills, surplus handshakes may wait for a descriptor
+  // we only free in finally. Require enough connections to exhaust the child.
+  let connected = 0
+  const idle = Array.from({ length: 400 }, () => {
+    const socket = net.connect(port, '127.0.0.1', () => connected++)
+    return socket.on('error', () => {})
+  })
   try {
-    await sleep(500) // let the server reach the limit
+    for (let i = 0; i < 50 && connected < 128; i++) await sleep(100)
+    assert.ok(connected >= 128, 'too few connections to exhaust the descriptor limit')
+    await sleep(500)
     const before = cpuSeconds(child.pid)
     await sleep(2000)
     const used = cpuSeconds(child.pid) - before

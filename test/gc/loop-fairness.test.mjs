@@ -42,12 +42,24 @@ function load(url, conns, ms) {
 }
 
 test('keep-alive load from another process: timers advance, live requests and RSS stay bounded', async (t) => {
-  const stats = { hits: 0, maxGap: 0, maxLive: 0, rss0: process.memoryUsage.rss(), maxRss: 0, last: 0, lastWait: 0 }
+  const stats = {
+    hits: 0,
+    maxGap: 0,
+    maxLive: 0,
+    rss0: process.memoryUsage.rss(),
+    maxRss: 0,
+    last: 0,
+    lastWait: 0,
+    since: 0,
+    maxBetween: 0,
+  }
   const timer = setInterval(() => {
     const now = performance.now()
     const wait = runqueueWaitMs()
     // Only the part of a gap the thread did not spend waiting for a CPU counts: the host load stays out of it.
     if (stats.hits > 0) stats.maxGap = Math.max(stats.maxGap, now - stats.last - (wait - stats.lastWait))
+    stats.maxBetween = Math.max(stats.maxBetween, stats.since)
+    stats.since = 0
     stats.last = now
     stats.lastWait = wait
   }, 5)
@@ -57,21 +69,30 @@ test('keep-alive load from another process: timers advance, live requests and RS
       if (!isExpress) stats.maxLive = Math.max(stats.maxLive, liveRequestCount())
       stats.maxRss = Math.max(stats.maxRss, process.memoryUsage.rss())
     }
+    stats.since++
     spin(20)
     res.send('ok')
   })
   const s = await start(app)
   try {
-    // A busy host slows the clients: repeat the 2 s round (up to 5 times) until the load is big enough to judge.
+    // A busy host slows the clients: repeat the 2 s round (up to 5 times) until ONE round is big enough to judge.
+    // The best single round must reach the rate (a sum over rounds would accept a fifth of it).
     let done = 0
-    for (let round = 0; round < 5 && stats.hits < 3000; round++) {
+    let bestRound = 0
+    for (let round = 0; round < 5 && bestRound <= 1000; round++) {
+      const before = stats.hits
       const runs = await Promise.all(Array.from({ length: CLIENTS }, () => load(`${s.base}/hit`, 50, 2000)))
       done += runs.reduce((a, b) => a + b, 0)
+      bestRound = Math.max(bestRound, stats.hits - before)
     }
     const growthMiB = (stats.maxRss - stats.rss0) / 2 ** 20
-    const info = `done=${done} hits=${stats.hits} maxGap=${stats.maxGap.toFixed(0)}ms maxLive=${stats.maxLive} rss+${growthMiB.toFixed(0)}MiB`
+    const info = `done=${done} hits=${stats.hits} maxGap=${stats.maxGap.toFixed(0)}ms maxBetween=${stats.maxBetween} maxLive=${stats.maxLive} rss+${growthMiB.toFixed(0)}MiB`
     t.diagnostic(info)
-    assert.ok(stats.hits > 1000, `load too small to judge: ${info}`)
+    assert.ok(bestRound > 1000, `load too small to judge (best round ${bestRound} hits): ${info}`)
+    // Requests served between two timer ticks: host load cannot raise it, because one batch holds at most the
+    // requests in flight (CLIENTS x 50). A fair loop served 308 at most; the starved loop served 1,557 or more.
+    assert.ok(stats.maxBetween < 4 * 50 * CLIENTS, `requests served without a timer tick: ${info}`)
+    // Coarse backup in time: the net gap is the on-CPU time plus the sleeps, so a loaded host shrinks the idle 1.2 s.
     assert.ok(stats.maxGap < 500, `event loop starved: ${info}`)
     // Finalizers trail GC by about one young generation of handles (~5k, also on the uv lane). A starved
     // loop never finalizes, so the count grows with the load (26k in 2 s before the fix).

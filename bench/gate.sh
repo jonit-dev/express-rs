@@ -50,5 +50,13 @@ console.log('| Server | RPS per run | Median RPS | non-2xx | socket errors | RSS
 console.log(row('express@5.3.0', e)); console.log(row('express-rs', r))
 const ac4 = r.non2xx === 0 && r.errors === 0, ac5 = Math.abs(r.drift) <= 0.1, ac6 = ratio >= 3
 console.log(`\nAC-4 ${ac4 ? 'PASS' : 'FAIL'} | AC-5 ${ac5 ? 'PASS' : 'FAIL'} | AC-6 ${ac6 ? 'PASS' : 'FAIL'} (${ratio.toFixed(2)}x)`)
+// The dashboard's bridge tile reads `workloads` from this run; before, the gate printed markdown only.
+const side = (s) => ({ rps: s.median, p99Ms: null, errors: s.non2xx + s.errors, runsRps: s.rs.map(Math.round), rssMb: { early: s.mid, late: s.last } })
+require('./bench/result.js').writeResult('bridge-gate', 'bench/gate.sh', {
+  oha: { connections: +conns, durationSec: +dur, runs: +runs, flags: `-c ${conns} -z ${dur}s`, aggregate: 'median' },
+  workloads: [
+    { key: 'bridge', name: 'Bare bridge GET /users/:id', express: side(e), expressRs: side(r), vsExpress: ratio, rssDrift: r.drift, pass: ac4 && ac5 && ac6 },
+  ],
+})
 process.exit(ac4 && ac5 && ac6 ? 0 : 1)
 JS

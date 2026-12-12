@@ -45,9 +45,13 @@
 | RX-26 | [Cranelift route JIT backend](PRD-RX-26-cranelift-route-jit.md) (Wave 7, conditional) | Agent | 4–7 days | RX-25 (go decision) | Beat Go `net/http` CPU/req; W^X graceful fallback; multi-arch CI |
 | RX-27 | [Flat binary ABI between Rust and V8](PRD-RX-27-flat-binary-abi.md) (Wave 7) | Agent | 2–3 days | RX-20, RX-22, RX-23 | ≥10% V8-route RPS gain (or floor); Rule 2 lazy FFI + isolation |
 | RX-28 | [Opt-in multi-isolate V8 worker pool](PRD-RX-28-multi-isolate-worker-pool.md) (Wave 7) | Agent | 2–3 days | RX-09, RX-22, RX-23 | Multi-core workers share 1 Tokio pool; cross-worker drain |
-| RX-29 | [ETag and freshness off the V8 thread](PRD-RX-29-etag-freshness-off-v8.md) (Wave 7) | Agent | 4–8 h | RX-20, RX-22, RX-23 | Profile go/no-go at 5% V8 CPU; byte-identical ETag/304 vs Express; ≥5% RPS or floor |
+| RX-29 | [ETag and freshness off the V8 thread](PRD-RX-29-etag-freshness-off-v8.md) (Wave 7) | Agent | 4–8 h | RX-20, RX-22, RX-23 | Profile go/no-go at 5% V8 CPU; byte-identical ETag/304 vs Express; ≥5% RPS or floor — ✅ DONE 2026-12-11 (merged; hello 0.76x → 0.93x of fulmine, api 1.79x → 1.95x) |
 | RX-30 | [Opt-in native JSON body validation](PRD-RX-30-native-json-body-validation.md) (Wave 7) | Agent | 1–2 days | RX-03, RX-19, RX-23 | Invalid body → 400 with 0 JS calls; Ajv parity corpus; ≥20% RPS vs Ajv or floor |
 | RX-33 | [Native WebSocket routes (`app.ws`)](PRD-RX-33-native-websocket-routes.md) | Agent | 1–2 days | RX-18, RX-22, RX-23 | `express-ws` API on Rust framing; echo ≥ `fulmine.js` msg/s and ≥3x Express, or floor recorded |
+| RX-34 | [Compiled route call: a short stack view for large route tables](PRD-RX-34-compiled-route-call.md) | Agent | 1 day | RX-15 | routes-1000: router walk -10 us per request, Express semantics unchanged (parity tests on both targets) — ✅ DONE 2026-12-11 (merged; routes-1000 0.61x → 1.15x of fulmine) |
+| RX-35 | [Batched reply ABI: one napi call per batch](PRD-RX-35-batched-reply-abi.md) (Wave 7 — the reply half of RX-27) | Agent | 1–2 days | RX-23, RX-27, RX-29 | `reply` < 1.0 us per response (2.0 to 3.6 today, 16% of api and 22% of json-post@4c); api and json-post@4c ≥ 2.00x fulmine |
+| RX-54 | [Compiled native middleware pipeline](PRD-RX-54-compiled-native-middleware-pipeline.md) | Agent | 3–5 days | RX-27, RX-49 | Unchanged realistic-stack ≥2× Fulmine, ordinary and workers |
+| RX-55 | [Opt-in native cookies and access logging](PRD-RX-55-native-cookies-access-logging.md) | Agent | 3–5 days | RX-54 profile and continuation | Cookie and access-log parity with separately measured opt-in results |
 
 ## Order
 

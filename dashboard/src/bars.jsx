@@ -81,22 +81,22 @@ export function WorkloadCard({ w, run }) {
   )
 }
 
-export function EqualCoreCard({ eq, run }) {
+export function EqualCoreCard({ name, eq, run }) {
   if (!eq) return null
-  const vf = eq.fulmineRpsPerGib ? eq.expressRsRpsPerGib / eq.fulmineRpsPerGib : null
-  const vg = eq.goRpsPerGib ? eq.expressRsRpsPerGib / eq.goRpsPerGib : null
+  const vf = speedupVs(eq, 'fulmineCluster')
+  const vg = speedupVs(eq, 'go')
   return (
     <article className="card compare">
       <header>
         <div>
-          <h3>equal-core json-post</h3>
+          <h3>equal-core {name}</h3>
           <p className="card-sub">
             {eq.cores} cores pinned · fulmine cluster={eq.cores}
           </p>
         </div>
         <div className="badges">
-          {vf != null && <span className="badge badge--fulmine">{fmtX(vf)} RPS/GiB vs fulmine</span>}
-          {vg != null && <span className="badge badge--go">{fmtX(vg)} RPS/GiB vs Go</span>}
+          {vf != null && <span className="badge badge--fulmine">{fmtX(vf)} RPS vs fulmine</span>}
+          {vg != null && <span className="badge badge--go">{fmtX(vg)} RPS vs Go</span>}
         </div>
       </header>
       {equalCoreCriteria(eq).map((c) => (

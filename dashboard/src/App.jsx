@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { EqualCoreCard, Legend, Scoreboard, WorkloadCard } from './bars.jsx'
 import {
+  allTargets,
   BASELINE_LABELS,
   BASELINES,
   equalCoreCriteria,
@@ -15,6 +16,7 @@ import {
   speedupVs,
   sseCriteria,
   TARGETS,
+  workerRows,
   workloadCriteria,
 } from './data.js'
 import { FocusSection } from './focus.jsx'
@@ -116,13 +118,8 @@ function RunsTable() {
 }
 
 function presentTargets(run, bridge) {
-  const workloads = [...(run?.workloads ?? []), ...(bridge?.workloads ?? [])]
-  return TARGETS.filter(
-    (t) =>
-      workloads.some((w) => w[t.key] != null) ||
-      (t.key === 'fulmine' && run?.equalCore?.fulmineCluster != null) ||
-      (t.key === 'go' && run?.equalCore?.go != null),
-  )
+  const workloads = [run, bridge].flatMap(allTargets)
+  return TARGETS.filter((t) => workloads.some((w) => w[t.key] != null))
 }
 
 // Every criterion shown on the page (all workloads, equal-core, bridge, TLS) and the express-rs vs express gate.
@@ -130,7 +127,7 @@ function scoreInputs(run, bridge, tls) {
   const rows = [...(run?.workloads ?? []), ...(bridge?.workloads ?? []), ...(tls?.workloads ?? [])]
   const criteria = [
     ...rows.flatMap(workloadCriteria),
-    ...(run?.equalCore ? equalCoreCriteria(run.equalCore) : []),
+    ...workerRows(run).flatMap(({ eq }) => equalCoreCriteria(eq)),
     ...sseCriteria(run?.sse),
   ]
   const gate = rows.filter((w) => speedup(w) != null).map((w) => ({ name: friendlyName(w), x: speedup(w) }))
@@ -198,7 +195,9 @@ export default function App() {
                 {run.workloads.map((w) => (
                   <WorkloadCard key={w.key} w={w} run={run} />
                 ))}
-                <EqualCoreCard eq={run.equalCore} run={run} />
+                {workerRows(run).map(({ key, name, eq }) => (
+                  <EqualCoreCard key={key} name={name} eq={eq} run={run} />
+                ))}
                 {bridge && <WorkloadCard w={bridge.workloads[0]} run={bridge} />}
               </div>
             </section>

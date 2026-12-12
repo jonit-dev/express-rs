@@ -1,6 +1,6 @@
 // Production focus model: turns the selected run plus the weights in relevance.js into ranked rows,
 // a "Fix next" list and an "Already winning" list. Pure functions, no React.
-import { BASELINE_LABELS, fmtInt, friendlyName, metricOf, rssOf, speedupVs } from './data.js'
+import { allTargets, BASELINE_LABELS, fmtInt, friendlyName, metricOf, rssOf, speedupVs, workerRows } from './data.js'
 import { RELEVANCE, relevanceOf } from './relevance.js'
 
 const SIDES = ['express', 'expressRs', 'fulmine', 'go']
@@ -42,15 +42,15 @@ function workloadRows(runs) {
   )
 }
 
-function equalCoreRow(key, eq, run) {
-  if (!eq) return []
+function equalCoreRow({ key, name, eq }, run) {
   const vals = {
     express: null,
     expressRs: eq.expressRsRpsPerGib,
     fulmine: eq.fulmineRpsPerGib,
     go: eq.goRpsPerGib ?? null,
   }
-  return [{ key, run, vals }]
+  const alsoVals = { express: null, expressRs: eq.expressRs?.rps, fulmine: eq.fulmineCluster?.rps, go: eq.go?.rps }
+  return { key, run, vals, alsoVals, label: `equal-core ${name} (${eq.cores} cores)` }
 }
 
 function sseRow(run) {
@@ -66,7 +66,8 @@ function memoryRow(run) {
   const ws = run?.workloads ?? []
   if (!ws.length) return []
   const vals = Object.fromEntries(SIDES.map((s) => [s, median(ws.map((w) => rssOf(w[s])))]))
-  return [{ key: 'memory', run, vals }]
+  const scope = ws.length === 1 ? ws[0].key : `median of ${ws.length} workloads`
+  return [{ key: 'memory', run, vals, label: `${RELEVANCE.memory.label} (${scope})` }]
 }
 
 function compatRow(run) {
@@ -89,11 +90,11 @@ function compatRow(run) {
 }
 
 function errorsRow(run, others) {
-  const all = [run, ...others].filter(Boolean)
-  const sum = (s) => all.flatMap((r) => r.workloads ?? []).reduce((n, w) => n + (w[s]?.errors ?? 0), 0)
+  const all = [run, ...others].flatMap(allTargets)
+  const sum = (s) => all.reduce((n, w) => n + (w[s]?.errors ?? 0), 0)
+  const ran = (s) => all.some((w) => w[s] != null)
+  if (!ran('expressRs')) return []
   const rs = sum('expressRs')
-  if (!all.some((r) => (r.workloads ?? []).some((w) => w.expressRs != null))) return []
-  const ran = (s) => all.some((r) => (r.workloads ?? []).some((w) => w[s] != null))
   const peers = ['express', 'fulmine', 'go']
     .map((s) => `${BASELINE_LABELS[s]} ${ran(s) ? fmtInt(sum(s)) : 'not run'}`)
     .join(' · ')
@@ -127,6 +128,12 @@ function gcRow(run) {
   ]
 }
 
+export const fulmineTarget = (metric) => (metric === 'rps' ? 2 : 1)
+
+function shortfall(ratio, metric) {
+  return ratio == null ? 0 : Math.max(0, 1 - ratio / fulmineTarget(metric))
+}
+
 // ---- Finish one row: attach relevance, ratios and state.
 function finish(m) {
   const rel = relevanceOf(m.key)
@@ -139,10 +146,9 @@ function finish(m) {
   const alsoMm = state === 'ratio' && rel.also ? metricOf(rel.also) : null
   const vsAlso = alsoMm && m.alsoVals ? ratios(m.alsoVals, alsoMm.high) : null
   const belowExpress = m.rpsVsExpress != null && m.rpsVsExpress < 1
-  const gaps = [vs?.fulmine, vsAlso?.fulmine].filter((x) => x != null && x < 1).map((x) => 1 - x)
-  const slowerThanFulmine = gaps.length > 0
+  const gap = Math.max(shortfall(vs?.fulmine, rel.metric), shortfall(vsAlso?.fulmine, rel.also))
+  const belowTarget = gap > 0
   const badGate = m.gate?.level === 'bad' || belowExpress
-  const gap = slowerThanFulmine ? Math.max(...gaps) : 0
   const priority = rel.weight * (badGate ? GATE_BOOST + gap : gap)
   return {
     ...m,
@@ -152,12 +158,12 @@ function finish(m) {
     vsAlso,
     state,
     vs,
-    slowerThanFulmine,
+    belowTarget,
     belowExpress,
     badGate,
-    loses: badGate || slowerThanFulmine,
+    loses: badGate || belowTarget,
     priority,
-    label: rel.label ?? m.name ?? m.key,
+    label: m.label ?? rel.label ?? m.name ?? m.key,
   }
 }
 
@@ -186,8 +192,7 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
   const shown = [run, bridge, tls].filter(Boolean)
   const raw = [
     ...workloadRows(shown),
-    ...equalCoreRow('equal-core', run?.equalCore, run),
-    ...equalCoreRow('equal-core-hello', run?.equalCoreHello, run),
+    ...workerRows(run).map((row) => equalCoreRow(row, run)),
     ...sseRow(run),
     ...memoryRow(run),
     ...compatRow(compat),
@@ -209,11 +214,11 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
     .sort((a, b) => b.priority - a.priority)
   const fix = losers.slice(0, FIX_MAX)
   const winning = real
-    .filter((r) => r.vs?.fulmine >= 1 && !r.slowerThanFulmine && !r.badGate)
+    .filter((r) => r.vs?.fulmine >= 1 && !r.belowTarget && !r.badGate)
     .sort((a, b) => b.rel.weight - a.rel.weight || b.vs.fulmine - a.vs.fulmine)
   // Tier 3 wins are real numbers but not production proof: list them apart, biggest first.
   const synthWins = rows
-    .filter((r) => r.rel.tier === 3 && r.vs?.fulmine >= 1 && !r.badGate)
+    .filter((r) => r.rel.tier === 3 && r.vs?.fulmine >= 1 && !r.loses)
     .sort((a, b) => b.vs.fulmine - a.vs.fulmine)
   const sources = [
     ['workloads', run],
@@ -232,7 +237,7 @@ export function buildFocus({ run, bridge, tls, compat, alpine, gc }) {
     sources,
     counts: {
       leads: winning.length,
-      trails: real.filter((r) => r.slowerThanFulmine).length,
+      trails: real.filter((r) => r.belowTarget).length,
       gates: rows.filter((r) => r.badGate).length,
     },
   }

@@ -43,8 +43,14 @@ function post(base, chunks, { contentType = CT } = {}) {
     let done = false
     let sent = 0
     const closed = new Promise((r) => req.on('close', r))
+    // An early 413 may race a write error. Once the socket closes without
+    // a response, stop the RSS sampler instead of waiting for a reply forever.
+    req.once('close', () => {
+      if (!req.res) reject(new Error('upload closed before the server replied'))
+    })
     req.on('error', (e) => !done && e.code !== 'EPIPE' && e.code !== 'ECONNRESET' && reject(e))
     req.on('response', (res) => {
+      res.on('error', reject)
       const parts = []
       res.on('data', (c) => parts.push(c))
       res.on('end', () => {
@@ -191,7 +197,9 @@ test('a part header that never ends is a 413, not a hang', opts, async () => {
 test('10,000 tiny fields are a 413 LIMIT_FIELD_COUNT by default', opts, async () => {
   await withApp(undefined, async (s) => {
     const field = (i) => `${head(`f${i}`)}v\r\n`
-    const r = await post(s.base, [...Array.from({ length: 10_000 }, (_, i) => field(i)), '--XX--\r\n'])
+    // Keep the same multipart fields without depending on the platform's writev limit.
+    const fields = Array.from({ length: 10_000 }, (_, i) => field(i)).join('')
+    const r = await post(s.base, [fields, '--XX--\r\n'])
     expectLimit(r, 'LIMIT_FIELD_COUNT')
   })
 })

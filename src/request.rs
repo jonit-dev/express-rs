@@ -124,6 +124,8 @@ pub static HEADER_FFI_CALLS: AtomicU64 = AtomicU64::new(0);
 
 pub enum Outcome {
   Reply(Reply),
+  /// Three status digits and the freshly serialized JSON, owned by the worker.
+  Json(String),
   /// RX-08: the head now (its `body` is empty), the body as JS writes it.
   Stream(Reply, stream::Receiver),
   /// `socket.destroy()`: reset the connection, send nothing.
@@ -157,9 +159,12 @@ pub struct Reply {
   pub status: u16,
   /// `name:value\n` lines. Header names cannot hold `:`, values cannot hold `\n`.
   pub headers: String,
+  pub fields: Option<crate::replies::Fields>,
   pub body: Bytes,
   /// The JS `compression()` layer ran for this request: Rust compresses the reply.
   pub compress: bool,
+  /// RX-29: 0 = none, 1 = Rust adds the weak default ETag over `body`, 2 = the strong one.
+  pub etag: u8,
 }
 
 /// Owned copy of hyper's head. A live `Parts` pins the connection's 8 KiB `read_buf` (the uri and every header
@@ -212,6 +217,25 @@ fn collect_headers<'a>(
     out.push(String::from_utf8_lossy(v.as_bytes()).into_owned());
   }
   out
+}
+
+pub(crate) fn is_utf8_json<'a>(headers: impl Iterator<Item = (&'a HeaderName, &'a HeaderValue)>) -> bool {
+  let (mut types, mut json, mut encodings, mut encoded) = (0, false, 0, false);
+  for (k, v) in headers {
+    match k.as_str() {
+      "content-type" => {
+        types += 1;
+        let t = || v.as_bytes().iter().filter(|b| **b != b' ').map(u8::to_ascii_lowercase);
+        json = t().eq(b"application/json".iter().copied()) || t().eq(b"application/json;charset=utf-8".iter().copied());
+      }
+      "content-encoding" => {
+        encodings += 1;
+        encoded = !v.as_bytes().eq_ignore_ascii_case(b"identity");
+      }
+      _ => {}
+    }
+  }
+  json && types == 1 && encodings <= 1 && !encoded
 }
 
 impl RequestParts {
@@ -269,25 +293,8 @@ impl RequestParts {
   /// removed is `application/json` or `application/json;charset=utf-8`, and the body is not content-encoded.
   /// No allocation. A repeated `content-type` or `content-encoding` line answers false (JS joins repeats).
   fn is_utf8_json(&self) -> bool {
-    let (mut types, mut json, mut encodings, mut encoded) = (0, false, 0, false);
-    for (k, v) in self.headers.iter() {
-      match k.as_str() {
-        "content-type" => {
-          types += 1;
-          let t = || v.as_bytes().iter().filter(|b| **b != b' ').map(u8::to_ascii_lowercase);
-          json =
-            t().eq(b"application/json".iter().copied()) || t().eq(b"application/json;charset=utf-8".iter().copied());
-        }
-        "content-encoding" => {
-          encodings += 1;
-          encoded = !v.as_bytes().eq_ignore_ascii_case(b"identity");
-        }
-        _ => {}
-      }
-    }
-    json && types == 1 && encodings <= 1 && !encoded
+    is_utf8_json(self.headers.iter().map(|(k, v)| (k, v)))
   }
-
   fn has_header(&self, name: &str) -> bool {
     self.headers.iter().any(|(k, _)| k.as_str() == name)
   }
@@ -307,11 +314,14 @@ pub(crate) const DISPATCH_STRIDE: usize = 5;
 /// `method_code` for a method JS reads through the `method` getter instead.
 pub(crate) const METHOD_OTHER: u32 = 255;
 /// Bit 8 of the head word: Rust already buffered the request body. Bits 9-10: the HTTP version (see `head_word`).
+/// Bit 11: the request carries `if-none-match` or `if-modified-since`, so it may be fresh (`Request::conditional`).
 const HAS_BODY: u32 = 1 << 8;
+const HAS_VALIDATOR: u32 = 1 << 11;
 
 /// Opaque request handle. Fields cross into JS only when JS asks for them.
 #[napi]
 pub struct Request {
+  pub(crate) json_route: bool,
   parts: RequestParts,
   params: Vec<(String, String)>,
   reply: Option<oneshot::Sender<Outcome>>,
@@ -334,6 +344,54 @@ impl Drop for Request {
 }
 
 impl Request {
+  pub(crate) fn json_text(&self) -> Result<String> {
+    if self.parts.method == hyper::Method::GET {
+      return Ok(self.url_str().to_owned());
+    }
+    self
+      .prebuffered
+      .as_deref()
+      .and_then(|b| std::str::from_utf8(b).ok())
+      .map(str::to_owned)
+      .ok_or_else(|| Error::from_reason("invalid buffered JSON"))
+  }
+
+  pub(crate) fn send_json(mut self, frame: String) {
+    self.drop_body();
+    if let Some(tx) = self.reply.take() {
+      let _ = tx.send(Outcome::Json(frame));
+    }
+  }
+
+  pub(crate) fn send_reply(
+    &mut self,
+    status: u32,
+    headers: String,
+    body: Either<String, &[u8]>,
+    compress: bool,
+    etag: u8,
+    fields: Option<crate::replies::Fields>,
+  ) -> Option<bool> {
+    let tx = self.reply.take()?;
+    let body = match body {
+      Either::A(s) => Bytes::from(s),
+      Either::B(b) => Bytes::copy_from_slice(b),
+    };
+    // Drop an unread body first so hyper closes instead of stalling keep-alive (RFC 9112 9.6).
+    self.drop_body();
+    Some(
+      tx.send(Outcome::Reply(Reply {
+        status: status as u16,
+        headers,
+        fields,
+        body,
+        compress,
+        etag,
+      }))
+      .is_ok(),
+    )
+  }
+
   /// Lets hyper discard the unread body, also when a `read_body` task holds it.
   fn drop_body(&mut self) {
     self.body = None;
@@ -367,6 +425,7 @@ impl Request {
       _ => (None, body.buffered),
     };
     Self {
+      json_route: false,
       parts: RequestParts::owned(parts),
       params,
       reply: Some(reply),
@@ -401,14 +460,19 @@ impl Request {
     (b as u32 as i32, (b >> 32) as u32 as i32)
   }
 
-  /// The first dispatch value after the handle: method code (bits 0-7), `HAS_BODY`, version (0: 1.1, 1: 1.0, 2: 2.0).
+  /// The first dispatch value after the handle: method code (bits 0-7), `HAS_BODY`, version (0: 1.1, 1: 1.0, 2: 2.0),
+  /// `HAS_VALIDATOR`.
   fn head_word(&self) -> u32 {
     let version = match self.parts.version {
       hyper::Version::HTTP_10 => 1,
       hyper::Version::HTTP_2 => 2,
       _ => 0,
     };
-    self.method_code() | if self.prebuffered.is_some() { HAS_BODY } else { 0 } | version << 9
+    self.method_code()
+      | if self.prebuffered.is_some() { HAS_BODY } else { 0 }
+      | version << 9
+      // One header scan on the Tokio thread instead of a napi getter call per request on the V8 thread.
+      | if self.conditional() { HAS_VALIDATOR } else { 0 }
   }
 
   /// Converts `self` and its flat dispatch fields into JS values, in `DISPATCH_STRIDE` order. Moves the handle.
@@ -606,24 +670,18 @@ impl Request {
     headers: String,
     body: Either<String, &[u8]>,
     compress: Option<bool>,
+    etag: Option<u8>,
   ) -> Result<bool> {
-    let tx = self
-      .reply
-      .take()
-      .ok_or_else(|| Error::from_reason("response already sent"))?;
-    let body = match body {
-      Either::A(s) => Bytes::from(s),
-      Either::B(b) => Bytes::copy_from_slice(b),
-    };
-    // Drop an unread body first so hyper closes instead of stalling keep-alive (RFC 9112 9.6).
-    self.drop_body();
-    let sent = tx.send(Outcome::Reply(Reply {
-      status: status as u16,
-      headers,
-      body,
-      compress: compress.unwrap_or(false),
-    }));
-    Ok(sent.is_ok())
+    self
+      .send_reply(
+        status,
+        headers,
+        body,
+        compress.unwrap_or(false),
+        etag.unwrap_or(0),
+        None,
+      )
+      .ok_or_else(|| Error::from_reason("response already sent"))
   }
 
   /// RX-08: sends the head now; the body follows through `writeChunk` until `endStream`.
@@ -638,8 +696,10 @@ impl Request {
     let head = Reply {
       status: status as u16,
       headers,
+      fields: None,
       body: Bytes::new(),
       compress: compress.unwrap_or(false),
+      etag: 0,
     };
     Ok(tx.send(Outcome::Stream(head, receiver)).is_ok())
   }

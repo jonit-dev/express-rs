@@ -1,0 +1,97 @@
+{
+  "suite": "workloads",
+  "date": "2026-12-10",
+  "recordedAt": "2026-12-10T20:58:25.153Z",
+  "commit": "81b5d76",
+  "dirty": true,
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "load": 13,
+  "node": "v24.22.1",
+  "source": "bench/workloads.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 10,
+    "runs": 3,
+    "flags": "-c 100 -z 10s -w",
+    "aggregate": "median"
+  },
+  "lane": "auto",
+  "workloads": [
+    {
+      "key": "realistic-stack",
+      "name": "realistic-stack",
+      "express": {
+        "rps": 10832.044804181045,
+        "p99Ms": 12.678283,
+        "rssMb": 107.4375,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 15709.311905877727,
+        "p99Ms": 9.323563,
+        "rssMb": 1200.64453125,
+        "errors": 0
+      },
+      "fulmine": {
+        "rps": 23690.059095131848,
+        "p99Ms": 7.158297,
+        "rssMb": 96.359375,
+        "errors": 0
+      },
+      "vsExpress": 1.4502628257052734,
+      "vsFulmine": 0.663118308096829,
+      "pass": false
+    },
+    {
+      "key": "static-br",
+      "name": "static-br",
+      "express": {
+        "rps": 10062.863829682497,
+        "p99Ms": 16.028533,
+        "rssMb": 256.4921875,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 413605.6329136204,
+        "p99Ms": 0.752556,
+        "rssMb": 90.48046875,
+        "errors": 0
+      },
+      "fulmine": {
+        "rps": 15099.042832854368,
+        "p99Ms": 10.841564,
+        "rssMb": 202.98046875,
+        "errors": 0
+      },
+      "vsExpress": 41.10217925175585,
+      "vsFulmine": 27.392837909807504,
+      "pass": true
+    },
+    {
+      "key": "static-gzip",
+      "name": "static-gzip",
+      "express": {
+        "rps": 9645.181776938502,
+        "p99Ms": 15.736535,
+        "rssMb": 248.9375,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 441235.7271299579,
+        "p99Ms": 0.687256,
+        "rssMb": 85.68359375,
+        "errors": 0
+      },
+      "fulmine": {
+        "rps": 21871.81062918021,
+        "p99Ms": 7.412105,
+        "rssMb": 157.20703125,
+        "errors": 0
+      },
+      "vsExpress": 45.74675079581667,
+      "vsFulmine": 20.173717421514457,
+      "pass": true
+    }
+  ]
+}

@@ -18,6 +18,11 @@ export declare class BatchQueue {
   take(): any[]
 }
 
+/** Validated constant middleware fields. Each reply owns its dynamic headers. */
+export declare class PreparedHeaders {
+  constructor(lines: string)
+}
+
 /** The counter the JS layer owns. `addRateLimit` hands the same one to the server. */
 export declare class RateLimiter {
   constructor(windowMs: number, limit: number)
@@ -103,7 +108,7 @@ export declare class Request {
   headers(): Array<string>
   /** Sends the response. `headers` holds `name:value
   ` lines (one FFI string, not one per header). */
-  reply(status: number, headers: string, body: string | Uint8Array, compress?: boolean | undefined | null): boolean
+  reply(status: number, headers: string, body: string | Uint8Array, compress?: boolean | undefined | null, etag?: number | undefined | null): boolean
   /** RX-08: sends the head now; the body follows through `writeChunk` until `endStream`. */
   startStream(status: number, headers: string, compress?: boolean | undefined | null): boolean
   /** Queues a body chunk. False when the queue is full (wait for drain) or the client is gone. */
@@ -309,6 +314,9 @@ export interface FileInfo {
   mimetype: string
 }
 
+/** Flat [request, status, flags, headers, body] records in response-completion order. */
+export declare function flushReplies(frame: unknown[], block?: PreparedHeaders | undefined | null): null | Buffer
+
 export declare function headerFfiCalls(): number
 
 export interface Hit {
@@ -377,6 +385,10 @@ export interface Parsed {
   fields: Array<Field>
   files: Array<StoredFile>
 }
+
+export declare function replyFlushCount(): number
+
+export declare function replyFrameCount(): number
 
 /** How many Tokio runtimes this process built: 0 before a lane needs one, then 1 however many isolates run (RX-28). */
 export declare function runtimeInitCount(): number

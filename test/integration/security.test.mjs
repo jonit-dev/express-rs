@@ -24,27 +24,37 @@ test('/:a-:b: dash-heavy paths answer fast (no ReDoS) and match express', async 
     app.get('/c/:x', (req, res) => res.json(req.params))
     return app
   }
-  const medianMs = async (base, path) => {
-    await timed(base, path) // warm up
-    const times = []
-    for (let i = 0; i < 5; i++) times.push((await timed(base, path)).ms)
-    return median(times)
+  const sample = async (base, path, list) => {
+    const { r, ms } = await timed(base, path)
+    assert.notEqual(r.status, 431, 'the path must reach the router, not the header cap')
+    list.push(ms)
+  }
+  // Medians of 7 requests each, taken alternately: a host stall hits both paths alike.
+  const medians = async (base, path, controlPath) => {
+    const [times, controls] = [[], []]
+    await sample(base, path, [])
+    await sample(base, controlPath, []) // warm up
+    for (let i = 0; i < 7; i++) {
+      await sample(base, path, times)
+      await sample(base, controlPath, controls)
+    }
+    return [median(times), median(controls)]
   }
   const s = await start(mk(express))
   const o = await start(mk(realExpress))
   try {
-    // 10,000 chars fits Node's 16 KB header cap: exact parity. 50,000 is tested for speed below.
+    // 10,000 chars fits Node's 16 KB header cap: exact parity, and these paths reach the router for the timing below.
     for (const path of [`/${'-'.repeat(10_000)}`, `/${'a-'.repeat(5000)}b`, `/${'-'.repeat(5000)}x`, '/-', '/a-']) {
       const got = await rawGet(s.base, path)
       const want = await rawGet(o.base, path)
       assert.equal(got.status, want.status, path.slice(0, 20))
       assert.equal(got.text.split('\r\n\r\n')[1], want.text.split('\r\n\r\n')[1], path.slice(0, 20))
     }
-    for (const path of [`/${'-'.repeat(50_000)}`, `/${'a-'.repeat(25_000)}b`, `/${'-'.repeat(25_000)}!`]) {
-      // The bound is 5x a plain 50,000-char request measured in the same run (2 ms floor, so 10 ms on an idle
-      // host). A busy host slows both alike, while a ReDoS path takes seconds.
-      const control = await medianMs(s.base, `/c/${'a'.repeat(50_000)}`)
-      const ms = await medianMs(s.base, path)
+    // Timed paths stay under the 16 KB cap, so the router runs (a 431 answer is a failure). The bound is 5x a plain
+    // request of the same size measured in the same run (2 ms floor): a busy host slows both alike, while a
+    // quadratic ReDoS at n = 10,000 takes 100 ms or more.
+    for (const path of [`/${'-'.repeat(10_000)}`, `/${'a-'.repeat(5000)}b`, `/${'-'.repeat(10_000)}!`]) {
+      const [ms, control] = await medians(s.base, path, `/c/${'a'.repeat(10_000)}`)
       assert.ok(
         ms < 5 * Math.max(control, 2),
         `median ${ms.toFixed(1)} ms for ${path.slice(0, 12)} (control ${control.toFixed(1)} ms)`,
