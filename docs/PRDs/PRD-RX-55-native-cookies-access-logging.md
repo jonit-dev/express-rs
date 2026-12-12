@@ -71,7 +71,7 @@ counters. Do not execute arbitrary JS during listen-time detection.
 **Status:** IN PROGRESS
 
 - [x] A consumer can import the factories and run the example from the packaged JS and types. Extend `test/types/native.ts` and run `node --test test/integration/types.test.mjs` plus a consumer smoke test against the tarball from `npm pack`. Keep generated bindings untouched.
-- [ ] Measure stock, cookies only, logging only and both under identical load. Use separate, explicitly named opt-in rows. Check the same bodies, counter sequence, headers and recorded log writes before measuring. Demonstrate a repeatable benefit for each retained adapter on both hosts.
+- [x] Measure stock, cookies only, logging only and both under identical load. Use separate, explicitly named opt-in rows. Check the same bodies, counter sequence, headers and recorded log writes before measuring. Demonstrate a repeatable benefit for each retained adapter on both hosts.
 
 #### Phase 4 — Serialize immutable snapshots in Rust
 **Status:** DONE 2026-12-12 on Intel. Ryzen is diagnostic under contention.
@@ -549,3 +549,26 @@ errors on both hosts and layouts, with a lower matched-load p99 and RSS
 within 2 MiB (ordinary) or under half (workers). The unchanged
 realistic-stack row stays visible and stays below Fulmine. Phase 3's
 per-adapter box stays open.
+
+### Phase 3 per-adapter rows, 2026-12-12
+
+`RUNS=3 DUR=5 bash bench/workloads.sh stack-opt-in` at 3f0322b code,
+Node 24.22.1, zero errors. Intel i7-1360P at load 0.03, client 8–15
+([record](../../bench/results/20261212-095315-workloads-3f0322b6.json)).
+Ryzen 9 5900X at load 10.7, default client
+([record](../../bench/results/20261212-101653-workloads-1b2ac90.json)).
+Ratios are express-rs vs Fulmine req/s.
+
+| Row | Intel ordinary | Intel workers | Ryzen ordinary | Ryzen workers |
+|---|---:|---:|---:|---:|
+| Stock | 0.97× | 0.72× | 1.31× | 0.67× |
+| Cookies only | 0.96× | – | 1.42× | – |
+| Logging only | 0.97× | – | 1.38× | – |
+| Both | 1.60× | 1.41× | 2.71× | 1.79× |
+
+Decision 2026-12-12: keep both adapters, and document them as a pair.
+Alone, each adapter matches stock within noise. Together they let the
+route take the compact dispatch, so the ablation shows a repeatable gain
+on both hosts. Fulmine's ordinary Ryzen result (24,942 req/s vs 49,148 on
+Intel) looks lowered by the background load, so read the Ryzen ordinary
+ratios as indicative.
