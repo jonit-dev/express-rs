@@ -479,3 +479,40 @@ which proves the test reaches it. Strict TypeScript accepts
 `express.snapshot()` and rejects a push to the frozen copy. Chromium
 showed both snapshot rows with opt-in labels for both hosts. The Intel run
 shows them under "Already winning".
+
+### 3f0322b — review fixes, 2026-12-12
+
+An Opus 5.5 xhigh review of `ef7a6a0..fbbb921` found three bugs. Each fix
+has a red-green test.
+
+- `PathAndQuery` alone accepts `#x`, but hyper's `Uri` answers 400. The
+  direct GET path ran the handler for `GET #x`. A handler error then stayed
+  in `uvEntry` and was sent to the next request. `stack_get` now takes only
+  targets that start with `/`.
+- `JSON.rawJSON('-0e<n>')` in a reply looked like a snapshot marker. It
+  could splice another snapshot's data, and an unknown id threw out of
+  the Tokio batch and stopped Node. `splice` now counts `-0e` in the text
+  and uses plain `JSON.stringify` on a mismatch. `flush_json` drops only
+  the bad request (500).
+- Snapshot ids are u32. `register` now skips id 0 and every live id
+  after the counter wraps.
+
+The review found no byte, log-length, header, lifetime or number-format
+difference in the other areas it tested. Not changed: a direct reply
+during `server.close()` has no `connection: close` header. The POST
+direct path already behaves this way.
+
+Intel i7-1360P, load 7.9, same protocol as 7a465a0, release 6dc6f80e,
+[record](../../bench/results/20261212-081500-workloads-3f0322b6.json):
+
+| Row | Snapshot req/s | Fulmine | Go | vs Fulmine | p99 ms rs / Fulmine | RSS MiB rs / Fulmine |
+|---|---:|---:|---:|---:|---:|---:|
+| Ordinary | 204,146 | 54,054 | 88,595 | 3.78× | 1.0 / 2.1 | 87 / 97 |
+| Four workers | 288,083 | 128,792 | 122,310 | 2.24× | 0.8 / 1.6 | 187 / 406 |
+
+Release 3f0322b on Ryzen: compatibility 1,261/1,261 on Tokio and on
+libuv. Loop fairness maxGap 15 ms Tokio and 33 ms libuv. The libuv suite
+passed 164 and the Express suite 342 tests. `npm run check` stopped once
+on `test/native/offload.test.mjs` AC-2 (hello p99 under Brotli load) at
+load 35. The same test failed 2 of 3 times on the ef7a6a0 base at the
+same load, so the failure does not come from this change.
