@@ -136,3 +136,63 @@ The checkout passed npm run check on CPUs 4–9 with 50 Rust tests,
 release binary. Out-of-process fairness passed on both release transports
 with maximum timer gaps of 13 ms Tokio and 16 ms libuv. Keep the draft
 open for performance and regression gates.
+
+### e9d7501 — Release measurements, 2026-12-11
+
+Node 24.22.1, auto lane, three interleaved target runs per row.
+`oha -c 100 -z 5s -w` after `-c 50 -z 2s`, cookie sid=abc, origin
+https://app.example. Default unpinned ordinary servers. Four workers on
+0/2/4/6 vs client 8–15 on Core i7-1360P (load 6.7), 0–3 vs 4–7 on
+Ryzen 9 5900X (load 57.6). Both records have clean source stamps.
+The opt-in rows below had zero errors. All four missed 2× Fulmine.
+
+| Host / layout | Stock req/s | Both req/s | vs Fulmine | vs Go | Both p99 ms | Both RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Intel ordinary | 47,686 | 73,376 | 1.47× | 0.84× | 2.23 | 87 |
+| Intel workers | 93,247 | 157,178 | 1.22× | 1.28× | 1.43 | 183 |
+| Ryzen ordinary | 20,596 | 8,468 | 0.70× | 0.19× | 48.27 | 90 |
+| Ryzen workers | 43,108 | 48,357 | 1.54× | 1.02× | 14.70 | 181 |
+
+Ordinary cookie-only and logging-only results were 46,264 and 46,175
+on Intel, 15,338 and 12,820 on Ryzen. Neither independently demonstrated
+a repeatable improvement. Keep the gate open. Chromium verified separate
+ordinary and worker labels and the recorded Fulmine and Go comparisons
+for both layouts and both hosts. All seven builds and seven platform
+tests passed on the draft.
+
+Ryzen repeat, same flags and affinity with a 1s warm-up, five alternating
+stock/combined pairs, load 45–65. Paired throughput ratios reversed
+to 1.986× ordinary and 0.630× workers. Median process CPU per success
+fell from 90.68 to 50.75 µs ordinary and 104.52 to 57.49 µs workers.
+Zero errors. Other compilers and browser jobs were active. Do not
+claim stable throughput on this machine.
+
+Matched-load probes use the same flags with `-q` at 60% of the slowest
+opt-in, Fulmine or Go median and `--latency-correction`, three rotations.
+Columns below give p99 ms / RSS MiB / process CPU µs per success.
+The ordinary Ryzen stock server sustained only 4,661 of 5,080 req/s,
+so its corrected tail includes queuing. No request errors.
+
+| Host / offered req/s | Stock | Both | Fulmine | Go |
+|---|---:|---:|---:|---:|
+| Ryzen ordinary 5,080 | 1019 / 106 / 113 | 51 / 90 / 82 | 112 / 87 / 91 | 3 / 22 / 154 |
+| Ryzen workers 18,876 | 23 / 213 / 100 | 5.8 / 185 / 52 | 37 / 414 / 73 | 5.2 / 17 / 63 |
+
+Ryzen 9 5900X bridge, Node 24.22.1, load 38, three runs per target
+with oha -c 500 -z 30s -w. AC-4/5/6 passed, zero errors, 0.2% RSS
+drift, 67,733 vs 15,294 req/s. Keep this distinct from application
+middleware throughput.
+
+### Serialization follow-up
+
+On Ryzen 9 5900X, Node 24.22.1 libuv, oha -c 100 -n 180000 after
+-n 30000, the JSON.stringify helper accounted for 55.1% of sampled
+non-idle V8 self time. A second test used CPU 6 vs 8–11, three
+alternating passes per variant, oha -c 100 -n 30000 after -n 14000,
+load 44–62. All measured replies were 200. Median perf stat
+main-thread user instructions per response were 269,046 stock,
+269,084 cookies only, 269,378 logging only, 176,439 combined and
+215,298 Fulmine. Neither single adapter reduced instruction count.
+The experimental Node 24 --json-stringify-fast-path option took
+combined and Fulmine to 141,769 and 180,620 respectively. Keep the
+default runtime unchanged. This experiment does not meet the gate.
