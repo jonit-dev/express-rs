@@ -107,8 +107,10 @@ impl Server {
     let httparse::Status::Complete(end) = req.parse(data).ok()? else {
       return None;
     };
-    // Hyper parses the target the same way. A pipelined request stays with hyper.
-    let uri: hyper::http::uri::PathAndQuery = req.path?.parse().ok()?;
+    // Hyper's Uri parses an origin-form target with PathAndQuery, which alone also accepts
+    // `#x` and `?x`. A pipelined request stays with hyper.
+    let target = req.path.filter(|p| p.starts_with('/'))?;
+    let uri: hyper::http::uri::PathAndQuery = target.parse().ok()?;
     if end != data.len() || req.method? != "GET" || req.version != Some(1) || !uri.path().starts_with(route.prefix()) {
       return None;
     }

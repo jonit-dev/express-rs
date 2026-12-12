@@ -1,7 +1,8 @@
 //! Opt-in JSON snapshots (`express.snapshot`). The app hands over a frozen copy of plain data once.
 //! Rust keeps it as typed values and writes every string and number again for each response.
 //! No encoded bytes are kept between responses. A reply frame that starts with NUL holds
-//! markers `-0e<id>` outside strings. `JSON.stringify` never writes `-0`, so a marker is unambiguous.
+//! markers `-0e<id>` outside strings. `JSON.stringify` writes `-0e` only for `JSON.rawJSON` text,
+//! so JS counts the markers and keeps a reply that already holds one in JS.
 use std::{
   collections::HashMap,
   fmt::Write,
@@ -219,9 +220,13 @@ pub(crate) fn expand(text: String) -> Option<String> {
   Frame::lookup(text).map(Frame::expand)
 }
 
+// Ids wrap after 2^32 snapshots: skip 0 and every id still alive.
 fn register(tree: Tree) -> u32 {
-  let id = NEXT.fetch_add(1, Ordering::Relaxed);
-  crate::panic::lock(&SNAPSHOTS).insert(id, Arc::new(tree));
+  let mut registry = crate::panic::lock(&SNAPSHOTS);
+  let id = std::iter::repeat_with(|| NEXT.fetch_add(1, Ordering::Relaxed))
+    .find(|id| *id != 0 && !registry.contains_key(id))
+    .unwrap();
+  registry.insert(id, Arc::new(tree));
   id
 }
 

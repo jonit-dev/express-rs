@@ -535,3 +535,20 @@ test('the raw libuv GET path sends the same replies and logs as the hyper path',
   assert.deepEqual(new Set(lines.filter((l) => !l.includes(' 304 '))), new Set([line]))
   if (!isExpress) assert.ok(stats.stack >= 5)
 })
+
+test('request targets hyper rejects never reach the handler on the raw libuv path', async (t) => {
+  const lines = []
+  const app = stack(lines)
+  let hits = 0
+  app.get('/', (_req, res) => res.json({ n: ++hits }))
+  const { server, close } = await start(app)
+  t.after(close)
+  const port = server.address().port
+  for (const target of ['#x', '?x']) {
+    const head = (extra = '') => `GET ${target} HTTP/1.1\r\nhost: x\r\n${extra}\r\n`
+    const [direct] = await exchange(port, head(), 1)
+    const [hyper] = await exchange(port, head('x-probe: 1\r\n'), 1)
+    assert.deepEqual({ target, ...direct }, { target, ...hyper })
+  }
+  if (!isExpress) assert.equal(hits, 0)
+})

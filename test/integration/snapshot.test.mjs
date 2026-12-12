@@ -69,6 +69,21 @@ test('snapshots send the same bytes as JSON.stringify at the top level or in any
   if (!isExpress) assert.deepEqual([...lookups.values()], [2, 4, 1], 'compact JSON dispatch of objects')
 })
 
+test('raw JSON that looks like a snapshot marker is sent as written', async (t) => {
+  const items = snapshot([{ id: 1 }])
+  const forged = [JSON.rawJSON('-0e1'), JSON.rawJSON('-0e4294967295')]
+  const reply = await serve(t, (_req, res) => res.json({ items, forged }))
+  for (let i = 0; i < 2; i++) assert.equal(await reply.get(), '{"items":[{"id":1}],"forged":[-0e1,-0e4294967295]}')
+})
+
+test('tiny snapshots as long as their markers are still spliced', async (t) => {
+  for (const tiny of [[], [1], [12], [123], [1234], [12345]]) {
+    const one = snapshot(tiny)
+    const reply = await serve(t, (_req, res) => res.json({ one }))
+    assert.equal(await reply.get(), JSON.stringify({ one: tiny }))
+  }
+})
+
 test('a snapshot keeps its values after the source changes, and replacing it updates replies', async (t) => {
   const source = [{ id: 1, name: 'one' }]
   let items = snapshot(source)

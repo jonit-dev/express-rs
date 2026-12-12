@@ -181,7 +181,10 @@ impl BatchQueue {
     for (slot, frame) in batch.iter_mut().zip(frames) {
       if let Some(request) = slot.take() {
         let frame = frame.ok_or_else(|| Error::from_reason("missing JSON reply"))?;
-        request.send_json(crate::snapshot::Frame::resolve(frame)?);
+        // An unknown snapshot drops this request (500) and keeps the rest of the batch.
+        if let Ok(frame) = crate::snapshot::Frame::resolve(frame) {
+          request.send_json(frame);
+        }
       }
     }
     Ok(())
