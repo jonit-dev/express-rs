@@ -175,6 +175,8 @@ so its corrected tail includes queuing. No request errors.
 
 | Host / offered req/s | Stock | Both | Fulmine | Go |
 |---|---:|---:|---:|---:|
+| Intel ordinary 29,951 | 4.094 / 111.9 / 50.57 | 1.252 / 85.4 / 39.34 | 7.316 / 89 / 23.04 | 1.372 / 21 / 114.03 |
+| Intel workers 73,588 | 17.759 / 233.4 / 41.4 | 1.604 / 185.5 / 19.41 | 1.778 / 404.9 / 25.49 | 1.956 / 17.7 / 26.09 |
 | Ryzen ordinary 5,080 | 1019 / 106 / 113 | 51 / 90 / 82 | 112 / 87 / 91 | 3 / 22 / 154 |
 | Ryzen workers 18,876 | 23 / 213 / 100 | 5.8 / 185 / 52 | 37 / 414 / 73 | 5.2 / 17 / 63 |
 
@@ -196,3 +198,14 @@ main-thread user instructions per response were 269,046 stock,
 The experimental Node 24 --json-stringify-fast-path option took
 combined and Fulmine to 141,769 and 180,620 respectively. Keep the
 default runtime unchanged. This experiment does not meet the gate.
+
+2026-12-11 — Reject fast-json-stringify 7.4.1 for this route. A disposable
+copy replaced the compact reply encoder with a precompiled response
+schema. Byte checks covered a missing sid, escaped text, Unicode and
+edits to nested prices and tags. The same Ryzen 9 5900X, Node 24.22.1,
+libuv, CPU 6 vs 8–11 and oha -c 100 -n 30000 after -n 14000 protocol
+gave 176,480 median main-thread user instructions per response with
+JSON.stringify and 194,027 with the schema (+9.9%). The schema used
+more instructions in all three pairs. All 180,000 measured requests
+returned 200. Load ranged from 49 to 65, so use the instruction counts
+for this decision. Keep the package out of runtime dependencies.
