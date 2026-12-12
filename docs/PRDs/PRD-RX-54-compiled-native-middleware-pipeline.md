@@ -130,7 +130,6 @@ after listen. Start with failing assertions for the missing optimization.
 comparison target. Report the measured distance even after clearing
 the Fulmine gate. Do not count an opt-in result toward either drop-in row.
 
-
 2026-12-11 — Compile the two adjacent, root-mounted Helmet and fixed
 CORS layers in either order. Identify library factories by identity in a
 WeakMap. Keep request-dependent OPTIONS in the original chain for mixed
@@ -222,7 +221,6 @@ native jsDispatchCount measures crossings. The JS counters also measure
 actual executions of the original factory functions, including a control
 where a route is added mid-request and the following request deoptimizes.
 
-
 On Node 24.22.1 the release pipeline suite plus the CORS and Helmet
 suites passed 45 on Tokio, 45 on libuv and 35 on Express with 10
 native-only skips. Added a wrapping function carrying the CORS symbol
@@ -291,6 +289,8 @@ per GiB against Fulmine using summed process RSS.
 |---|---|---:|---:|---:|---:|---:|---:|
 | Ryzen 9 5900X | ordinary | 5,892 | 10,635 | 44,858 | 0.55× | 0.13× | — |
 | Ryzen 9 5900X | workers | 43,401 | 71,895 | 76,447 | 0.60× | 0.57× | 1.03× |
+| Intel i7-1360P | ordinary | 48,672 | 49,588 | 87,351 | 0.98× | 0.56× | — |
+| Intel i7-1360P | workers | 96,670 | 136,582 | 129,554 | 0.71× | 0.75× | 1.11× |
 
 [Ryzen run](../../bench/results/20261212-020234-workloads-aa711ea.json)
 on server 0–3, client 4–7 for workers. Load 19.23 → 36.96, up to
@@ -300,3 +300,108 @@ same snapshot. Both stack rows finished before interruption. Zero
 errors across all rows. Verified rendered ordinary and equal-core
 throughput and both peer ratios against the JSON in Chromium. Heavy
 contention makes this unsuitable for server ceiling estimates.
+
+[Intel run](../../bench/results/20261212-021343-workloads-aa711ea.json)
+on server 0,2,4,6 and client 8–11 for workers. Load 3.28 → 8.94,
+77 → 71°C with 99°C observed in flight. Zero errors across all rows.
+Repeated the Chromium checks on this run. Worker efficiency clears
+parity on both hosts. All four raw throughput targets miss. Intel
+needs 2.04× ordinary and 2.83× worker throughput from here to reach
+the Fulmine goal. Go leads by 38,679 ordinary and 32,884 worker req/s.
+Even eliminating the entire measured prefix cost cannot close those
+gaps. Stop expanding the prefix per phase 1. Keep RX-54 open.
+
+### Matched offered load
+
+494ad45 vs 30840d2, same Node, automatic lane and affinity as above.
+Three rotating rounds, oha -c 50 -z 2s then -c 100 -z 8s -w -q RATE
+--latency-correction. RATE is 60% of the slowest stack median among
+express-rs, Fulmine and Go. Each cell is median **achieved req/s /
+corrected p99 ms / RSS MiB / CPU µs per 200**. CPU uses server process
+group clock ticks over the timed window. No errors. Ryzen 9 5900X
+sampled load 29.69–52.21 and 76–87°C. Intel i7-1360P load 3.70–7.43
+and 71–82°C.
+
+| CPU and mode | RATE | Base | Candidate | Fulmine | Go |
+|---|---:|---|---|---|---|
+| Ryzen ordinary | 3535 | 3534 / 3.576 / 108.1 / 134.03 | 3534 / 34.258 / 108.6 / 120.24 | 3534 / 3.464 / 86.5 / 78.86 | 3534 / 2.035 / 20.7 / 131.2 |
+| Ryzen workers | 26040 | 21845 / 1264.689 / 225.2 / 116.13 | 26014 / 62.078 / 223.7 / 97.08 | 25492 / 358.861 / 413.3 / 63.35 | 26032 / 6.414 / 16.5 / 53.34 |
+| Intel ordinary | 29203 | 29192 / 5.511 / 111.9 / 52.4 | 29192 / 3.653 / 110.3 / 50.82 | 29189 / 7.641 / 97.1 / 23.12 | 29194 / 1.65 / 21.4 / 136.76 |
+| Intel workers | 58001 | 57990 / 1.884 / 235.5 / 39.27 | 57985 / 1.898 / 233.8 / 36.02 | 57983 / 0.862 / 401.5 / 22.59 | 57991 / 1.063 / 18.3 / 23.15 |
+
+Intel CPU/request fell 3.0% ordinary and 8.3% with workers. Worker p99
+was essentially flat against base and over twice Fulmine's. Ryzen
+ordinary p99 worsened. Ryzen worker base and Fulmine missed the offered
+rate, so those corrected tail latencies include queueing under overload.
+
+### Wider client affinity
+
+Diagnostic only, 30840d2, unchanged workload runner and targets, Node
+24.22.1, automatic lane. Three interleaved oha -c 100 -z 8s -w runs
+after -c 50 -z 2s. Same pinned servers, client 4–11 on Ryzen 9 5900X
+and 8–15 on Intel i7-1360P. Ryzen load 51.71 → 42.9, adjacent samples
+around 80–83°C. Intel load 4.93 → 9.12 and 74 → 83°C with 100°C
+observed. Raw req/s below. Ordinary rows remain unpinned.
+
+| Host | Workload | Express | express-rs | Fulmine | Go |
+|---|---|---:|---:|---:|---:|
+| Ryzen | realistic-stack | 5816 | 12771 | 11335 | 46038 |
+| Ryzen | equal-core realistic-stack | - | 29859 | 45420 | 60557 |
+| Ryzen | json-post@1c | 9982 | 34239 | 21711 | 24722 |
+| Ryzen | json-post@4c | 8488 | 81704 | 20610 | 79421 |
+| Ryzen | equal-core json-post | - | 175042 | 85056 | 73705 |
+| Intel | realistic-stack | 29231 | 48304 | 52398 | 86090 |
+| Intel | equal-core realistic-stack | - | 90625 | 126883 | 120102 |
+| Intel | json-post@1c | 44450 | 212076 | 116606 | 86599 |
+| Intel | json-post@4c | 42749 | 196668 | 115463 | 198361 |
+| Intel | equal-core json-post | - | 416839 | 299057 | 197464 |
+
+Worker stack reached 0.66× Fulmine on Ryzen and 0.71× on Intel.
+More client cores did not close the gap. Both ordinary comparisons
+also miss. JSON POST misses the Fulmine target at 1c on both hosts
+and at 4c and with workers on Intel. No server ceiling claim.
+
+### Regression checks
+
+Node 24.22.1, automatic lane. Server 0–3 on Ryzen 9 5900X or 0,2,4,6
+on Intel i7-1360P, same wider clients. Three alternating pairs per
+workload, 494ad45 and 30840d2. Warm oha -c 50 -z 1s, then -c 100
+-z 5s -w at saturation and with -q RATE --latency-correction near
+60% of the slower median. Ratios are medians of paired saturation
+ratios. Arrows show base → candidate. RSS in MiB and p99 in ms.
+
+| Host | Workload | Ratio | Saturated p99 | Saturated RSS | RATE | Achieved req/s | Matched p99 | Matched RSS |
+|---|---|---:|---|---|---:|---|---|---|
+| Ryzen | json-post | 1.2873× | 49.602 → 12.047 | 85.8 → 86.9 | 8220 | 8215 → 8216 | 24.155 → 16.051 | 83.3 → 86.7 |
+| Ryzen | api | 1.1591× | 15.047 → 16.095 | 86.2 → 86.5 | 10648 | 10015 → 10271 | 269.061 → 181.942 | 85.2 → 88.5 |
+| Ryzen | hello-pure | 1.1834× | 7.235 → 4.006 | 76.8 → 78.0 | 49791 | 49759 → 49768 | 59.719 → 31.915 | 76.1 → 78.2 |
+| Ryzen | routes-pure | 0.9951× | 2.884 → 2.695 | 84.6 → 86.4 | 90861 | 86434 → 88934 | 227.199 → 65.104 | 85.0 → 87.0 |
+| Ryzen | static-br | 0.8142× | 2.528 → 4.684 | 80.7 → 80.7 | 66627 | 46478 → 65206 | 1494.691 → 166.19 | 80.0 → 80.4 |
+| Ryzen | static-gzip | 1.1921× | 5.124 → 3.004 | 79.1 → 80.7 | 56242 | 55602 → 56198 | 36.976 → 167.833 | 79.2 → 79.2 |
+| Intel | json-post | 0.9987× | 1.243 → 1.246 | 86.3 → 85.9 | 117274 | 117228 → 117208 | 5.907 → 5.549 | 87.1 → 87.0 |
+| Intel | api | 1.0023× | 3.523 → 3.487 | 85.9 → 85.3 | 40687 | 40675 → 40674 | 2.232 → 2.082 | 85.1 → 85.0 |
+| Intel | hello-pure | 1.0022× | 1.329 → 1.236 | 75.7 → 75.2 | 242026 | 241774 → 241905 | 10.168 → 9.495 | 75.7 → 75.3 |
+| Intel | routes-pure | 1.0057× | 1.347 → 1.377 | 84.0 → 83.7 | 242232 | 242108 → 242098 | 10.636 → 8.404 | 83.4 → 83.5 |
+| Intel | static-br | 1.0035× | 0.691 → 0.686 | 78.0 → 78.1 | 217255 | 217160 → 217121 | 12.174 → 7.857 | 77.7 → 77.6 |
+| Intel | static-gzip | 1.002× | 0.689 → 0.702 | 77.8 → 77.6 | 215752 | 215632 → 215638 | 5.552 → 5.954 | 76.8 → 76.3 |
+
+All pairs returned the expected statuses with zero errors. Ryzen load
+40.81–63.50 and 81–85°C, Intel load 3.87–11.50 and 75–85°C. Intel
+ratios stayed within 1% of baseline. Ryzen missed offered rates on
+several rows. Static Brotli also missed the 3% saturation gate twice,
+0.814× then 0.927× over seven more pairs. Static responses finish in
+Rust before this prefix and both binaries have identical SHA-256.
+A separate seven-round Tokio control on Ryzen, load 41.24, server 0,
+client 4–11, bench/ab.sh oha -c 100 -z 5s after -z 1s, gave 1.224×
+for the candidate and 1.213× for an identical baseline against itself.
+Repeat on a quiet host before attributing a regression or a win.
+
+The draft CI run on 30840d2 passed all 14 build/test jobs after retrying
+a macOS x64 timeout. The worker exit cases passed on that first run.
+A later local check closed an early multipart upload before the limit
+response. The focused multipart suite passed all 15 on rerun. The
+post-merge main workflow also saw an early close in a different
+multipart case on macOS ARM and passed on retry. Cause unconfirmed.
+The final npm run check retry passed 48 Rust, 479 default, 164 libuv
+and 315 Express. The release rebuild reproduced the binary checksum.
+All ten dashboard tests passed.
