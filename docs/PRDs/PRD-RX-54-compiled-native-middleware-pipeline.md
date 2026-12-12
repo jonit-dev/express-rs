@@ -585,3 +585,11 @@ cycles from 337,718 to 166,060 with the second prototype. Keep pursuing
 the compact dispatch contract. Resolve completion ordering before
 exposing adapters. The architecture checkpoint is separate from RX-54
 acceptance and from RX-55 release readiness.
+
+### 2026-12-12 — Opt-in snapshot rows stay separate
+
+[RX-55](PRD-RX-55-native-cookies-access-logging.md#7a465a0--expresssnapshot-release-2026-12-12)
+adds `express.snapshot()` and the libuv direct GET path. Its Intel rows
+reach 3.52× and 2.23× Fulmine, but they change the application. The
+unchanged realistic-stack measured 0.97× ordinary and 0.73× workers in
+the 93c031e Intel record. Keep this PRD's stock criteria open.

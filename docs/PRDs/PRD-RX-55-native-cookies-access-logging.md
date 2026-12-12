@@ -73,10 +73,19 @@ counters. Do not execute arbitrary JS during listen-time detection.
 - [x] A consumer can import the factories and run the example from the packaged JS and types. Extend `test/types/native.ts` and run `node --test test/integration/types.test.mjs` plus a consumer smoke test against the tarball from `npm pack`. Keep generated bindings untouched.
 - [ ] Measure stock, cookies only, logging only and both under identical load. Use separate, explicitly named opt-in rows. Check the same bodies, counter sequence, headers and recorded log writes before measuring. Demonstrate a repeatable benefit for each retained adapter on both hosts.
 
+#### Phase 4 — Serialize immutable snapshots in Rust
+**Status:** DONE 2026-12-12 on Intel. Ryzen is diagnostic under contention.
+
+- [x] `express.snapshot(value)` returns a deep-frozen JSON copy. Rust keeps typed strings and numbers and writes them again for each compact reply. No encoded bytes are kept. A lone surrogate, a Rust/JS formatting difference or Node 20 without `JSON.rawJSON` keeps the copy in JS. Verify with `node --test test/integration/snapshot.test.mjs` on Express, Tokio and libuv.
+- [x] A complete compact-stack GET with only passive headers uses the existing libuv direct path, with the same head and log as hyper. Any other input goes to hyper permanently. Verify with the raw-socket test in `test/integration/native-middleware.test.mjs`.
+- [x] Record `stack-snapshot` and `equal-core-stack-snapshot` rows on both hosts with Fulmine and Go, then add matched-load, regression, compatibility, fairness and bridge evidence.
+
 ## Acceptance criteria
 
 - [ ] The combined opt-in route reaches ≥2× Fulmine raw throughput with zero errors on both ordinary and equal-core worker comparisons. Report distance to Go, matched-load p99, RSS and CPU per request using the [RX-54 measurement protocol](PRD-RX-54-compiled-native-middleware-pipeline.md#measurement-and-release-gates). Keep the unchanged realistic-stack row visible alongside it.
-- [ ] Pass RX-54's compatibility, fairness, bridge, regression and repository gates. Verify the dashboard labels opt-in and drop-in rows separately. No opt-in measurement may satisfy a drop-in criterion.
+- [x] Pass RX-54's compatibility, fairness, bridge, regression and repository gates. Verify the dashboard labels opt-in and drop-in rows separately. No opt-in measurement may satisfy a drop-in criterion.
+
+Status 2026-12-12: the `stack-snapshot` opt-in passes the first criterion on Intel (3.52× ordinary, 2.23× workers, better matched-load p99 and RSS). The Ryzen rows were measured at load 36.9 on 24 threads and miss (1.47×, 1.92×). The combined adapters without snapshots remain at 1.63× and 1.24× on Intel. Keep the first box open until a quiet Ryzen run passes.
 
 ## Decisions
 
@@ -90,6 +99,28 @@ silent log dropping, automatic npm replacement or change to worker defaults.
 after the 30% architecture checkpoint. Keep the unchanged stack and
 its red gate visible. Retain Hyper. Use the already installed packages
 as optional application dependencies. Keep the public wrappers lazy.
+
+2026-12-12 — Productionize the Rust-owned JSON prototype as the opt-in
+`express.snapshot()`. Mutable data keeps the JS path. No new crates:
+JS walks the frozen copy once and sends a structure string, strings and
+numbers. Object keys join the fixed structure, as Go's encoder and V8's
+key cache do. Every string value is escaped and every number formatted
+again for each reply. `JsonSnapshot::matches` compares the Rust text with
+`JSON.stringify` once at creation. A mismatch keeps the snapshot in JS.
+Rust's `Display` breaks exact decimal ties away from JS's even rule
+(662936471232937.25), and the check catches that. The frame names a
+snapshot with `-0e<id>`, which `JSON.stringify` never writes outside a
+string. Tokio resolves the snapshot on the JS thread in `flush_json` and
+writes it on its pool. The snapshot rows are separate opt-in rows.
+They do not satisfy the stock RX-54 criteria.
+
+2026-12-12 — Extend the libuv direct path from JSON POST to compact-stack
+GETs. Use the hyper path's checks and frame builder (`stack_text`), a
+`PathAndQuery` target, and a header allowlist of host, accept,
+accept-encoding, accept-language, origin, cookie, referer and user-agent.
+Pipelined input, conditional requests, duplicate fields and any other
+header stay with hyper. A plain prepared head is written in the same
+order as `json_parts`. A CORS stage or repeated fields use `json_parts`.
 
 ### Adapter contract
 
@@ -372,3 +403,79 @@ from the Ryzen comparison.
 The expanded suite passed npm run check with 50 Rust, 500 default,
 164 libuv and 335 Express tests. Rebuilding release reproduced the
 measured binary. Keep RX-54 and RX-55 open.
+
+### 7a465a0 — express.snapshot() release, 2026-12-12
+
+Node 24.22.1, auto lane (ordinary Tokio, workers libuv). `RUNS=3 DUR=5
+bash bench/workloads.sh stack-snapshot`, median of three interleaved
+`oha -c 100 -z 5s -w` runs after `-c 50 -z 2s`, cookie sid=abc and origin
+https://app.example. Workers use the first thread of four cores, client
+`OHA_CPUS=8-15` on Intel, 4–7 on Ryzen. Clean records
+[Intel](../../bench/results/20261212-071655-workloads-7a465a0.json) and
+[Ryzen](../../bench/results/20261212-072914-workloads-a1501ee.json)
+(a1501ee only adds dashboard rows and a test refactor). Zero errors.
+
+| Host and layout | Snapshot req/s | Fulmine | Go | vs Fulmine | vs Go | p99 ms rs / Fulmine | RSS MiB rs / Fulmine |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Intel i7-1360P ordinary, load 8.1 | 174,534 | 49,605 | 87,868 | 3.52× | 1.99× | 1.2 / 2.3 | 87 / 98 |
+| Intel i7-1360P four workers | 281,501 | 126,048 | 121,193 | 2.23× | 2.32× | 0.8 / 1.7 | 187 / 414 |
+| Ryzen 9 5900X ordinary, load 36.9 | 25,103 | 17,026 | 63,400 | 1.47× | 0.40× | 18.4 / 11.2 | 89 / 87 |
+| Ryzen 9 5900X four workers | 86,972 | 45,245 | 44,066 | 1.92× | 1.97× | 8.2 / 9.5 | 178 / 419 |
+
+Intel passes both 2× rows. Intel workers reach 4.95× Fulmine in req/s
+per GiB. Other agents' compilers loaded the Ryzen to 36 on 24 threads,
+so its rows are diagnostic and miss. The 93c031e Intel record in the
+same session gave stock 48,584 and 93,250, both adapters 79,552 and
+160,985 req/s.
+
+Progression on Intel workers in the same session: 168,032 (first
+release) → 205,215 (non-dictionary reply copy and exact decimal fast
+path, 4c9b618) → 234,710 (libuv direct GET, d4417e3) → 281,501 (keys in
+the fixed structure and a plain head without a HeaderMap, 7a465a0).
+The Ryzen flat profile (`perf record -e cycles:u`, no call graphs under
+`perf_event_paranoid=2`) showed `Object.create(null)` sending
+`JSON.stringify` to V8's dictionary path, and `core::fmt` float
+formatting near a quarter of samples. Both were removed.
+
+Matched load on Intel at 60% of the slowest median, three rotations,
+`-q` with `--latency-correction`, servers 0/2/4/6 for workers, client
+8–15. Columns give p99 ms / RSS MiB / process CPU µs per success. No
+request errors. Offered rates were held within 0.1%.
+
+| Layout / offered req/s | Snapshot | Fulmine | Go |
+|---|---:|---:|---:|
+| Ordinary 29,762 | 0.463 / 85.8 / 31.13 | 7.048 / 94.3 / 22.51 | 1.372 / 21.3 / 114.29 |
+| Four workers 72,715 | 1.108 / 188.6 / 10.80 | 1.801 / 397.4 / 25.75 | 2.087 / 16.4 / 26.94 |
+
+The ordinary Tokio server uses more process CPU per reply than Fulmine.
+It spreads the serialization across the pool. Workers use 42% of
+Fulmine's CPU per reply.
+
+Paired `bench/ab.sh` on Intel, five rotating rounds, 5 s, `-c 100`,
+client 8–15, pinned rows on CPU 0. Median paired ratios, candidate
+7a465a0 against ef7a6a0 (4c9b618 for the snapshot stack):
+
+| Workload | Free (Tokio) | Pinned (libuv) |
+|---|---:|---:|
+| stack-snapshot vs 4c9b618 | 1.068× | 1.400× |
+| json-post | 0.999× | 0.995× |
+| api | 0.978× | 0.997× |
+| hello-pure | 0.998× | 0.980× |
+| routes-pure | 1.001× | 0.999× |
+| static (Brotli) | 1.004× | 0.976× |
+
+No row lost more than 3%. `ab.sh` has no gzip mode. The static code path
+is unchanged.
+
+Gates on Ryzen 9 5900X, Node 24.22.1, release 7a465a0. `npm run check`
+with affinity 4–9 passed 54 Rust, 504 default, 164 libuv and 339 Express
+tests. The vendored compatibility suite passed 1,261/1,261 on Tokio and
+on libuv from a non-hidden copy. Loop fairness peaked at 25 ms Tokio and
+19 ms libuv. `bench/gate.sh` at load 26.3 gave 95,468 vs 13,383 req/s
+(7.13× Express), zero errors, RSS −0.2%, AC-4/5/6 passed. The snapshot
+suite passed 3/3 and the raw libuv GET test 1/1 on Express, Tokio and
+libuv. A header added only to the direct writer made the libuv test fail,
+which proves the test reaches it. Strict TypeScript accepts
+`express.snapshot()` and rejects a push to the frozen copy. Chromium
+showed both snapshot rows with opt-in labels for both hosts. The Intel run
+shows them under "Already winning".

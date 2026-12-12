@@ -37,3 +37,7 @@ app.use(
 )
 // @ts-expect-error a log stream must implement write
 express.accessLog('combined', { stream: {} })
+const items = express.snapshot([{ id: 1, name: 'one' }])
+app.get('/items', (_req, res) => res.json({ n: items[0].id, items }))
+// @ts-expect-error a snapshot is read-only
+items.push({ id: 2, name: 'two' })
