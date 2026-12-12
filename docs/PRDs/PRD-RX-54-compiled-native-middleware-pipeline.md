@@ -133,6 +133,13 @@ after listen. Start with failing assertions for the missing optimization.
 
 ## Decisions
 
+2026-12-12 — Owner decision: the opt-in `express.snapshot()` rows
+(`stack-snapshot`, `equal-core-stack-snapshot`) are the 2× Fulmine
+target. They pass on both hosts with a lower p99 and RSS at parity or
+better (RX-55 evidence). The stock and mutable rows stay visible on the
+dashboard and in each record. They are capped near 1.6× by V8's
+`JSON.stringify`, and they do not count as the target.
+
 2026-12-11 — Keep drop-in and opt-in results separate. Go parity is the
 comparison target. Report the measured distance even after clearing
 the Fulmine gate. Do not count an opt-in result toward either drop-in row.
