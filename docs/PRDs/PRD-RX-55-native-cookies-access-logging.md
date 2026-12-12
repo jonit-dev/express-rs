@@ -56,11 +56,11 @@ separately. Do not promise zero V8 calls for arbitrary streams.
 - [x] Run the installed cookie-parser and Morgan against real Express and capture observable behavior in assertions. Add `test/integration/native-middleware.test.mjs` with a recording stream, request counters, a route reading cookies and a route ignoring them. Run `TARGET=express node --test test/integration/native-middleware.test.mjs` and reproduce the missing adapter behavior on express-rs.
 
 #### Phase 2 — Implement measured adapters independently
-**Status:** IN PROGRESS
+**Status:** DONE
 
-- [ ] Default unsigned cookies match the oracle for existing req.cookies, req.secret, req.signedCookies, missing and duplicate fields, malformed escapes, quoted and JSON cookies, and special property names. Signed cookies, secret rotation and custom decoders use the package unchanged. Verify against the phase 1 suite on each lane.
-- [ ] Combined logging emits exactly the reference lines for success, HEAD, 304, errors, streaming, early disconnect and aborted uploads. Assert order and count, status, byte length, escaped user fields, address, URL and final newline. Control the clock or normalize only the timestamp. Verify with the same suite on each lane.
-- [ ] Unsupported formats, tokens, skip callbacks, immediate mode and non-native listeners retain npm behavior. Verify callback counts, thrown errors, interleaved requests, slow streams, ALS and close ordering. Keep HTTP/2 on a verified path. Run the same suite and the existing HTTP/2 tests.
+- [x] Default unsigned cookies match the oracle for existing req.cookies, req.secret, req.signedCookies, missing and duplicate fields, malformed escapes, quoted and JSON cookies, and special property names. Signed cookies, secret rotation and custom decoders use the package unchanged. Verify against the phase 1 suite on each lane.
+- [x] Combined logging emits exactly the reference lines for success, HEAD, 304, errors, streaming, early disconnect and aborted uploads. Assert order and count, status, byte length, escaped user fields, address, URL and final newline. Control the clock or normalize only the timestamp. Verify with the same suite on each lane.
+- [x] Unsupported formats, tokens, skip callbacks, immediate mode and non-native listeners retain npm behavior. Verify callback counts, thrown errors, interleaved requests, slow streams, ALS and close ordering. Keep HTTP/2 on a verified path. Run the same suite and the existing HTTP/2 tests.
 
 Use `LANE=tokio` and `LANE=uv` with
 `node --test test/integration/native-middleware.test.mjs`.
@@ -321,3 +321,54 @@ Discard that follow-up. Fulmine served 128,093 req/s. No errors.
 Bridge AC-4/5/6 passed on Ryzen 9 5900X, load 54.1, Node 24.22.1,
 three oha -c 500 -z 30s -w runs. Median 40,918 vs 8,582 req/s,
 zero errors and −2.5% RSS drift.
+
+### 367fb07 — Release comparison, 2026-12-11
+
+Both clean records used the same binary, Node 24.22.1, auto lane,
+`RUNS=3 DUR=5 bash bench/workloads.sh stack-opt-in json-post`.
+Median of three interleaved oha -c 100 -z 5s -w runs after -c 50 -z 2s,
+ordinary unpinned. Intel Core i7-1360P load 9.3, workers 0/2/4/6 vs
+8–15. AMD Ryzen 9 5900X load 31.3, workers 0–3 vs 4–7. All recorded
+targets returned zero errors. The loaded Ryzen results are diagnostic.
+Chromium verified the dashboard's separate stock and opt-in comparisons
+for each host, including the worker ratios.
+
+| Host and layout | Stock req/s | Both req/s | Fulmine req/s | Go req/s | Both vs Fulmine | Both vs Go |
+|---|---:|---:|---:|---:|---:|---:|
+| Intel ordinary | 50,476 | 79,358 | 47,658 | 87,764 | 1.67× | 0.90× |
+| Intel workers | 91,510 | 164,385 | 129,819 | 123,536 | 1.27× | 1.33× |
+| Ryzen ordinary | 10,258 | 28,043 | 19,009 | 63,557 | 1.48× | 0.44× |
+| Ryzen workers | 26,658 | 67,089 | 74,996 | 58,643 | 0.89× | 1.14× |
+
+Stock is measured in its own row with its own peers. The Fulmine and
+Go columns above are the peers from the combined row. Cookies only and
+logging only reached 47,498 and 47,338 on Intel, 19,058 and 3,976 on
+Ryzen. Individual adapter gains and the combined 2× target remain open.
+
+The expanded middleware suite passed 20/20 on Express, Tokio and libuv.
+It checks old and current signing keys, tampering, a throwing immediate
+skip callback and queued writes to a slow stream. An unrelated multipart
+upload closed early on ARM64 Alpine. The same test passed locally on both
+lanes and the failed CI job passed on retry without changes.
+
+Matched load used the same hosts, affinities, warm-up and flags, plus
+`-q` at 60% of the slowest of both adapters, Fulmine and Go with
+`--latency-correction`. Three rotations, no HTTP or socket errors.
+Columns give p99 ms / RSS MiB / CPU µs per success.
+
+| Host / offered req/s | Stock | Both | Fulmine | Go |
+|---|---:|---:|---:|---:|
+| Intel ordinary 28,594 | 3.192 / 111.0 / 51.41 | 1.149 / 84.6 / 38.33 | 6.529 / 97.2 / 23.50 | 1.598 / 20.1 / 136.60 |
+| Intel workers 74,121 | 6.419 / 229.1 / 40.61 | 1.537 / 183.9 / 18.60 | 1.831 / 405.4 / 25.34 | 2.131 / 16.8 / 27.07 |
+| Ryzen ordinary 11,405 | 327.953 / 114.2 / 94.76 | 527.254 / 90.3 / 62.88 | 1066.565 / 86.0 / 78.00 | 11.208 / 20.6 / 175.41 |
+| Ryzen workers 35,185 | 2958.075 / 201.2 / 121.55 | 8.052 / 185.8 / 39.91 | 2102.594 / 413.3 / 72.29 | 17.539 / 14.2 / 53.86 |
+
+Intel medians stayed within 0.1% of the requested rates. Ryzen ordinary
+stock, combined and Fulmine delivered 10,687, 10,987 and 8,937 req/s.
+Their worker medians were 13,905, 35,165 and 24,383. Corrected tails
+include queuing on overloaded targets. Avoid direct latency conclusions
+from the Ryzen comparison.
+
+The expanded suite passed npm run check with 50 Rust, 500 default,
+164 libuv and 335 Express tests. Rebuilding release reproduced the
+measured binary. Keep RX-54 and RX-55 open.

@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import http from 'node:http'
 import { createRequire } from 'node:module'
 import net from 'node:net'
+import { Writable } from 'node:stream'
 import { test } from 'node:test'
 import { express, isExpress, start } from './_target.mjs'
 
@@ -381,4 +382,90 @@ test('compact logs use the completion second across a UTC date change', async (t
     lines,
     dates.map((date, i) => `127.0.0.1 - - [${date} +0000] "GET /clock/${i} HTTP/1.1" 200 10 "-" "clock"\n`),
   )
+})
+
+test('rotated cookie secrets verify old signatures and reject tampering through the package', async (t) => {
+  const { sign } = createRequire(require.resolve('cookie-parser'))('cookie-signature')
+  const signed = (value, key) => encodeURIComponent(`s:${sign(value, key)}`)
+  const app = express()
+  const stats = { skipped: 0 }
+  app[Symbol.for('express-rs.pipelineStats')] = stats
+  app.use(cookies(['current', 'previous']))
+  app.get('/', (req, res) => res.json({ plain: req.cookies, secret: req.secret, signed: req.signedCookies }))
+  const { base, close } = await start(app)
+  t.after(close)
+  const cookie = [
+    'plain=ok',
+    `sid=${signed('session', 'previous')}`,
+    `data=${signed('j:{"ok":true}', 'current')}`,
+    `bad=${signed('session', 'previous')}x`,
+  ].join('; ')
+  const response = await fetch(base, { headers: { cookie } })
+  assert.deepEqual(await response.json(), {
+    plain: { plain: 'ok' },
+    secret: 'current',
+    signed: { sid: 'session', data: { ok: true }, bad: false },
+  })
+  if (!isExpress) assert.equal(stats.cookies ?? 0, 0)
+})
+
+test('a throwing immediate skip callback reaches the error handler exactly once', async (t) => {
+  const app = express()
+  const events = []
+  app.use(
+    log('combined', {
+      immediate: true,
+      stream: { write: () => events.push('write') },
+      skip(req) {
+        events.push(req.url)
+        throw new Error('skip failed')
+      },
+    }),
+  )
+  app.get('/', (_req, res) => res.end('unexpected'))
+  app.use((err, _req, res, _next) => {
+    events.push(err.message)
+    res.status(500).end()
+  })
+  const { base, close } = await start(app)
+  t.after(close)
+  const response = await fetch(base)
+  assert.equal(response.status, 500)
+  await response.text()
+  assert.deepEqual(events, ['/', 'skip failed'])
+})
+
+test('compact writes preserve order when a slow stream queues the next line', async (t) => {
+  const app = express()
+  const stats = { skipped: 0 }
+  app[Symbol.for('express-rs.pipelineStats')] = stats
+  const lines = []
+  let release
+  const stream = new Writable({
+    highWaterMark: 1,
+    write(chunk, _encoding, done) {
+      lines.push(chunk.toString().replace(/\[[^\]]+\]/, '[date]'))
+      if (lines.length === 1) release = done
+      else done()
+    },
+  })
+  t.after(() => stream.destroy())
+  app.use(cookies())
+  app.use(log('combined', { stream }))
+  app.get('/slow/:id', (req, res) => res.json({ id: req.params.id }))
+  const { base, close } = await start(app)
+  t.after(close)
+  for (const id of ['a', 'b']) {
+    const response = await fetch(`${base}/slow/${id}`, { headers: { 'user-agent': 'slow' } })
+    assert.deepEqual(await response.json(), { id })
+  }
+  assert.equal(stream.writableNeedDrain, true)
+  assert.equal(lines.length, 1)
+  release()
+  await new Promise((resolve) => stream.end(resolve))
+  assert.deepEqual(lines, [
+    '127.0.0.1 - - [date] "GET /slow/a HTTP/1.1" 200 10 "-" "slow"\n',
+    '127.0.0.1 - - [date] "GET /slow/b HTTP/1.1" 200 10 "-" "slow"\n',
+  ])
+  if (!isExpress) assert.equal(stats.stack, 2)
 })
