@@ -37,6 +37,30 @@ const server = app.listen(0, async () => {
 A Rust server (`hyper` + `tokio`, bridged to V8 with `napi` v3) owns the sockets and HTTP parsing.
 Your routes, middleware and error handlers run unchanged on Express 5's own router and helpers.
 
+## Opt-in cookies and access logs
+
+Install `cookie-parser` and `morgan` alongside express-rs. The example also
+uses `helmet`. Existing imports of these packages keep their original behavior.
+
+```js
+const express = require('express-rs')
+const app = express()
+app.use(express.helmet())
+app.use(express.cors())
+app.use(express.cookieParser())
+app.use(express.json())
+app.use(express.accessLog('combined', { stream: process.stdout }))
+app.get('/items/:id', (req, res) => res.json({ id: req.params.id, locale: req.cookies.locale }))
+```
+
+The compact path
+supports synchronous JSON GET handlers after unsigned cookie parsing and
+combined logging to a stream. Helmet, default CORS after Helmet, and the
+JSON parser are optional. Custom decoding, secrets, unsupported cookie
+encodings, custom log formats, conditional requests and streams retain
+the normal middleware chain. Loading Morgan before the adapter also keeps
+its normal logger so previously registered tokens are respected.
+
 ## Multi-core: opt-in worker isolates
 
 `app.listen(port, { workers: 4 })` (or `workers: 'auto'`, one per available core) serves one port from several V8 isolates in

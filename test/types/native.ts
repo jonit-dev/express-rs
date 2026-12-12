@@ -23,3 +23,17 @@ app.post(
 )
 // @ts-expect-error dest and onFile are exclusive
 express.multipart({ dest: '/tmp', onFile() {} })
+
+app.use(express.cookieParser())
+app.use(express.cookieParser(['current', 'previous'], { decode: (value) => value }))
+app.use(
+  express.accessLog('combined', {
+    stream: {
+      write(line) {
+        line.toLowerCase()
+      },
+    },
+  }),
+)
+// @ts-expect-error a log stream must implement write
+express.accessLog('combined', { stream: {} })

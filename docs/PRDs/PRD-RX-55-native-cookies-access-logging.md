@@ -1,6 +1,6 @@
 # PRD-RX-55 — Opt-in native cookies and access logging
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Priority:** P1 — remove measured cookie and logging costs on mixed routes
 **Complexity:** 6 → HIGH. Risk override for cookie integrity, log escaping and disconnect semantics.
 **Owner:** Agent
@@ -51,12 +51,12 @@ separately. Do not promise zero V8 calls for arbitrary streams.
 ## Execution phases
 
 #### Phase 1 — Establish the contract
-**Status:** NOT STARTED
+**Status:** DONE
 
-- [ ] Run the installed cookie-parser and Morgan against real Express and capture observable behavior in assertions. Add `test/integration/native-middleware.test.mjs` with a recording stream, request counters, a route reading cookies and a route ignoring them. Run `TARGET=express node --test test/integration/native-middleware.test.mjs` and reproduce the missing adapter behavior on express-rs.
+- [x] Run the installed cookie-parser and Morgan against real Express and capture observable behavior in assertions. Add `test/integration/native-middleware.test.mjs` with a recording stream, request counters, a route reading cookies and a route ignoring them. Run `TARGET=express node --test test/integration/native-middleware.test.mjs` and reproduce the missing adapter behavior on express-rs.
 
 #### Phase 2 — Implement measured adapters independently
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 
 - [ ] Default unsigned cookies match the oracle for existing req.cookies, req.secret, req.signedCookies, missing and duplicate fields, malformed escapes, quoted and JSON cookies, and special property names. Signed cookies, secret rotation and custom decoders use the package unchanged. Verify against the phase 1 suite on each lane.
 - [ ] Combined logging emits exactly the reference lines for success, HEAD, 304, errors, streaming, early disconnect and aborted uploads. Assert order and count, status, byte length, escaped user fields, address, URL and final newline. Control the clock or normalize only the timestamp. Verify with the same suite on each lane.
@@ -68,9 +68,9 @@ Prove adapter selection independently of response parity using test-only
 counters. Do not execute arbitrary JS during listen-time detection.
 
 #### Phase 3 — Measure end-to-end
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 
-- [ ] A consumer can import the factories and run the example from the packaged JS and types. Extend `test/types/native.ts` and run `node --test test/integration/types.test.mjs` plus a consumer smoke test against the tarball from `npm pack`. Keep generated bindings untouched.
+- [x] A consumer can import the factories and run the example from the packaged JS and types. Extend `test/types/native.ts` and run `node --test test/integration/types.test.mjs` plus a consumer smoke test against the tarball from `npm pack`. Keep generated bindings untouched.
 - [ ] Measure stock, cookies only, logging only and both under identical load. Use separate, explicitly named opt-in rows. Check the same bodies, counter sequence, headers and recorded log writes before measuring. Demonstrate a repeatable benefit for each retained adapter on both hosts.
 
 ## Acceptance criteria
@@ -85,3 +85,54 @@ the installed packages' behavior for cases outside the supported subset.
 Do not add a package pin without a dated decision. Keep validation under
 [RX-30](PRD-RX-30-native-json-body-validation.md). No response cache,
 silent log dropping, automatic npm replacement or change to worker defaults.
+
+2026-12-11 — Continue the opt-in experiment on the open RX-54 draft
+after the 30% architecture checkpoint. Keep the unchanged stack and
+its red gate visible. Retain Hyper. Use the already installed packages
+as optional application dependencies. Keep the public wrappers lazy.
+
+### Adapter contract
+
+- The initial three tests passed on Express and failed without the two
+  exports. The expanded suite passed 16/16 each on Express 5.3.0, Tokio
+  and libuv. Four configurations check three successive 40-item bodies,
+  counters, headers, log length and adapter selection.
+- Keep unsupported cookie inputs in cookie-parser. Its empty cookie map
+  has a null prototype. The installed parser uses an ordinary object for
+  populated headers. Reject special prototype keys in the compact parser.
+- A throwing handler lost its edited cookies when resuming the router.
+  Carry the mutated object through error continuation. A handler entering
+  a different async store also changed the stream context. Bind the log
+  writer once in the listener context. Both regression cases passed on
+  both transports and the Express oracle.
+- The synchronous HTTP/1.1 GET path hands off one text frame to the real
+  closure. Its completion runs on nextTick with a Rust combined formatter.
+  All other chains retain the normal middleware order. Morgan owns finish
+  and close for streaming, async, malformed and aborted requests. Previously
+  loaded Morgan, changed formats or overridden tokens keep npm behavior.
+  HTTP/2 passed 9/9 including the new cookie and log test.
+- Strict TypeScript passed. The Docker smoke installed both npm pack
+  tarballs in Node 24 without Rust and served a normal request before
+  installing the optional packages. It then verified a cookie, route
+  parameter and exactly one access log. Dashboard tests passed 11/11.
+  Run `bash bench/workloads.sh stack-opt-in` for separate stock, cookie,
+  logging and combined rows. The two worker gates use independent keys.
+
+The compatibility suite hit the hidden-directory restriction on download
+fixtures inside `.worktrees`. The release binary and copied sources in
+a non-hidden directory passed 1,261/1,261 on each lane, including after
+the async-context fix. Vendored files were unchanged.
+
+First adapter build, Ryzen 9 5900X, Node 24.22.1, load 29.3 at finish,
+auto lane, three interleaved oha -c 100 -z 5s -w runs after -c 50 -z 2s.
+Unpinned median req/s were 13,710 stock, 15,707 cookies only, 11,324
+logging only and 17,800 combined vs 10,148 Fulmine. On CPUs 0–3 vs
+4–7, four workers gave 94,363 combined vs 73,397 Fulmine. These runs
+overlapped other work and predate the context and error-continuation
+fixes. Recheck the final build. Do not infer a logging-only gain.
+
+The checkout passed npm run check on CPUs 4–9 with 50 Rust tests,
+496 default, 164 libuv and 331 Express. npm run build reproduced the
+release binary. Out-of-process fairness passed on both release transports
+with maximum timer gaps of 13 ms Tokio and 16 ms libuv. Keep the draft
+open for performance and regression gates.

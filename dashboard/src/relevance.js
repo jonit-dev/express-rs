@@ -26,6 +26,20 @@ export const RELEVANCE = {
     why: 'A drop-in that breaks one real app behavior is a failed migration. No speed number matters then.',
     caveat: 'The Express suite does not cover third-party middleware or your own app. Pair it with real apps.',
   },
+  ...Object.fromEntries(
+    ['stack-opt-in-cookies', 'stack-opt-in-logging', 'stack-opt-in'].map((key) => [
+      key,
+      {
+        tier: 2,
+        weight: 5,
+        metric: 'rps',
+        also: 'p99',
+        label: key,
+        why: 'Measures the effect of opting into cookie parsing, access logging or both.',
+        caveat: 'Requires application changes. Compare with realistic-stack for unchanged applications.',
+      },
+    ]),
+  ),
   'realistic-stack': {
     tier: 1,
     weight: 10, // review A: 9, review B: 10 -> 10 (closest row to a real API)
@@ -50,6 +64,15 @@ export const RELEVANCE = {
     metric: 'rps', // review A: rps, review B: p99 -> rps (cost per request); under saturation p99 tracks rps
     why: 'One pinned core with CORS, body parse, validation and a JSON reply is the typical 1 vCPU API pod. It maps to cost per request.',
     caveat: 'Saturated RPS is not the SLO point. Read p99 at about 60% load too.',
+  },
+  'equal-core-stack-opt-in': {
+    tier: 2,
+    weight: 5,
+    metric: 'gib',
+    also: 'rps',
+    label: 'equal-core stack-opt-in',
+    why: 'Measures four-worker throughput and memory with explicit cookie and access log adapters.',
+    caveat: 'The drop-in middleware stack has a separate gate.',
   },
   'equal-core-realistic-stack': {
     tier: 1,

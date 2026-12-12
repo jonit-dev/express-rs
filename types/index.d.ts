@@ -97,6 +97,20 @@ declare namespace rs {
   export import RequestParamHandler = e.RequestParamHandler
   export import Response = e.Response
   export import Send = e.Send
+  /** Uses cookie-parser for secrets, options and complex inputs. */
+  export function cookieParser(
+    secret?: string | string[],
+    options?: { decode?: (value: string) => string },
+  ): e.RequestHandler
+  /** Combined output to a stream can use Rust. Other options retain Morgan semantics. */
+  export function accessLog(
+    format: string,
+    options?: {
+      stream?: { write(line: string): unknown }
+      immediate?: boolean
+      skip?: (req: e.Request, res: e.Response) => boolean
+    },
+  ): e.RequestHandler
   export import rateLimit = e.rateLimit
   export import cache = e.cache
   export import multipart = e.multipart

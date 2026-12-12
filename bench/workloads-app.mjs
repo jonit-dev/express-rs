@@ -83,9 +83,12 @@ const routes = {
   'realistic-stack'() {
     app.use(helmet())
     app.use(cors())
-    app.use(require('cookie-parser')())
+    const mode = target === 'express-rs' ? process.env.STACK_ADAPTERS : undefined
+    const cookies = mode === 'both' || mode === 'cookies' ? express.cookieParser : require('cookie-parser')
+    const logger = mode === 'both' || mode === 'logging' ? express.accessLog : require('morgan')
+    app.use(cookies())
     app.use(express.json())
-    app.use(require('morgan')('combined', { stream: { write() {} } }))
+    app.use(logger('combined', { stream: { write() {} } }))
     app.get('/api/items/:id', (req, res) => res.json({ id: req.params.id, sid: req.cookies.sid, n: ++hits, items }))
   },
   // static file; the client's accept-encoding picks br or gzip.

@@ -3,7 +3,12 @@
 use super::*;
 
 impl Server {
-  pub(super) fn json_reply(&self, parts: &Parts, body: &RequestBody) -> Option<Response<Full<Bytes>>> {
+  pub(super) fn json_reply(
+    &self,
+    parts: &Parts,
+    body: &RequestBody,
+    peer: std::net::SocketAddr,
+  ) -> Option<Response<Full<Bytes>>> {
     let route = self.native.json.as_ref()?;
     if self.bypass_tier0.get() {
       return None;
@@ -12,6 +17,13 @@ impl Server {
       return None;
     }
     let text = route.text(parts, body)?;
+    let input;
+    let text = if route.stack.is_some() {
+      input = route.stack_input(parts, peer)?;
+      &input
+    } else {
+      text
+    };
     match self.json_frame(text) {
       Ok(Some(frame)) => self
         .native

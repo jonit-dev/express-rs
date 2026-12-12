@@ -398,3 +398,22 @@ test('keepAliveTimeout sends GOAWAY and closes idle HTTP/2 session cleanly', { s
     await new Promise((r) => server.close(r))
   }
 })
+
+test('HTTP/2 uses the normal response lifecycle with cookie and combined log adapters', { skip }, async (t) => {
+  const lines = []
+  const app = express()
+  app.use(express.cookieParser())
+  app.use(express.accessLog('combined', { stream: { write: (line) => lines.push(line) } }))
+  app.get('/who', (req, res) => res.json({ sid: req.cookies.sid }))
+  const server = await startH2(app)
+  const client = await connectH2(server.address().port)
+  t.after(() => {
+    client.close()
+    server.close()
+  })
+  const { body, headers } = await h2Request(client, { ':path': '/who', cookie: 'sid=ok' })
+  assert.equal(headers[':status'], 200)
+  assert.deepEqual(JSON.parse(body.toString()), { sid: 'ok' })
+  assert.equal(lines.length, 1)
+  assert.match(lines[0], /"GET \/who HTTP\/2.0" 200 12 /)
+})
