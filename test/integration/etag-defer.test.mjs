@@ -40,6 +40,7 @@ function build(setting) {
   app.get('/utf8', (req, res) => res.send('ünïcødé ✓ 🚀'))
   app.get('/empty', (req, res) => res.send(''))
   app.get('/buf', (req, res) => res.send(Buffer.from([0, 255, 1, 2, 3])))
+  app.get('/blocks', (req, res) => res.send(Buffer.from('雪'.repeat(1024))))
   app.get('/obj', (req, res) => res.json({ a: 1, b: [1, 2, 3] }))
   app.get('/created', (req, res) => res.status(201).send('made'))
   app.get('/own', (req, res) => res.set('ETag', '"mine"').send('own tag'))
@@ -90,6 +91,7 @@ test('default weak ETag, Content-Length and Content-Type match the independent h
       ['/utf8', Buffer.from('ünïcødé ✓ 🚀'), 'text/html; charset=utf-8'],
       ['/empty', Buffer.alloc(0), 'text/html; charset=utf-8'],
       ['/buf', Buffer.from([0, 255, 1, 2, 3]), 'application/octet-stream'],
+      ['/blocks', Buffer.from('雪'.repeat(1024)), 'application/octet-stream'],
       ['/obj', Buffer.from('{"a":1,"b":[1,2,3]}'), 'application/json; charset=utf-8'],
       ['/created', Buffer.from('made'), 'text/html; charset=utf-8'],
     ]

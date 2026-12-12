@@ -31,6 +31,7 @@ oxc_ast = "=0.152.0"
 oxc_parser = "=0.152.0"
 oxc_span = "=0.152.0"
 ring = "=0.17.14"
+sha1 = "=0.10.7"
 
 [features]
 # Test-only exports (`__panic`); release builds leave it off so they do not ship them.
