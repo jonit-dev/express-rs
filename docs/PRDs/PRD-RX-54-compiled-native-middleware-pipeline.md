@@ -483,3 +483,105 @@ oha -c 500 -z 30s -w runs each, zero errors in both. At load 47.1,
 51,253 vs 8,501 req/s (6.03× Express), RSS fell 10.5% so AC-5 failed.
 At load 44.5, 44,856 vs 8,411 (5.33× Express), RSS fell 0.2%, all
 three passed. Keep the phase in draft pending two-host comparisons.
+
+### 2026-12-11 — Architecture checkpoint, opt-in only
+
+Leave the stock gate open. The Intel Core i7-1360P comparison of
+a69338b against 2140a02 (Node 24.22.1, auto lane, five alternating
+pairs, oha -c 100 -z 5s -w after -c 50 -z 1s, unpinned ordinary, pinned
+0/2/4/6 vs 8–15, CPU 0 at 1c) had zero errors. Paired ratios were
+1.019× ordinary stack, 0.971× worker stack, 1.028× 1c POST,
+0.988× 4c POST and 0.998× worker POST. That does not explain the
+larger Ryzen 4c miss. Serialization alone is insufficient.
+
+Test a disposable synchronous GET path against a69338b. Keep the
+original closure, counter, 40 items, :id match, cookie read, fresh
+JSON, weak ETag, security headers, CORS and combined stream write.
+Replace only the two factory calls proposed in RX-55. Pass one compact
+input to JS and return a JSON frame. Rust reads simple unsigned cookies
+and prepares response headers. Unsupported inputs keep the npm chain.
+This experiment has no effect on the shipped API or dashboard rows.
+
+Ryzen 9 5900X, Node 24.22.1, auto lane. Five alternating pairs per
+row, oha -c 100 -z 5s -w after -c 50 -z 1s, GET /api/items/7 with
+cookie sid=abc and origin https://app.example. First prototype formats
+the log in JS. Ratios are medians of paired throughput ratios. CPU
+cost is median process CPU microseconds per success. Zero errors.
+
+| Server / client CPUs | Baseline req/s | Opt-in req/s | Paired | CPU µs | RSS MiB |
+|---|---:|---:|---:|---:|---:|
+| Four workers 0–3 / 4–11 | 25,403 | 33,475 | 1.318× | 102 → 55 | 216 → 183 |
+| Unpinned | 15,816 | 36,044 | 2.250× | 84 → 49 | 110 → 94 |
+| Four workers 8–11 / 0–7 | 29,450 | 42,441 | 1.726× | 101 → 55 | 221 → 185 |
+| Unpinned repeat | 10,572 | 19,633 | 1.912× | 96 → 58 | 112 → 91 |
+
+Other builds were active, load 41–71 and 76–84°C. One worker pair
+regressed. The repeats exceeded the 30% prototype threshold. These
+are saturation probes, with no matched-rate latency claim.
+
+On the same Ryzen and flags, CPU 0 vs 4–11, three alternating pairs
+of stock express-rs via Hyper/libuv and node:http.createServer(app)
+gave 7,669 vs 5,650 req/s, 0.737× paired, zero errors. Load 39–44,
+79–81°C. Node HTTP used the compatibility middleware. This measures
+the entire alternative stack, not parser cost in isolation. Keep Hyper.
+
+Core i7-1360P, Node 24.22.1, same binaries, path, lane and oha flags.
+Use CPUs 0/2/4/6 vs 8–15 for workers and CPU 0 vs 8–15 for one core.
+At load 3–8, all five pairs in each layout exceeded 30% with zero errors.
+Workers went from 93,437 to 148,638 req/s (1.595× paired), p99 4.89 to
+1.48 ms, CPU 41.41 to 26.68 µs, RSS 238 to 198 MiB. Ordinary went
+from 45,543 to 69,777 req/s (1.515× paired), p99 4.07 to 2.68 ms,
+CPU 44.91 to 39.61 µs, RSS 116 to 94 MiB. Three one-core pairs gave
+Hyper 34,668 vs node:http 29,419 req/s (0.853× Node/Hyper), zero errors.
+
+Stock refresh at a69338b, Node 24.22.1, auto lane, three runs,
+oha -c 100 -z 8s -w after -c 50 -z 2s. Raw RPS against Fulmine on
+ordinary and four workers were 0.76× and 1.03× on Ryzen 9 5900X
+(load 66.5), 0.94× and 0.72× on Core i7-1360P (load 8.2).
+Both clean records rendered in Chromium with the corresponding Fulmine
+and Go ratios. Keep these unchanged workload results on the dashboard.
+
+The second prototype builds the combined log fields in Rust. JS adds
+status and byte length and invokes the user stream. It samples time at
+dispatch and schedules the write on nextTick. Verify finish, disconnect,
+slow streams, ALS and middleware edits before considering a public API.
+The 13-request cookie and fallback fixture and six-request lifecycle
+fixture matched Express on both hosts and both lanes, including duplicate
+names, malformed escapes, authorization, late middleware replacement,
+HEAD, conditional 304 and handler throws. Compare status, payload, headers
+excluding Date and connection metadata, and every line except timestamp.
+A separate counter confirmed actual fast dispatch. Ryzen regression tests
+passed 47 Tokio and 46 libuv with one skip. Loop fairness peaked at
+21 ms Tokio and 16 ms libuv.
+
+Ryzen 9 5900X, second prototype vs a69338b and Fulmine, five rotations
+using the same 5s oha flags, auto lane, unpinned or 0–3 vs 4–11.
+Median paired ratios were 2.237× stock and 1.764× Fulmine ordinary,
+2.067× stock and 1.211× Fulmine with four workers. No request errors.
+Worker p99 at saturation was 25.2 ms vs 17.0 ms for Fulmine. Two worker
+pairs and one ordinary pair lost to stock. Heavy load makes the magnitude
+uncertain. Keep the 2× gate open.
+
+Bridge smoke for that binary on Ryzen 9 5900X, Node 24.22.1, three
+oha -c 500 -z 30s -w runs per target. At load 40.9 all three checks
+passed but saving the record failed outside Git. Repeated with RECORD=0
+at load 44.2, 83,663 vs 11,436 req/s, zero errors, RSS −5.6%, AC-4/5/6
+passed. This probes the bridge independently of the opt-in stack.
+
+CI follow-up on the stock checkout. The Linux SSE test could drain both
+32 KiB chunks before observing backpressure. Make one write at the
+reported high-water mark. The macOS ARM flood test timed out, so destroy
+its client and close outstanding connections in teardown even on failure.
+The macOS cause remains unverified. Both tests passed locally on Express,
+Tokio and libuv. With affinity 4–9, npm run check passed 49 Rust, 479
+default, 164 libuv and 315 Express tests.
+
+The release rebuild matched the a69338b baseline SHA-256. On Ryzen 9
+5900X, load 46–51, 77–79°C, Node 24.22.1, libuv pinned to CPU 6 and
+client to 8–11, five alternating pairs of oha -c 100 -n 50000 after
+-c 100 -n 22000 returned all 200. Median main-thread perf stat user
+instructions per request fell from 268,904 to 175,323 (−34.8%) and
+cycles from 337,718 to 166,060 with the second prototype. Keep pursuing
+the compact dispatch contract. Resolve completion ordering before
+exposing adapters. The architecture checkpoint is separate from RX-54
+acceptance and from RX-55 release readiness.
