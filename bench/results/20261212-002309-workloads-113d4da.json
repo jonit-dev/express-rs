@@ -1,0 +1,80 @@
+{
+  "suite": "workloads",
+  "date": "2026-12-12",
+  "recordedAt": "2026-12-12T00:23:09.135Z",
+  "commit": "113d4da",
+  "dirty": true,
+  "cpu": "13th Gen Intel(R) Core(TM) i7-1360P",
+  "threads": 16,
+  "load": 9.4,
+  "node": "v24.22.1",
+  "source": "bench/workloads.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 8,
+    "runs": 3,
+    "flags": "-c 100 -z 8s -w",
+    "aggregate": "median"
+  },
+  "lane": "auto",
+  "workloads": [
+    {
+      "key": "realistic-stack",
+      "name": "realistic-stack",
+      "express": {
+        "rps": 29293.872000033996,
+        "p99Ms": 3.955246,
+        "rssMb": 121.5546875,
+        "errors": 0
+      },
+      "expressRs": {
+        "rps": 45698.91732733294,
+        "p99Ms": 4.102538,
+        "rssMb": 127.9296875,
+        "errors": 0
+      },
+      "fulmine": {
+        "rps": 49291.24810707611,
+        "p99Ms": 2.3105700000000002,
+        "rssMb": 97.84765625,
+        "errors": 0
+      },
+      "go": {
+        "rps": 86527.91009278782,
+        "p99Ms": 6.819566,
+        "rssMb": 22.5078125,
+        "errors": 0
+      },
+      "vsExpress": 1.5600162835175873,
+      "vsFulmine": 0.9271203120696093,
+      "vsGo": 0.5281407730560915,
+      "pass": false
+    }
+  ],
+  "equalCoreStack": {
+    "cores": 4,
+    "workers": 4,
+    "fulmineCluster": {
+      "rps": 137252.5117262057,
+      "p99Ms": 1.572159,
+      "rssMb": 409.58984375,
+      "errors": 0
+    },
+    "expressRs": {
+      "rps": 92634.02615938493,
+      "p99Ms": 2.530713,
+      "rssMb": 256.03125,
+      "errors": 0
+    },
+    "go": {
+      "rps": 129877.34589197382,
+      "p99Ms": 2.915437,
+      "rssMb": 17.11328125,
+      "errors": 0
+    },
+    "goRpsPerGib": 7771414.508446835,
+    "fulmineRpsPerGib": 343139.78764917713,
+    "expressRsRpsPerGib": 370490.8787001984,
+    "pass": false
+  }
+}

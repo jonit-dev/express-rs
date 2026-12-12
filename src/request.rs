@@ -159,6 +159,7 @@ pub struct Reply {
   pub status: u16,
   /// `name:value\n` lines. Header names cannot hold `:`, values cannot hold `\n`.
   pub headers: String,
+  pub fields: Option<crate::replies::Fields>,
   pub body: Bytes,
   /// The JS `compression()` layer ran for this request: Rust compresses the reply.
   pub compress: bool,
@@ -369,6 +370,7 @@ impl Request {
     body: Either<String, &[u8]>,
     compress: bool,
     etag: u8,
+    fields: Option<crate::replies::Fields>,
   ) -> Option<bool> {
     let tx = self.reply.take()?;
     let body = match body {
@@ -381,6 +383,7 @@ impl Request {
       tx.send(Outcome::Reply(Reply {
         status: status as u16,
         headers,
+        fields,
         body,
         compress,
         etag,
@@ -670,7 +673,14 @@ impl Request {
     etag: Option<u8>,
   ) -> Result<bool> {
     self
-      .send_reply(status, headers, body, compress.unwrap_or(false), etag.unwrap_or(0))
+      .send_reply(
+        status,
+        headers,
+        body,
+        compress.unwrap_or(false),
+        etag.unwrap_or(0),
+        None,
+      )
       .ok_or_else(|| Error::from_reason("response already sent"))
   }
 
@@ -686,6 +696,7 @@ impl Request {
     let head = Reply {
       status: status as u16,
       headers,
+      fields: None,
       body: Bytes::new(),
       compress: compress.unwrap_or(false),
       etag: 0,

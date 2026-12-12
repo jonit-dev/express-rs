@@ -18,6 +18,11 @@ export declare class BatchQueue {
   take(): any[]
 }
 
+/** Validated constant middleware fields. Each reply owns its dynamic headers. */
+export declare class PreparedHeaders {
+  constructor(lines: string)
+}
+
 /** The counter the JS layer owns. `addRateLimit` hands the same one to the server. */
 export declare class RateLimiter {
   constructor(windowMs: number, limit: number)
@@ -310,7 +315,7 @@ export interface FileInfo {
 }
 
 /** Flat [request, status, flags, headers, body] records in response-completion order. */
-export declare function flushReplies(frame: unknown[]): null | Buffer
+export declare function flushReplies(frame: unknown[], block?: PreparedHeaders | undefined | null): null | Buffer
 
 export declare function headerFfiCalls(): number
 

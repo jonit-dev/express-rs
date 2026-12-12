@@ -223,3 +223,71 @@ test('each Helmet layer replaces earlier writes and restores removed headers', a
   assert.equal(headers['x-first-frame'], 'SAMEORIGIN')
   assert.equal(headers['x-frame-options'], 'SAMEORIGIN')
 })
+
+test('synchronous Helmet replies send dynamic fields without repeating security header text', {
+  skip: isExpress,
+}, async () => {
+  const binding = require('../../index.js')
+  const flush = binding.flushReplies
+  const heads = []
+  binding.flushReplies = (frame, ...args) => {
+    for (let i = 3; i < frame.length; i += 5) heads.push(frame[i])
+    return flush(frame, ...args)
+  }
+  const app = express()
+  app.use(helmet())
+  app.get('/h', (_req, res) => res.set('X-Dynamic', 'one').json({ ok: true }))
+  const s = await start(app)
+  try {
+    const { headers } = await get(s.base, '/h')
+    assert.equal(headers['x-dynamic'], 'one')
+    assert.equal(headers['x-frame-options'], 'SAMEORIGIN')
+    assert.equal(heads.length, 1)
+    assert.match(heads[0], /x-dynamic:one/i)
+    assert.doesNotMatch(heads[0], /x-frame-options/i)
+  } finally {
+    binding.flushReplies = flush
+    await s.close()
+  }
+})
+
+test('one dispatch can finish responses with distinct Helmet policies and a plain response', async () => {
+  const app = express()
+  const protect = isExpress ? helmetPkg : express.helmet
+  app.use('/first', protect())
+  app.use('/second', protect({ xFrameOptions: { action: 'deny' } }))
+  const pending = []
+  app.use((_req, res) => {
+    pending.push(res)
+    if (pending.length === 3) for (const response of pending) response.json({ ok: true })
+  })
+  const s = await start(app)
+  try {
+    const replies = await Promise.all(['/first', '/second', '/plain'].map((path) => get(s.base, path)))
+    assert.deepEqual(
+      replies.map((r) => r.headers['x-frame-options']),
+      ['SAMEORIGIN', 'DENY', undefined],
+    )
+  } finally {
+    await s.close()
+  }
+})
+
+test('Helmet headers survive a deferred or streaming reply', async () => {
+  const app = express()
+  app.use(helmet())
+  app.get('/later', (_req, res) => setImmediate(() => res.end('later')))
+  app.get('/stream', (_req, res) => {
+    res.flushHeaders()
+    res.end('stream')
+  })
+  const s = await start(app)
+  try {
+    for (const path of ['/later', '/stream']) {
+      const { headers } = await get(s.base, path)
+      assert.equal(headers['x-frame-options'], 'SAMEORIGIN')
+    }
+  } finally {
+    await s.close()
+  }
+})
