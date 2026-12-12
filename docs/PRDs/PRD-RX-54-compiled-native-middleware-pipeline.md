@@ -1,6 +1,6 @@
 # PRD-RX-54 — Compiled native middleware pipeline
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Priority:** P1 — close the mixed middleware throughput gap without changing application code
 **Complexity:** 6 → HIGH. Risk override for Express dispatch order, security headers and error handling.
 **Owner:** Agent
@@ -69,9 +69,9 @@ explicit adapters separately.
 ## Execution phases
 
 #### Phase 1 — Measure the available gain
-**Status:** NOT STARTED
+**Status:** DONE 2026-12-11
 
-- [ ] Establish the cost of routing, header work, cookies, logging, serialization and transport with the real stack. Profile the unchanged baseline and one end-to-end prefix prototype. Prove identical first and subsequent responses, one log per request and advancing counters before timing. Use the paired protocol below.
+- [x] Establish the cost of routing, header work, cookies, logging, serialization and transport with the real stack. Profile the unchanged baseline and one end-to-end prefix prototype. Prove identical first and subsequent responses, one log per request and advancing counters before timing. Use the paired protocol below.
 
 Estimate how much CPU time must disappear to reach each target at fixed
 capacity. Distinguish main-thread CPU from elapsed time and client limits.
@@ -80,11 +80,11 @@ record the limiting component and leave the performance criteria open.
 A profile with middleware removed cannot qualify.
 
 #### Phase 2 — Preserve observable behavior
-**Status:** NOT STARTED
+**Status:** DONE 2026-12-11
 
-- [ ] The unchanged realistic-stack executes the planned prefix once on both lanes. A test-only counter proves fewer JS layer calls, one handler invocation, and no header FFI on a route that reads none. Prove with the new integration suite below.
-- [ ] Differential tests match Express for Helmet before and after CORS, OPTIONS, duplicate policies, dynamic origins, overwritten headers, malformed JSON, conditional GET and error responses. Compare status, body, header multiplicity, log output and order.
-- [ ] The same suite covers late stack and prototype changes, URL rewrites, mounted routers, next('route'), rejected promises, AsyncLocalStorage and disconnects. Assert exactly-once side effects and fallback before any unsafe shortcut.
+- [x] The unchanged realistic-stack executes the planned prefix once on both lanes. A test-only counter proves fewer JS layer calls, one handler invocation, and no header FFI on a route that reads none. Prove with the new integration suite below.
+- [x] Differential tests match Express for Helmet before and after CORS, OPTIONS, duplicate policies, dynamic origins, overwritten headers, malformed JSON, conditional GET and error responses. Compare status, body, header multiplicity, log output and order.
+- [x] The same suite covers late stack and prototype changes, URL rewrites, mounted routers, next('route'), rejected promises, AsyncLocalStorage and disconnects. Assert exactly-once side effects and fallback before any unsafe shortcut.
 
 Add `test/integration/middleware-pipeline.test.mjs`. Run it via
 `node --test test/integration/middleware-pipeline.test.mjs` with
@@ -93,7 +93,7 @@ on the oracle. Include an unrecognized wrapper and a changed registration
 after listen. Start with failing assertions for the missing optimization.
 
 #### Phase 3 — Qualify the release
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 
 - [ ] Both release transports pass the compatibility and stability gates below. Keep a red gate open and investigate the failing workload before proceeding.
 
@@ -129,3 +129,134 @@ after listen. Start with failing assertions for the missing optimization.
 2026-12-11 — Keep drop-in and opt-in results separate. Go parity is the
 comparison target. Report the measured distance even after clearing
 the Fulmine gate. Do not count an opt-in result toward either drop-in row.
+
+
+2026-12-11 — Compile the two adjacent, root-mounted Helmet and fixed
+CORS layers in either order. Identify library factories by identity in a
+WeakMap. Keep request-dependent OPTIONS in the original chain for mixed
+prefixes. A preflight answered before dispatch cannot account for a late
+layer replacement, listener or tracing subscriber. Unmixed native CORS
+keeps the native preflight path. The same JS guard runs on both lanes.
+Use the existing Rust PreparedHeaders path for the union of static
+fields. Keep the live remaining stack via an offset view so additions
+during an asynchronous next() stay visible. Keep stacks above 100
+layers on the original router to preserve its event-loop yield point.
+
+## Evidence
+
+### Available gain
+
+Node 24.22.1, Rust 1.96.0, release 494ad45. The code under lib/ and src/
+and both workload scripts were unchanged at 05d3615. No edits to the
+workload. Before profiling, the first three requests to the equivalent
+recording-stream fixture matched Express for both lanes, including
+fresh JSON counters 1, 2, 3, status, repeated headers, validators and
+three combined lines. Excluded Date, connection framing and log time.
+For 204, hyper omits the single Content-Length of zero sent by Node,
+as in the existing CORS suite. This is a known wire difference.
+
+Ryzen 9 5900X, unpinned single process, real realistic-stack,
+oha -c 100 -n 180000 after -c 100 -n 30000, cookie:sid=abc and
+origin:https://app.example. V8 inspector sampling interval 150 µs,
+started after warmup. All four samples had 180,000 HTTP 200 responses
+and no errors. Main-thread CPU is process.threadCpuUsage user plus
+system time divided by completed requests. Excludes Tokio helpers.
+Wall rate includes profiling overhead and is not a release result.
+
+| Variant | Load / °C | Active samples | Routing | Response headers | Cookies | Logging | JSON helper | Bridge JS | Main µs/req | Wall req/s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Base Tokio | 7.94 / 80 | 31,540 | 7.91% | 5.63% | 1.65% | 12.53% | 27.53% | 11.03% | 34.84 | 25,134 |
+| Prefix Tokio | 22.64 / 80 | 35,254 | 9.42% | 1.74% | 1.55% | 13.87% | 28.36% | 10.88% | 39.82 | 21,942 |
+| Base libuv | 7.33 / 80 | 44,746 | 9.58% | 8.47% | 2.24% | 11.82% | 23.46% | 10.05% | 72.63 | 11,827 |
+| Prefix libuv | 21.74 / 82 | 43,166 | 11.82% | 1.86% | 2.92% | 12.60% | 25.79% | 9.61% | 72.74 | 11,888 |
+
+Non-idle leaf shares, not inclusive stacks. Logging includes on-headers,
+on-finished, ee-first and basic-auth. Bridge JS includes the request,
+dispatch, context, panic guard and batch modules. Anonymous frames and
+native work are not redistributed. The two wrapper bodies themselves
+accounted for 0.36% Tokio and 0.64% libuv before fusion. Even eliminating
+all routing and response-header self time would save only about 14–18%
+of sampled active time. At fixed capacity RX-52's ratios require removing
+52.5% ordinary or 67.5% worker service cost to double Fulmine. Reaching
+Go parity at those ratios needs 48% and 31%. These are budget estimates,
+not server ceilings. The client, scheduling and temperature affect both
+ratios. Logging is the first RX-55 candidate. Keep cookie work separate.
+
+### Initial prototype
+
+Intel i7-1360P, same Node and release binary. Seven alternating pairs
+per cell via bench/ab.sh realistic-stack, oha -c 100 -z 5s after
+-c 100 -z 1s. Client 8–15, one server process unrestricted or CPU 0.
+Load 0.18 → 2.59 → 1.70, 47 → 71 → 73°C. This first prototype
+precedes the late-change fixes below. No release claim from these rows.
+
+| Lane and affinity | Base → prefix req/s | Paired ratio | Base → prefix p99 ms |
+|---|---:|---:|---:|
+| Tokio free | 45,409 → 48,279 | 1.052× | 4.89 → 4.38 |
+| Tokio pinned | 33,219 → 34,998 | 1.059× | 6.04 → 5.47 |
+| libuv free | 35,825 → 37,169 | 1.048× | 4.23 → 2.90 |
+| libuv pinned | 34,191 → 36,718 | 1.077× | 5.55 → 4.07 |
+
+Ryzen 9 5900X, same protocol, client 16–23, server unrestricted or
+CPU 0. Load 24.29 → 31.69 → 27.60, with 40.73 after free libuv.
+Temperature 87 → 81 → 83°C. Identical-build A/A at load 10.90 with
+oha -c 100 -z 4s after -z 1s gave 1.067× and 1.669×. The shared
+desktop cannot resolve small changes in throughput under this load.
+These samples do not establish a win.
+
+| Lane and affinity | Base → prefix req/s | Paired ratio | Base → prefix p99 ms |
+|---|---:|---:|---:|
+| Tokio free | 17,503 → 20,219 | 1.076× | 11.78 → 10.32 |
+| Tokio pinned | 12,623 → 12,601 | 1.000× | 25.98 → 25.24 |
+| libuv free | 6,103 → 7,282 | 1.137× | 41.12 → 34.30 |
+| libuv pinned | 8,311 → 9,703 | 1.098× | 24.66 → 25.26 |
+
+### Correctness
+
+The original build failed the two optimization assertions on both lanes.
+Review reproduced invalidation failures with a self-removing diagnostic
+subscriber, prototype accessors, settings getters that install a denying
+handler, a replaced preflight handler, invalid CORS configuration and a
+long synchronous chain. Added regression cases before the fixes. The
+native jsDispatchCount measures crossings. The JS counters also measure
+actual executions of the original factory functions, including a control
+where a route is added mid-request and the following request deoptimizes.
+
+
+On Node 24.22.1 the release pipeline suite plus the CORS and Helmet
+suites passed 45 on Tokio, 45 on libuv and 35 on Express with 10
+native-only skips. Added a wrapping function carrying the CORS symbol
+properties. Before the fix the native preflight skipped that wrapper.
+Only a genuine factory registered by identity is now eligible.
+
+### Phase 2 gate
+
+The final suite passed 28/28 on both native lanes on Intel i7-1360P.
+On Ryzen 9 5900X, taskset -c 0-7 npm run check passed 48 Rust, 476
+default, 164 libuv and 312 Express (10/1/170 skips). Rebuilt release
+with npm run build. Both lanes passed node scripts/compat-report.mjs
+1,261/1,261 in a non-hidden release snapshot. In .worktrees both runs
+stopped at 802/808 in res.download because the fixture path contains a
+dot directory. No vendored changes. Loop fairness passed with maximum
+gaps of 11 ms Tokio and 15 ms libuv. The separate bridge gate passed
+AC-4/5/6 on Ryzen 9 5900X, load 24.15 → 34.79, 83 → 79°C, three
+oha -c 500 -z 30s -w rounds, 69,623 vs 15,788 req/s (4.41× Express),
+zero errors, RSS drift −2.1%.
+
+Intel i7-1360P, Node 24.22.1, same protocol as the initial seven pairs.
+After adding the accessor and observer guards, before switching the
+test counter to jsDispatchCount and checking wrapper identity for
+CORS-first preflights, load 0.48 → 2.46 → 1.83, 63 → 94 → 73°C.
+
+| Lane and affinity | Base → guarded req/s | Paired ratio | Base → guarded p99 ms |
+|---|---:|---:|---:|
+| Tokio free | 44,915 → 45,199 | 1.040× | 4.64 → 4.62 |
+| Tokio pinned | 32,624 → 34,031 | 1.037× | 5.71 → 5.74 |
+| libuv free | 35,156 → 36,836 | 1.054× | 4.13 → 5.02 |
+| libuv pinned | 34,236 → 36,163 | 1.067× | 5.84 → 5.38 |
+
+Intel i7-1360P final JS against 494ad45, unrestricted Tokio server,
+client 8–15, three rotating pairs via bench/ab.sh, oha -c 100 -z 5s
+after -z 1s. Load 0.55 → 16.13, 58 → 78°C. Paired ratios JSON POST
+1.001×, API 1.016×, hello-pure 0.996×, routes-pure 0.998× and static
+Brotli 1.017×. The harness only requests Brotli for static.
