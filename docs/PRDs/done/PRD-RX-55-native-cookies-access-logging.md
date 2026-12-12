@@ -608,3 +608,21 @@ items), 5 rotating rounds, 5 s, `-c 100`, release 6dc6f80e, lib at
 3134ac8^ vs 3134ac8: free (Tokio) 1.221×, p99 4.58 → 3.17 ms, load 18.1;
 pinned (libuv, CPU 0) 1.054×, p99 5.69 → 5.15 ms, load 14.9. The check
 adds work, so the gain is likely load noise. No loss was measured.
+
+Intel i7-1360P at 20c0d47 (same code as 3134ac8), Node 24.22.1, client
+8–15, zero errors. A quiet `stack-snapshot` run at load 8.0
+([record](../../../bench/results/20261212-171108-workloads-20c0d470.json)):
+
+| Row | express-rs | Fulmine | Go | vs Fulmine | p99 ms rs / Fulmine | RSS MiB rs / Fulmine |
+|---|---:|---:|---:|---:|---:|---:|
+| Deep-frozen, ordinary | 170,641 | 51,647 | 86,932 | 3.30× | 1.2 / 2.5 | 88 / 96 |
+| Deep-frozen, four workers | 248,702 | 117,897 | 93,870 | 2.11× | 1.0 / 1.9 | 179 / 403 |
+
+An earlier full run at load 12.8
+([record](../../../bench/results/20261212-170745-workloads-20c0d470.json))
+gave 3.59× and 2.04× for deep-frozen data, 1.84× for mutable data with
+both adapters, and 0.96× / 0.71× for the stock stack. Its four-worker
+mutable row was disturbed by the load. The four-worker frozen ratio
+(2.11×) is below the `express.snapshot()` run at 3f0322b (2.24×). Fulmine
+also dropped (128,792 → 117,897), and there is no paired A/B, so the
+cause is unverified.
