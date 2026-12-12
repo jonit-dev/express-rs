@@ -123,6 +123,7 @@ export function workerRows(run) {
     { key: 'equal-core-hello', name: 'hello', eq: run?.equalCoreHello },
     { key: 'equal-core-realistic-stack', name: 'realistic-stack', eq: run?.equalCoreStack },
     { key: 'equal-core-stack-opt-in', name: 'stack-opt-in', eq: run?.equalCoreAdapters },
+    { key: 'equal-core-stack-snapshot', name: 'stack-snapshot', eq: run?.equalCoreSnapshot },
   ].filter(({ eq }) => eq != null)
 }
 

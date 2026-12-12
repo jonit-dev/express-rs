@@ -470,7 +470,20 @@ test('compact writes preserve order when a slow stream queues the next line', as
   if (!isExpress) assert.equal(stats.stack, 2)
 })
 
-// Reads `count` complete HTTP/1.1 replies with content-length framing from one connection.
+// Splits one complete content-length reply off `data`, or returns undefined.
+function nextReply(data) {
+  const end = data.indexOf('\r\n\r\n')
+  if (end < 0) return
+  const [status, ...lines] = data.subarray(0, end).toString().split('\r\n')
+  const fields = lines.map((l) => l.split(/: (.*)/s, 2)).map(([k, v]) => [k.toLowerCase(), v])
+  const headers = fields.filter(([k]) => !['date', 'etag'].includes(k))
+  const size = Number(fields.find(([k]) => k === 'content-length')?.[1] ?? 0)
+  if (data.length < end + 4 + size) return
+  const body = data.subarray(end + 4, end + 4 + size).toString()
+  return { reply: { status, headers, body }, rest: data.subarray(end + 4 + size) }
+}
+
+// Reads `count` complete HTTP/1.1 replies from one connection.
 function exchange(port, payload, count) {
   return new Promise((resolve, reject) => {
     const socket = net.connect(port, '127.0.0.1', () => socket.write(payload))
@@ -479,20 +492,13 @@ function exchange(port, payload, count) {
     socket.on('error', reject)
     socket.on('data', (chunk) => {
       data = Buffer.concat([data, chunk])
-      for (;;) {
-        const end = data.indexOf('\r\n\r\n')
-        if (end < 0) return
-        const [status, ...lines] = data.subarray(0, end).toString().split('\r\n')
-        const fields = lines.map((l) => l.split(/: (.*)/s, 2)).map(([k, v]) => [k.toLowerCase(), v])
-        const headers = fields.filter(([k]) => !['date', 'etag'].includes(k))
-        const size = Number(fields.find(([k]) => k === 'content-length')?.[1] ?? 0)
-        if (data.length < end + 4 + size) return
-        replies.push({ status, headers, body: data.subarray(end + 4, end + 4 + size).toString() })
-        data = data.subarray(end + 4 + size)
-        if (replies.length === count) {
-          socket.end()
-          resolve(replies)
-        }
+      for (let next = nextReply(data); next; next = nextReply(data)) {
+        replies.push(next.reply)
+        data = next.rest
+      }
+      if (replies.length === count) {
+        socket.end()
+        resolve(replies)
       }
     })
   })

@@ -189,9 +189,11 @@ test('opt-in workers cannot satisfy the drop-in gate', () => {
       workloads: [{ key: 'realistic-stack', expressRs: side(80), fulmine: side(100) }],
       equalCoreStack: eq(90),
       equalCoreAdapters: eq(220),
+      equalCoreSnapshot: eq(230),
     },
   })
   const raw = (key) => rows.find((row) => row.key === key).vsAlso.fulmine
   assert.equal(raw('equal-core-realistic-stack'), 0.9)
   assert.equal(raw('equal-core-stack-opt-in'), 2.2)
+  assert.equal(raw('equal-core-stack-snapshot'), 2.3)
 })
