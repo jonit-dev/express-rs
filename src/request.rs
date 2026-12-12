@@ -125,7 +125,7 @@ pub static HEADER_FFI_CALLS: AtomicU64 = AtomicU64::new(0);
 pub enum Outcome {
   Reply(Reply),
   /// Three status digits and the freshly serialized JSON, owned by the worker.
-  Json(String),
+  Json(crate::snapshot::Frame),
   /// RX-08: the head now (its `body` is empty), the body as JS writes it.
   Stream(Reply, stream::Receiver),
   /// `socket.destroy()`: reset the connection, send nothing.
@@ -360,7 +360,7 @@ impl Request {
       .ok_or_else(|| Error::from_reason("invalid buffered JSON"))
   }
 
-  pub(crate) fn send_json(mut self, frame: String) {
+  pub(crate) fn send_json(mut self, frame: crate::snapshot::Frame) {
     self.drop_body();
     if let Some(tx) = self.reply.take() {
       let _ = tx.send(Outcome::Json(frame));

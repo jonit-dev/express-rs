@@ -180,7 +180,8 @@ impl BatchQueue {
     }
     for (slot, frame) in batch.iter_mut().zip(frames) {
       if let Some(request) = slot.take() {
-        request.send_json(frame.ok_or_else(|| Error::from_reason("missing JSON reply"))?);
+        let frame = frame.ok_or_else(|| Error::from_reason("missing JSON reply"))?;
+        request.send_json(crate::snapshot::Frame::resolve(frame)?);
       }
     }
     Ok(())
@@ -392,8 +393,8 @@ impl Native {
     Some((res.into_parts().0, body))
   }
 
-  async fn json_response(&self, frame: String, choice: Option<&Choice>) -> Response<Full<Bytes>> {
-    let Some((head, body)) = self.json_parts(frame) else {
+  async fn json_response(&self, frame: crate::snapshot::Frame, choice: Option<&Choice>) -> Response<Full<Bytes>> {
+    let Some((head, body)) = self.json_parts(frame.expand()) else {
       return plain(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
     };
     match self.compressor().zip(choice) {

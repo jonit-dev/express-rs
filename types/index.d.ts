@@ -111,6 +111,8 @@ declare namespace rs {
       skip?: (req: e.Request, res: e.Response) => boolean
     },
   ): e.RequestHandler
+  /** Deep-frozen JSON copy. A direct property of a compact JSON reply can serialize it in Rust. */
+  export function snapshot<T>(value: T): Readonly<T>
   export import rateLimit = e.rateLimit
   export import cache = e.cache
   export import multipart = e.multipart

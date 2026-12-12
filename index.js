@@ -843,6 +843,7 @@ function __napiStampBindingTarget(exportsObject, target) {
 module.exports.__napiBindingTarget = __napiStampBindingTarget(nativeBinding, __napiLoadedBindingTarget)
 module.exports = nativeBinding
 module.exports.BatchQueue = nativeBinding.BatchQueue
+module.exports.JsonSnapshot = nativeBinding.JsonSnapshot
 module.exports.PreparedHeaders = nativeBinding.PreparedHeaders
 module.exports.RateLimiter = nativeBinding.RateLimiter
 module.exports.RawSocket = nativeBinding.RawSocket

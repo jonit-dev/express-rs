@@ -25,9 +25,8 @@ impl Server {
       text
     };
     match self.json_frame(text) {
-      Ok(Some(frame)) => self
-        .native
-        .json_parts(frame)
+      Ok(Some(frame)) => crate::snapshot::expand(frame)
+        .and_then(|frame| self.native.json_parts(frame))
         .map(|(head, body)| Response::from_parts(head, Full::new(body))),
       Ok(None) => return None,
       Err(_) => None,
@@ -96,7 +95,10 @@ impl Server {
 
   pub(super) fn json_wire(&self, text: &str) -> Option<Vec<u8>> {
     use std::fmt::Write;
-    let frame = match self.json_frame(text) {
+    let frame = match self.json_frame(text).and_then(|f| {
+      f.map(|f| crate::snapshot::expand(f).ok_or_else(|| Error::from_reason("snapshot")))
+        .transpose()
+    }) {
       Ok(frame) => frame?,
       Err(_) => return Some(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n".to_vec()),
     };
