@@ -63,7 +63,7 @@ Keep npm cookie-parser and Morgan unchanged, including their callbacks.
 Do not infer middleware identity from function names or source strings.
 No new public API, package interception, JIT, cached payloads or benchmark
 edits. Leave JSON parsing and optional validation under their existing
-contracts. [RX-55](PRD-RX-55-native-cookies-access-logging.md) covers
+contracts. [RX-55](done/PRD-RX-55-native-cookies-access-logging.md) covers
 explicit adapters separately.
 
 ## Execution phases
@@ -588,7 +588,7 @@ acceptance and from RX-55 release readiness.
 
 ### 2026-12-12 — Opt-in snapshot rows stay separate
 
-[RX-55](PRD-RX-55-native-cookies-access-logging.md#7a465a0--expresssnapshot-release-2026-12-12)
+[RX-55](done/PRD-RX-55-native-cookies-access-logging.md#7a465a0--expresssnapshot-release-2026-12-12)
 adds `express.snapshot()` and the libuv direct GET path. Its Intel rows
 reach 3.52× and 2.23× Fulmine, but they change the application. The
 unchanged realistic-stack measured 0.97× ordinary and 0.73× workers in

@@ -1,15 +1,15 @@
 # PRD-RX-55 — Opt-in native cookies and access logging
 
-**Status:** IN PROGRESS
+**Status:** DONE 2026-12-12
 **Priority:** P1 — remove measured cookie and logging costs on mixed routes
 **Complexity:** 6 → HIGH. Risk override for cookie integrity, log escaping and disconnect semantics.
 **Owner:** Agent
 **Depends on:** RX-54 profiling and safe continuation contract
-**Parent:** [Beat Go on JS routes](EPIC-beat-go-js-routes.md)
+**Parent:** [Beat Go on JS routes](../EPIC-beat-go-js-routes.md)
 
 ## Context
 
-[RX-54](PRD-RX-54-compiled-native-middleware-pipeline.md) retains arbitrary
+[RX-54](../PRD-RX-54-compiled-native-middleware-pipeline.md) retains arbitrary
 npm middleware. The realistic-stack handler closes over mutable state,
 so keep it in JS. Explicit factories let the app describe supported
 cookie and logging behavior without guessing what a closure does.
@@ -68,7 +68,7 @@ Prove adapter selection independently of response parity using test-only
 counters. Do not execute arbitrary JS during listen-time detection.
 
 #### Phase 3 — Measure end-to-end
-**Status:** IN PROGRESS
+**Status:** DONE 2026-12-12
 
 - [x] A consumer can import the factories and run the example from the packaged JS and types. Extend `test/types/native.ts` and run `node --test test/integration/types.test.mjs` plus a consumer smoke test against the tarball from `npm pack`. Keep generated bindings untouched.
 - [x] Measure stock, cookies only, logging only and both under identical load. Use separate, explicitly named opt-in rows. Check the same bodies, counter sequence, headers and recorded log writes before measuring. Demonstrate a repeatable benefit for each retained adapter on both hosts.
@@ -82,7 +82,7 @@ counters. Do not execute arbitrary JS during listen-time detection.
 
 ## Acceptance criteria
 
-- [x] The combined opt-in route reaches ≥2× Fulmine raw throughput with zero errors on both ordinary and equal-core worker comparisons. Report distance to Go, matched-load p99, RSS and CPU per request using the [RX-54 measurement protocol](PRD-RX-54-compiled-native-middleware-pipeline.md#measurement-and-release-gates). Keep the unchanged realistic-stack row visible alongside it.
+- [x] The combined opt-in route reaches ≥2× Fulmine raw throughput with zero errors on both ordinary and equal-core worker comparisons. Report distance to Go, matched-load p99, RSS and CPU per request using the [RX-54 measurement protocol](../PRD-RX-54-compiled-native-middleware-pipeline.md#measurement-and-release-gates). Keep the unchanged realistic-stack row visible alongside it.
 - [x] Pass RX-54's compatibility, fairness, bridge, regression and repository gates. Verify the dashboard labels opt-in and drop-in rows separately. No opt-in measurement may satisfy a drop-in criterion.
 
 Status 2026-12-12: the `stack-snapshot` opt-in passes the first criterion on Intel (3.52× ordinary, 2.23× workers, better matched-load p99 and RSS). The Ryzen rows were measured at load 36.9 on 24 threads and miss (1.47×, 1.92×). The combined adapters without snapshots remain at 1.63× and 1.24× on Intel. Keep the first box open until a quiet Ryzen run passes. Update: the 8291c81 Ryzen run passed (6.78×, 2.43×) at load 19.6.
@@ -92,7 +92,7 @@ Status 2026-12-12: the `stack-snapshot` opt-in passes the first criterion on Int
 2026-12-11 — Public names are proposals for implementation review. Preserve
 the installed packages' behavior for cases outside the supported subset.
 Do not add a package pin without a dated decision. Keep validation under
-[RX-30](PRD-RX-30-native-json-body-validation.md). No response cache,
+[RX-30](../PRD-RX-30-native-json-body-validation.md). No response cache,
 silent log dropping, automatic npm replacement or change to worker defaults.
 
 2026-12-11 — Continue the opt-in experiment on the open RX-54 draft
@@ -411,8 +411,8 @@ bash bench/workloads.sh stack-snapshot`, median of three interleaved
 `oha -c 100 -z 5s -w` runs after `-c 50 -z 2s`, cookie sid=abc and origin
 https://app.example. Workers use the first thread of four cores, client
 `OHA_CPUS=8-15` on Intel, 4–7 on Ryzen. Clean records
-[Intel](../../bench/results/20261212-071655-workloads-7a465a0.json) and
-[Ryzen](../../bench/results/20261212-072914-workloads-a1501ee.json)
+[Intel](../../../bench/results/20261212-071655-workloads-7a465a0.json) and
+[Ryzen](../../../bench/results/20261212-072914-workloads-a1501ee.json)
 (a1501ee only adds dashboard rows and a test refactor). Zero errors.
 
 | Host and layout | Snapshot req/s | Fulmine | Go | vs Fulmine | vs Go | p99 ms rs / Fulmine | RSS MiB rs / Fulmine |
@@ -503,7 +503,7 @@ during `server.close()` has no `connection: close` header. The POST
 direct path already behaves this way.
 
 Intel i7-1360P, load 7.9, same protocol as 7a465a0, release 6dc6f80e,
-[record](../../bench/results/20261212-081500-workloads-3f0322b6.json):
+[record](../../../bench/results/20261212-081500-workloads-3f0322b6.json):
 
 | Row | Snapshot req/s | Fulmine | Go | vs Fulmine | p99 ms rs / Fulmine | RSS MiB rs / Fulmine |
 |---|---:|---:|---:|---:|---:|---:|
@@ -522,7 +522,7 @@ same load, so the failure does not come from this change.
 Ryzen 9 5900X, release 6dc6f80e (3f0322b code), same protocol, client on
 the default CPUs. The load fell to 9.9 before the start and rose to 19.6
 from other agents during the run. Zero errors.
-[Record](../../bench/results/20261212-093914-workloads-8291c81.json).
+[Record](../../../bench/results/20261212-093914-workloads-8291c81.json).
 
 | Row | Snapshot req/s | Fulmine | Go | vs Fulmine | p99 ms rs / Fulmine | RSS MiB rs / Fulmine |
 |---|---:|---:|---:|---:|---:|---:|
@@ -554,9 +554,9 @@ per-adapter box stays open.
 
 `RUNS=3 DUR=5 bash bench/workloads.sh stack-opt-in` at 3f0322b code,
 Node 24.22.1, zero errors. Intel i7-1360P at load 0.03, client 8–15
-([record](../../bench/results/20261212-095315-workloads-3f0322b6.json)).
+([record](../../../bench/results/20261212-095315-workloads-3f0322b6.json)).
 Ryzen 9 5900X at load 10.7, default client
-([record](../../bench/results/20261212-101653-workloads-1b2ac90.json)).
+([record](../../../bench/results/20261212-101653-workloads-1b2ac90.json)).
 Ratios are express-rs vs Fulmine req/s.
 
 | Row | Intel ordinary | Intel workers | Ryzen ordinary | Ryzen workers |
