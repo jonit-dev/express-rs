@@ -41,7 +41,12 @@ test('snapshots send the same bytes as JSON.stringify at the top level or in any
   const a = snapshot(data)
   const b = snapshot([1, 'two', { three: 3 }])
   const lone = snapshot({ bad: '\ud800' })
-  assert.ok(Object.isFrozen(a) && Object.isFrozen(a.numbers) && Object.isFrozen(a.__proto__))
+  const tie = snapshot([662936471232937.25]) // JS rounds the tie to even, Rust's formatter does not
+  assert.ok(
+    Object.isFrozen(a) &&
+      Object.isFrozen(a.numbers) &&
+      Object.isFrozen(Object.getOwnPropertyDescriptor(a, '__proto__').value),
+  )
   assert.throws(() => a.numbers.push(1), TypeError)
   // Probe: only the compact reply looks snapshots up. Ordinary res.json calls JSON.stringify directly.
   const lookups = new Map([a, b, lone].map((s) => [s, 0]))
@@ -56,11 +61,11 @@ test('snapshots send the same bytes as JSON.stringify at the top level or in any
   let n = 0
   const top = await serve(t, (_req, res) => res.json(a))
   const many = await serve(t, (_req, res) => res.json({ first: b, s: '-0e1', n: ++n, a, u: undefined, b }))
-  const bad = await serve(t, (_req, res) => res.json({ lone, n: ++n }))
+  const bad = await serve(t, (_req, res) => res.json({ lone, tie, n: ++n }))
   assert.equal(await top.get(), JSON.stringify(data))
   assert.equal(await many.get(), JSON.stringify({ first: b, s: '-0e1', n: 1, a: data, b }))
   assert.equal(await many.get(), JSON.stringify({ first: b, s: '-0e1', n: 2, a: data, b }))
-  assert.equal(await bad.get(), JSON.stringify({ lone: { bad: '\ud800' }, n: 3 }))
+  assert.equal(await bad.get(), JSON.stringify({ lone: { bad: '\ud800' }, tie: [662936471232937.25], n: 3 }))
   if (!isExpress) assert.deepEqual([...lookups.values()], [2, 4, 1], 'compact JSON dispatch of objects')
 })
 

@@ -69,6 +69,11 @@ impl Tree {
 // JSON.stringify escaping for a well-formed string (JS rejects lone surrogates before Rust sees them).
 fn quote(text: &str, out: &mut String) {
   out.push('"');
+  if !text.bytes().any(|b| b < 32 || b == b'"' || b == b'\\') {
+    out.push_str(text);
+    out.push('"');
+    return;
+  }
   let mut start = 0;
   for (i, b) in text.bytes().enumerate() {
     let short = match b {
@@ -96,9 +101,13 @@ fn quote(text: &str, out: &mut String) {
 
 // ECMAScript Number::toString: fixed notation for 1e-6 <= |n| < 1e21, otherwise d.ddde±x.
 // Rust also prints the shortest digits that round-trip. JSON.parse never yields NaN or Infinity.
+// On an exact tie JS takes the even digit and Rust may not (662936471232937.25 gives .2 vs .3):
+// JsonSnapshot::matches then fails and the snapshot stays in JS.
 fn number(n: f64, out: &mut String) {
   if n == 0.0 {
     out.push('0');
+  } else if decimal(n, out) {
+    // Written by the fast path.
   } else if (1e-6..1e21).contains(&n.abs()) {
     write!(out, "{n}").unwrap();
   } else {
@@ -108,6 +117,43 @@ fn number(n: f64, out: &mut String) {
     if out.as_bytes().get(e + 1) != Some(&b'-') {
       out.insert(e + 1, '+');
     }
+  }
+}
+
+// Fast path for exact integers and short decimals: the fewest decimals k whose digits read back
+// as n. m / 10^k is a correctly rounded division of exact values, so the digits round-trip.
+// Below 2^50 the ulp of n * 10^k is at most 1/4, so round() finds the only candidate.
+// The check at snapshot creation compares every number with JSON.stringify.
+fn decimal(n: f64, out: &mut String) -> bool {
+  let mut scale = 1.0;
+  for k in 0..=4 {
+    let m = (n * scale).round();
+    if m.abs() < 1_125_899_906_842_624.0 && m / scale == n {
+      digits(m as i64, k, out);
+      return true;
+    }
+    scale *= 10.0;
+  }
+  false
+}
+
+// Writes m / 10^k with exactly k decimals.
+fn digits(m: i64, k: usize, out: &mut String) {
+  let mut buf = [b'0'; 24];
+  let (mut v, mut i) = (m.unsigned_abs(), buf.len());
+  while v > 0 || buf.len() - i <= k {
+    i -= 1;
+    buf[i] = b'0' + (v % 10) as u8;
+    v /= 10;
+  }
+  if m < 0 {
+    out.push('-');
+  }
+  let (int, frac) = buf[i..].split_at(buf.len() - i - k);
+  out.push_str(std::str::from_utf8(int).unwrap());
+  if k > 0 {
+    out.push('.');
+    out.push_str(std::str::from_utf8(frac).unwrap());
   }
 }
 
@@ -248,9 +294,42 @@ mod tests {
       (1.7976931348623157e308, "1.7976931348623157e+308"),
       (5e-324, "5e-324"),
       (123456789012345680000.0, "123456789012345680000"),
+      (0.5, "0.5"),
+      (-0.05, "-0.05"),
+      (0.0001, "0.0001"),
+      (0.3, "0.3"),
+      (1.1 + 2.2, "3.3000000000000003"),
+      (9007199254740991.0, "9007199254740991"),
+      (9007199254740993.0, "9007199254740992"),
+      (-35.25, "-35.25"),
+      (1234.5678, "1234.5678"),
+      (1e15 + 0.5, "1000000000000000.5"),
     ];
     for (n, js) in cases {
       assert_eq!(text(n), js, "{n}");
+    }
+  }
+
+  #[test]
+  fn fast_decimals_match_shortest_digits() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    for i in 0..200_000_i64 {
+      seed ^= seed << 13;
+      seed ^= seed >> 7;
+      seed ^= seed << 17;
+      let random = f64::from_bits(seed);
+      for n in [
+        i as f64 / 7.0,
+        i as f64 * 0.01,
+        i as f64 * 3.5,
+        (i - 100_000) as f64 / 1e4,
+        random,
+      ] {
+        let mut out = String::new();
+        if n.is_finite() && n != 0.0 && decimal(n, &mut out) {
+          assert_eq!(out, format!("{n}"), "{n:e}");
+        }
+      }
     }
   }
 
