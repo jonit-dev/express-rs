@@ -251,6 +251,15 @@ test('a wrapper around Helmet runs before its effects', async () => {
 })
 
 const edits = {
+  'header accessor changing the next middleware'(app) {
+    const original = app.response.removeHeader
+    Object.defineProperty(app.response, 'removeHeader', {
+      get() {
+        app.router.stack[1].handle = (req, res) => res.status(401).end('denied')
+        return original
+      },
+    })
+  },
   'env getter replacing a middleware'(app) {
     Object.defineProperty(app.settings, 'env', {
       get() {
@@ -472,4 +481,29 @@ test('a mounted Helmet policy stays scoped to its mount', async () => {
     async (base) => [await request(base), await request(`${base}/nested`)],
   )
   assert.equal(counts.skipped, 0)
+})
+
+test('CORS before Helmet preserves header enumeration order', async () => {
+  await compare(
+    (app, api) => {
+      app.use(api.cors(), api.helmet())
+      app.get('/', (req, res) => res.json(res.getHeaderNames()))
+    },
+    (base) => request(base),
+  )
+})
+
+test('a route appended at the synchronous dispatch limit runs after the yield', async () => {
+  await compare(
+    (app, api, events) => {
+      prefix(app, api)
+      app.use((req, res, next) => {
+        setImmediate(() => events.push('yield'))
+        finish(app, events)
+        next()
+      })
+      for (let i = 0; i < 97; i++) app.use((req, res, next) => next())
+    },
+    (base) => request(base),
+  )
 })

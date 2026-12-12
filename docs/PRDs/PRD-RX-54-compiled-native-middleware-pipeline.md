@@ -95,7 +95,7 @@ after listen. Start with failing assertions for the missing optimization.
 #### Phase 3 — Qualify the release
 **Status:** IN PROGRESS
 
-- [ ] Both release transports pass the compatibility and stability gates below. Keep a red gate open and investigate the failing workload before proceeding.
+- [x] Both release transports pass the compatibility and stability gates below. Keep a red gate open and investigate the failing workload before proceeding.
 
 ## Acceptance criteria
 
@@ -139,7 +139,7 @@ layer replacement, listener or tracing subscriber. Unmixed native CORS
 keeps the native preflight path. The same JS guard runs on both lanes.
 Use the existing Rust PreparedHeaders path for the union of static
 fields. Keep the live remaining stack via an offset view so additions
-during an asynchronous next() stay visible. Keep stacks above 100
+during an asynchronous next() stay visible. Keep stacks of 100 or more
 layers on the original router to preserve its event-loop yield point.
 
 ## Evidence
@@ -260,3 +260,43 @@ client 8–15, three rotating pairs via bench/ab.sh, oha -c 100 -z 5s
 after -z 1s. Load 0.55 → 16.13, 58 → 78°C. Paired ratios JSON POST
 1.001×, API 1.016×, hello-pure 0.996×, routes-pure 0.998× and static
 Brotli 1.017×. The harness only requests Brotli for static.
+
+### Release qualification
+
+Three additional Express comparisons failed before the follow-up fix.
+A removeHeader getter could replace the second layer with a denial
+after validation. Check for overrides before reading methods and check
+layer identity last. Preserve header enumeration for CORS first and
+defer at 100 layers so an appended route still yields. Both lanes
+passed 31 cases each. Express passed 30 with the native counter case
+skipped. Node 24.22.1, Rust 1.96.0, npm run check passed 48 Rust,
+479 default, 164 libuv and 315 Express. Rebuilt the release and copied
+it to the non-hidden compatibility fixture. Tokio and libuv passed
+1,261/1,261 each with no skips. Fairness max gaps were 26 and 14 ms.
+
+The bridge gate passed AC-4/5/6 on Ryzen 9 5900X at load 39.5,
+three oha -c 500 -z 30s -w rounds, 59,150 vs 16,932 req/s
+(3.49× Express), zero errors and −0.2% RSS drift.
+
+### Unchanged application comparison
+
+Release aa711ea, before the three follow-up fixes, Node 24.22.1,
+automatic lane, median of three interleaved oha -c 100 -z 8s -w runs
+after -c 50 -z 2s per target. Ordinary processes unrestricted.
+Workers use four server cores, Fulmine cluster=4 and Go GOMAXPROCS=4.
+Columns show raw req/s, then express-rs ratios. GiB compares req/s
+per GiB against Fulmine using summed process RSS.
+
+| Host | Mode | express-rs | Fulmine | Go | vs Fulmine | vs Go | GiB |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Ryzen 9 5900X | ordinary | 5,892 | 10,635 | 44,858 | 0.55× | 0.13× | — |
+| Ryzen 9 5900X | workers | 43,401 | 71,895 | 76,447 | 0.60× | 0.57× | 1.03× |
+
+[Ryzen run](../../bench/results/20261212-020234-workloads-aa711ea.json)
+on server 0–3, client 4–7 for workers. Load 19.23 → 36.96, up to
+62.54 observed, 86 → 79°C. Session interrupted during JSON POST after
+86 of 114 samples. Resumed only the missing measurements against the
+same snapshot. Both stack rows finished before interruption. Zero
+errors across all rows. Verified rendered ordinary and equal-core
+throughput and both peer ratios against the JSON in Chromium. Heavy
+contention makes this unsuitable for server ceiling estimates.
