@@ -93,6 +93,66 @@ impl Server {
     std::str::from_utf8(body).ok()
   }
 
+  // The GET twin of json_body for the compact stack route. It applies JsonRoute::text and
+  // stack_input to the raw head. Only headers that cannot change the reply may appear.
+  pub(super) fn stack_get(&self, data: &[u8], peer: std::net::SocketAddr) -> Option<String> {
+    const FIELDS: [&str; 4] = ["cookie", "referer", "referrer", "user-agent"];
+    const PASSIVE: [&str; 5] = ["host", "accept", "accept-encoding", "accept-language", "origin"];
+    let route = self.native.json.as_ref()?;
+    if route.stack.is_none() || self.bypass_tier0.get() || self.native.lowered.len() != 0 || data.len() > 8192 {
+      return None;
+    }
+    let mut headers = [httparse::EMPTY_HEADER; 24];
+    let mut req = httparse::Request::new(&mut headers);
+    let httparse::Status::Complete(end) = req.parse(data).ok()? else {
+      return None;
+    };
+    // Hyper parses the target the same way. A pipelined request stays with hyper.
+    let uri: hyper::http::uri::PathAndQuery = req.path?.parse().ok()?;
+    if end != data.len() || req.method? != "GET" || req.version != Some(1) || !uri.path().starts_with(route.prefix()) {
+      return None;
+    }
+    let mut fields = [None; 4];
+    for h in req.headers.iter() {
+      // HeaderValue::to_str accepts visible ASCII and tabs. stack_input also rejects quotes and tabs.
+      let value = std::str::from_utf8(h.value).ok()?;
+      if !value.bytes().all(|b| (32..127).contains(&b)) || value.contains(['"', '\\']) {
+        return None;
+      }
+      match FIELDS.iter().position(|k| h.name.eq_ignore_ascii_case(k)) {
+        Some(i) if fields[i].replace(value).is_some() => return None,
+        Some(_) => {}
+        None if !PASSIVE.iter().any(|k| h.name.eq_ignore_ascii_case(k)) => return None,
+        None => {}
+      }
+    }
+    let [cookie, referer, referrer, agent] = fields.map(Option::unwrap_or_default);
+    let referer = if referer.is_empty() { referrer } else { referer };
+    crate::server::stack_text(uri.as_str(), peer, cookie, referer, agent)
+  }
+
+  // The same head as the hyper reply: json_parts' headers, then the Date hyper adds.
+  fn stack_wire(&self, frame: String) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let (head, body) = self.native.json_parts(frame)?;
+    let mut out = Vec::with_capacity(body.len() + 1024);
+    write!(out, "HTTP/1.1 {}\r\n", head.status).unwrap();
+    for (name, value) in &head.headers {
+      out.extend_from_slice(name.as_str().as_bytes());
+      out.extend_from_slice(b": ");
+      out.extend_from_slice(value.as_bytes());
+      out.extend_from_slice(b"\r\n");
+    }
+    write!(
+      out,
+      "date: {}\r\n\r\n",
+      httpdate::HttpDate::from(std::time::SystemTime::now())
+    )
+    .unwrap();
+    out.extend_from_slice(&body);
+    Some(out)
+  }
+
   pub(super) fn json_wire(&self, text: &str) -> Option<Vec<u8>> {
     use std::fmt::Write;
     let frame = match self.json_frame(text).and_then(|f| {
@@ -100,8 +160,11 @@ impl Server {
         .transpose()
     }) {
       Ok(frame) => frame?,
-      Err(_) => return Some(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n".to_vec()),
+      Err(_) => return Some(INTERNAL_ERROR.to_vec()),
     };
+    if self.native.json.as_ref().is_some_and(|r| r.stack.is_some()) {
+      return self.stack_wire(frame).or_else(|| Some(INTERNAL_ERROR.to_vec()));
+    }
     let (code, body) = frame.split_at(3);
     let status = StatusCode::from_bytes(code.as_bytes()).unwrap();
     let mut out = String::with_capacity(body.len() + 256);
@@ -118,6 +181,8 @@ impl Server {
     Some(out.into_bytes())
   }
 }
+
+const INTERNAL_ERROR: &[u8] = b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n";
 
 // Leave all framing except a single exact Content-Length to hyper.
 fn simple_headers(headers: &[httparse::Header<'_>], size: usize) -> bool {

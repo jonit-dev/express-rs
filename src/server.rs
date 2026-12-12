@@ -295,6 +295,19 @@ pub(crate) struct JsonRoute {
   pub(crate) limit: u32,
 }
 
+/// Send URL, log prefix and suffix, then cookie pairs. Only the URL is also needed by the router.
+/// Header values were checked for quotes, backslashes and tabs. Both transports build the frame here.
+pub(crate) fn stack_text(uri: &str, peer: SocketAddr, cookie: &str, referer: &str, agent: &str) -> Option<String> {
+  if uri.contains(['"', '\\']) {
+    return None;
+  }
+  let referer = if referer.is_empty() { "-" } else { referer };
+  let agent = if agent.is_empty() { "-" } else { agent };
+  let mut input = format!("{uri}\n{} - - [\n \"{referer}\" \"{agent}\"", peer.ip());
+  crate::native::middleware::append_cookies(&mut input, cookie)?;
+  Some(input)
+}
+
 impl JsonRoute {
   // A miss must precede all handler effects so the original middleware can run once.
   pub(crate) fn stack_input(&self, parts: &hyper::http::request::Parts, peer: SocketAddr) -> Option<String> {
@@ -317,22 +330,18 @@ impl JsonRoute {
       }
       Some(value)
     };
-    let uri = parts.uri.path_and_query()?.as_str();
-    if uri.contains(['"', '\\']) {
-      return None;
-    }
     let cookie = single("cookie")?;
     let mut referer = single("referer")?;
     if referer.is_empty() {
       referer = single("referrer")?;
     }
     let agent = single("user-agent")?;
-    // Send URL, log prefix and suffix, then cookie pairs. Only the URL is also needed by the router.
-    let referer = if referer.is_empty() { "-" } else { referer };
-    let agent = if agent.is_empty() { "-" } else { agent };
-    let mut input = format!("{uri}\n{} - - [\n \"{referer}\" \"{agent}\"", peer.ip());
-    crate::native::middleware::append_cookies(&mut input, cookie)?;
-    Some(input)
+    stack_text(parts.uri.path_and_query()?.as_str(), peer, cookie, referer, agent)
+  }
+
+  /// The route path up to its first parameter: a request outside it cannot match.
+  pub(crate) fn prefix(&self) -> &str {
+    &self.path[..self.prefix_len]
   }
 
   pub(crate) fn text<'a>(&self, parts: &'a hyper::http::request::Parts, body: &'a RequestBody) -> Option<&'a str> {
@@ -342,7 +351,7 @@ impl JsonRoute {
     if parts.method == Method::GET {
       // Express evaluates freshness after the handler. Validators need the full reply path.
       // Only rule out misses. Express still matches every candidate and handles case folding.
-      if !parts.uri.path().starts_with(&self.path[..self.prefix_len])
+      if !parts.uri.path().starts_with(self.prefix())
         || parts.headers.contains_key(hyper::header::IF_NONE_MATCH)
         || parts.headers.contains_key(hyper::header::IF_MODIFIED_SINCE)
       {

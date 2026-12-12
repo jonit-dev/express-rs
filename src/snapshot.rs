@@ -127,9 +127,11 @@ fn number(n: f64, out: &mut String) {
 fn decimal(n: f64, out: &mut String) -> bool {
   let mut scale = 1.0;
   for k in 0..=4 {
-    let m = (n * scale).round();
-    if m.abs() < 1_125_899_906_842_624.0 && m / scale == n {
-      digits(m as i64, k, out);
+    let x = n * scale;
+    // Truncating cast instead of libm round(): a wrong guess only fails the exact check below.
+    let m = (x + 0.5f64.copysign(x)) as i64;
+    if m.unsigned_abs() < 1 << 50 && m as f64 / scale == n {
+      digits(m, k, out);
       return true;
     }
     scale *= 10.0;
@@ -149,11 +151,12 @@ fn digits(m: i64, k: usize, out: &mut String) {
   if m < 0 {
     out.push('-');
   }
-  let (int, frac) = buf[i..].split_at(buf.len() - i - k);
-  out.push_str(std::str::from_utf8(int).unwrap());
-  if k > 0 {
-    out.push('.');
-    out.push_str(std::str::from_utf8(frac).unwrap());
+  let point = buf.len() - k;
+  for (j, &d) in buf.iter().enumerate().skip(i) {
+    if j == point {
+      out.push('.');
+    }
+    out.push(char::from(d));
   }
 }
 

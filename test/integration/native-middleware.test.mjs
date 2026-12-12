@@ -469,3 +469,63 @@ test('compact writes preserve order when a slow stream queues the next line', as
   ])
   if (!isExpress) assert.equal(stats.stack, 2)
 })
+
+// Reads `count` complete HTTP/1.1 replies with content-length framing from one connection.
+function exchange(port, payload, count) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => socket.write(payload))
+    let data = Buffer.alloc(0)
+    const replies = []
+    socket.on('error', reject)
+    socket.on('data', (chunk) => {
+      data = Buffer.concat([data, chunk])
+      for (;;) {
+        const end = data.indexOf('\r\n\r\n')
+        if (end < 0) return
+        const [status, ...lines] = data.subarray(0, end).toString().split('\r\n')
+        const fields = lines.map((l) => l.split(/: (.*)/s, 2)).map(([k, v]) => [k.toLowerCase(), v])
+        const headers = fields.filter(([k]) => !['date', 'etag'].includes(k))
+        const size = Number(fields.find(([k]) => k === 'content-length')?.[1] ?? 0)
+        if (data.length < end + 4 + size) return
+        replies.push({ status, headers, body: data.subarray(end + 4, end + 4 + size).toString() })
+        data = data.subarray(end + 4 + size)
+        if (replies.length === count) {
+          socket.end()
+          resolve(replies)
+        }
+      }
+    })
+  })
+}
+
+test('the raw libuv GET path sends the same replies and logs as the hyper path', async (t) => {
+  const lines = []
+  const app = stack(lines)
+  const stats = {}
+  app[Symbol.for('express-rs.pipelineStats')] = stats
+  app.get('/api/items/:id', (req, res) => res.json({ id: req.params.id, sid: req.cookies.sid, ok: true }))
+  const { server, close } = await start(app)
+  t.after(close)
+  const port = server.address().port
+  const head = (extra = '') =>
+    `GET /api/items/7?q=1 HTTP/1.1\r\nhost: x\r\naccept: */*\r\nuser-agent: raw\r\ncookie: sid=abc\r\norigin: https://app.example\r\n${extra}\r\n`
+  const direct = await exchange(port, head(), 1)
+  const hyper = await exchange(port, head('x-probe: 1\r\n'), 1)
+  assert.deepEqual(direct, hyper)
+  assert.equal(direct[0].status, 'HTTP/1.1 200 OK')
+  assert.equal(direct[0].body, '{"id":"7","sid":"abc","ok":true}')
+  // Keep-alive, then a pipelined pair and a conditional request that only hyper may answer.
+  const kept = await exchange(port, head(), 1)
+  assert.deepEqual(kept, direct)
+  const piped = await exchange(port, head() + head(), 2)
+  assert.deepEqual(piped, [direct[0], direct[0]])
+  const [fresh] = await exchange(port, head('if-none-match: *\r\n'), 1)
+  assert.equal(fresh.status, 'HTTP/1.1 304 Not Modified')
+  const [bad] = await exchange(port, head('cookie: sid=two\r\n'), 1)
+  assert.equal(bad.body, '{"id":"7","sid":"abc","ok":true}')
+  await new Promise(setImmediate)
+  assert.equal(lines.length, 7)
+  const line = '127.0.0.1 - - [date] "GET /api/items/7?q=1 HTTP/1.1" 200 32 "-" "raw"\n'
+  assert.deepEqual(new Set(lines.filter((l) => !l.includes(' 304 '))), new Set([line]))
+  if (!isExpress) assert.ok(stats.stack >= 5)
+})
