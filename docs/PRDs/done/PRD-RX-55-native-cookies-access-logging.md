@@ -572,3 +572,37 @@ route take the compact dispatch, so the ablation shows a repeatable gain
 on both hosts. Fulmine's ordinary Ryzen result (24,942 req/s vs 49,148 on
 Intel) looks lowered by the background load, so read the Ryzen ordinary
 ratios as indicative.
+
+### 3134ac8 — deep-frozen data without express.snapshot(), 2026-12-12
+
+Owner direction 2026-12-12: keep the Express surface unchanged and do not
+make developers think. Any plain data frozen on every level with
+`Object.freeze` now takes the snapshot path when it is a direct property
+of a compact JSON reply. `express.snapshot()` stays as an optional
+helper. A frozen value is checked once (`snapOf`, `register`): a plain
+object or array, frozen on every level, data properties only, finite
+numbers, and the creation-time `matches` check. A failed value stays in
+JS (`WeakSet`). The bench `stack-snapshot` rows now use a local
+`deepFreeze(structuredClone(items))` instead of `express.snapshot()`.
+
+Red-green: `deep-frozen data takes the Rust path without
+express.snapshot()` failed before the change and passes on Express, Tokio
+and libuv. It covers partly frozen data (mutations show up), getters,
+`Date`, `NaN` and `Infinity`. Removing the frozen check from `plain()`
+made it fail. `npm run check` passed: 54 Rust, 508 default, 164 libuv and
+343 Express tests. All six README blocks ran.
+
+Ryzen 9 5900X, Node 24.22.1, `RUNS=3 DUR=5 bash bench/workloads.sh
+stack-snapshot stack-opt-in`, load 4.0 at the start and 24.3 at the end,
+zero errors, [record](../../../bench/results/20261212-162729-workloads-3134ac8.json):
+
+| Row | Ordinary vs Fulmine | Four workers vs Fulmine |
+|---|---:|---:|
+| Deep-frozen items (`stack-snapshot`) | 4.85× (101,700 vs 20,955) | 2.41× (180,186 vs 74,823) |
+| Mutable items, both adapters | 2.69× | 1.73× |
+| Stock | 1.46× | 0.69× |
+
+The Intel laptop did not answer on SSH, so this commit has no Intel run.
+The mutable four-worker row (1.73× here, 1.79× at load 10.7) has no
+paired A/B for the new per-reply frozen check. Treat its cost as
+unverified.
