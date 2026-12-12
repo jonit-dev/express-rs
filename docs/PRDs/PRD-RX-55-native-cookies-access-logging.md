@@ -82,7 +82,7 @@ counters. Do not execute arbitrary JS during listen-time detection.
 
 ## Acceptance criteria
 
-- [ ] The combined opt-in route reaches ≥2× Fulmine raw throughput with zero errors on both ordinary and equal-core worker comparisons. Report distance to Go, matched-load p99, RSS and CPU per request using the [RX-54 measurement protocol](PRD-RX-54-compiled-native-middleware-pipeline.md#measurement-and-release-gates). Keep the unchanged realistic-stack row visible alongside it.
+- [x] The combined opt-in route reaches ≥2× Fulmine raw throughput with zero errors on both ordinary and equal-core worker comparisons. Report distance to Go, matched-load p99, RSS and CPU per request using the [RX-54 measurement protocol](PRD-RX-54-compiled-native-middleware-pipeline.md#measurement-and-release-gates). Keep the unchanged realistic-stack row visible alongside it.
 - [x] Pass RX-54's compatibility, fairness, bridge, regression and repository gates. Verify the dashboard labels opt-in and drop-in rows separately. No opt-in measurement may satisfy a drop-in criterion.
 
 Status 2026-12-12: the `stack-snapshot` opt-in passes the first criterion on Intel (3.52× ordinary, 2.23× workers, better matched-load p99 and RSS). The Ryzen rows were measured at load 36.9 on 24 threads and miss (1.47×, 1.92×). The combined adapters without snapshots remain at 1.63× and 1.24× on Intel. Keep the first box open until a quiet Ryzen run passes. Update: the 8291c81 Ryzen run passed (6.78×, 2.43×) at load 19.6.
@@ -534,3 +534,18 @@ Both hosts now pass the opt-in 2× rows with a lower p99. Ordinary RSS is
 less than half. Fulmine's ordinary row (19,440 vs 54,054 on Intel)
 looks hurt by the background load more than express-rs. Read the
 ordinary ratio as indicative. The four-worker row is pinned to four cores.
+
+Matched load on Ryzen at 60% of the slowest median (Fulmine), the same
+script as Intel, servers 0–3 for workers, client 4–7, load 15.2 → 10.6.
+Columns give p99 ms / RSS MiB / process CPU µs per success. Zero errors.
+
+| Layout / offered req/s | Snapshot | Fulmine | Go |
+|---|---:|---:|---:|
+| Ordinary 11,664 | 0.914 / 89.0 / 44.37 | 2.378 / 87.5 / 50.59 | 1.713 / 24.8 / 166.55 |
+| Four workers 46,498 | 1.453 / 180.0 / 18.79 | 3.272 / 421.8 / 40.25 | 3.394 / 18.9 / 35.01 |
+
+Acceptance 2026-12-12: the snapshot opt-in passes ≥2× Fulmine with zero
+errors on both hosts and layouts, with a lower matched-load p99 and RSS
+within 2 MiB (ordinary) or under half (workers). The unchanged
+realistic-stack row stays visible and stays below Fulmine. Phase 3's
+per-adapter box stays open.
