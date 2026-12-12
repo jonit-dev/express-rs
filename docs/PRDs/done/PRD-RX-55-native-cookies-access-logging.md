@@ -603,6 +603,8 @@ zero errors, [record](../../../bench/results/20261212-162729-workloads-3134ac8.j
 | Stock | 1.46× | 0.69× |
 
 The Intel laptop did not answer on SSH, so this commit has no Intel run.
-The mutable four-worker row (1.73× here, 1.79× at load 10.7) has no
-paired A/B for the new per-reply frozen check. Treat its cost as
-unverified.
+Paired `bench/ab.sh realistic-stack` with `STACK_ADAPTERS=both` (mutable
+items), 5 rotating rounds, 5 s, `-c 100`, release 6dc6f80e, lib at
+3134ac8^ vs 3134ac8: free (Tokio) 1.221×, p99 4.58 → 3.17 ms, load 18.1;
+pinned (libuv, CPU 0) 1.054×, p99 5.69 → 5.15 ms, load 14.9. The check
+adds work, so the gain is likely load noise. No loss was measured.
