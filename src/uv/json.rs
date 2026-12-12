@@ -83,27 +83,25 @@ impl Server {
   }
 
   pub(super) fn json_wire(&self, text: &str) -> Option<Vec<u8>> {
-    use std::io::Write;
+    use std::fmt::Write;
     let frame = match self.json_frame(text) {
       Ok(frame) => frame?,
       Err(_) => return Some(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n".to_vec()),
     };
     let (code, body) = frame.split_at(3);
     let status = StatusCode::from_bytes(code.as_bytes()).unwrap();
-    let mut out = Vec::with_capacity(body.len() + 240);
+    let mut out = String::with_capacity(body.len() + 256);
     write!(out, "HTTP/1.1 {status}\r\nx-powered-by: Express\r\n").unwrap();
     if self.tier0.cors.is_some() {
-      out.extend_from_slice(b"access-control-allow-origin: *\r\n");
+      out.push_str("access-control-allow-origin: *\r\n");
     }
-    write!(
-      out,
-      "content-type: application/json; charset=utf-8\r\ncontent-length: {}\r\netag: {}\r\ndate: {}\r\n\r\n{body}",
-      body.len(),
-      crate::etag::etag(body.as_bytes(), true),
-      httpdate::fmt_http_date(std::time::SystemTime::now())
-    )
-    .unwrap();
-    Some(out)
+    out.push_str("content-type: application/json; charset=utf-8\r\ncontent-length: ");
+    write!(out, "{}\r\netag: ", body.len()).unwrap();
+    crate::etag::append(&mut out, body.as_bytes(), true);
+    let date = httpdate::HttpDate::from(std::time::SystemTime::now());
+    write!(out, "\r\ndate: {date}\r\n\r\n").unwrap();
+    out.push_str(body);
+    Some(out.into_bytes())
   }
 }
 

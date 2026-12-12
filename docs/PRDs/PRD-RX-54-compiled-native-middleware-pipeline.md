@@ -97,6 +97,13 @@ after listen. Start with failing assertions for the missing optimization.
 
 - [x] Both release transports pass the compatibility and stability gates below. Keep a red gate open and investigate the failing workload before proceeding.
 
+#### Phase 4 — Reduce serialization and dispatch costs
+**Status:** IN PROGRESS
+
+- [x] Profile the current release including stringify and the reply boundary.
+- [ ] Test reply encoding and dispatch independently against the phase 3 release on both hosts. Keep the existing workload, behavior and targets.
+- [ ] Repeat release qualification on retained changes and refresh the dashboard records.
+
 ## Acceptance criteria
 
 - [ ] Ordinary realistic-stack reaches ≥2× Fulmine raw req/s with zero errors in the recorded comparison. Report Go throughput and the remaining gap.
@@ -140,6 +147,11 @@ Use the existing Rust PreparedHeaders path for the union of static
 fields. Keep the live remaining stack via an offset view so additions
 during an asynchronous next() stay visible. Keep stacks of 100 or more
 layers on the original router to preserve its event-loop yield point.
+
+2026-12-11 — João authorized expanding RX-54 to serialization and
+dispatch before RX-55. Keep the prefix scope fixed. Compare the four
+worker and ordinary stack first, then worker, one-core and four-core
+JSON POST. Preserve real application work and middleware behavior.
 
 ## Evidence
 
@@ -405,3 +417,69 @@ multipart case on macOS ARM and passed on retry. Cause unconfirmed.
 The final npm run check retry passed 48 Rust, 479 default, 164 libuv
 and 315 Express. The release rebuild reproduced the binary checksum.
 All ten dashboard tests passed.
+
+
+### Serialization and dispatch
+
+Release 2140a02, Ryzen 9 5900X, load 41.23, 78°C, Node 24.22.1,
+Tokio unpinned. Same profiler protocol as phase 1, oha -c 100 -n 180000
+after -c 100 -n 30000. All 180,000 returned 200. The JSON helper
+accounted for 24.2% of sampled time and 9,154 of its 9,330 position
+ticks were at JSON.stringify. The largest anonymous native call was
+flushReplies (2,411 samples), then queue.take (1,176) and the cookie
+lookup (1,122). The handler closes over mutable state. Keep V8
+serialization, including toJSON and property access semantics, and
+reduce work on the encoded reply.
+
+The Rust candidate writes the digest and HTTP date directly into the
+libuv JSON wire buffer. Format the ETag length in place and encode
+SHA-1's six triples and two remaining bytes without temporary strings.
+Reserve dynamic and prepared response header space together. No body,
+digest or Date reuse. A new Rust test initially failed to compile without
+the append helper and passed against a weak 4 KiB Unicode vector. The
+three-response fixture matched Express on both lanes. Focused tests
+passed 51 Tokio and 50 libuv with one skip.
+
+Five alternating pairs against 2140a02, Ryzen 9 5900X, load 32.05–43.51,
+76–81°C, Node 24.22.1. One libuv server on CPU 6, client on 8–11,
+oha -c 100 -n 50000 after -c 100 -n 22000. perf stat on the main thread
+during the measured requests, user mode only. Every stack response was
+200 and every JSON POST was 201. Median cost per response and wall rate
+follow. Wall performance is sensitive to contention.
+
+| Workload | Instructions | Cycles | req/s | p99 ms |
+|---|---:|---:|---:|---:|
+| realistic-stack | 270,719 → 268,891 | 304,078 → 293,414 | 9,372 → 10,714 | 28.63 → 17.87 |
+| JSON POST | 26,176 → 24,778 | 28,828 → 27,686 | 49,197 → 48,025 | 6.48 → 7.81 |
+
+Separate saturation smoke on Ryzen 9 5900X, load 22.88–28.98, 76–82°C,
+three alternating pairs. Node 24.22.1, auto lane, oha -c 100 -z 5s -w
+after -c 50 -z 1s, ordinary unpinned, pinned server CPUs 0–3 (0 at 1c),
+client 4–11. No errors. Median paired candidate/base ratios were 1.288×
+worker stack, 1.041× ordinary stack, 0.989× worker JSON POST, 1.037×
+JSON POST at 1c and 0.952× at 4c. Investigate the last row before
+claiming a win. Other builds were active, including a candidate build.
+
+Discarded experiments, same host, Node, flags and zero errors.
+
+- A compact header frame with late writeHead guards passed 64 Tokio
+  and 61 libuv tests. Across five rotations on the worker stack it ran
+  at 0.994× the Rust candidate. Removing the second libuv async scope
+  ran at 0.869×. Load 20.99–27.69, 77–87°C. Keep the existing frame
+  and context handling.
+- Repeating RX-53's borrowed JSON input against the Rust candidate passed
+  the JSON dispatch suite but lost all five 4c pairs (0.582×, load
+  19.69–27.53, 76–83°C). On server 8–11 and client 0–3 with comparison
+  order reversed, the Rust candidate reached only 0.658× the borrowed
+  variant (load 31.19–40.96, 77–80°C). Keep RX-53's decision.
+
+Candidate gate on Ryzen 9 5900X, Node 24.22.1. The first npm run check
+missed offload p99 at 7.26 ms loaded vs 2.53 ms idle. The isolated test
+passed. With process affinity 4–9 the unchanged check passed 49 Rust,
+479 default, 164 libuv and 315 Express. npm run build reproduced the
+measured binary. Both compatibility runs passed 1,261/1,261, both
+fairness gaps peaked at 20 ms. Two unrestricted bridge gates, three
+oha -c 500 -z 30s -w runs each, zero errors in both. At load 47.1,
+51,253 vs 8,501 req/s (6.03× Express), RSS fell 10.5% so AC-5 failed.
+At load 44.5, 44,856 vs 8,411 (5.33× Express), RSS fell 0.2%, all
+three passed. Keep the phase in draft pending two-host comparisons.

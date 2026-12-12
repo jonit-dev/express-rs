@@ -1411,6 +1411,10 @@ pub(crate) fn build_parts(reply: Reply) -> (hyper::http::response::Parts, Bytes)
   let mut res = Response::new(());
   *res.status_mut() = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
   let headers = res.headers_mut();
+  // Reserve once for the prepared block and the common type, length and ETag.
+  if let Some(fields) = &reply.fields {
+    headers.reserve(fields.len() + 3);
+  }
   for line in reply.headers.split('\n') {
     let Some((k, v)) = line.split_once(':') else { continue };
     if let (Ok(k), Ok(v)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
@@ -1418,7 +1422,6 @@ pub(crate) fn build_parts(reply: Reply) -> (hyper::http::response::Parts, Bytes)
     }
   }
   if let Some(fields) = reply.fields {
-    headers.reserve(fields.len());
     for (name, value) in fields.iter() {
       headers.append(name.clone(), value.clone());
     }
