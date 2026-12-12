@@ -255,7 +255,9 @@ test('6: backpressure without Content-Length (>1 MiB) triggers false, drain, and
     let off = 0
     const pump = () => {
       while (off < payload.length) {
-        const end = Math.min(off + 32 * 1024, payload.length)
+        // Two small writes can drain between calls. Reach the threshold once, then pump smaller chunks.
+        const size = off === 0 ? res.writableHighWaterMark : 32 * 1024
+        const end = Math.min(off + size, payload.length)
         const ok = res.write(payload.subarray(off, end))
         off = end
         if (!ok) {
@@ -329,8 +331,9 @@ test('7: client upload flood onto idle SSE stays memory-bounded and keeps subseq
   })
   app.get('/after', (req, res) => res.send('ok'))
   const s = await listen(app)
+  let sock
   try {
-    const sock = await connect(s.address().port)
+    sock = await connect(s.address().port)
     const openSeen = readUntil(sock, (b) => b.includes(': open\n\n'))
     sock.write('GET /sse HTTP/1.1\r\nhost: x\r\n\r\n')
     await openSeen
@@ -348,6 +351,8 @@ test('7: client upload flood onto idle SSE stays memory-bounded and keeps subseq
     assert.equal(after.status, 200)
     assert.equal(await after.text(), 'ok')
   } finally {
+    sock?.destroy()
+    s.closeAllConnections?.()
     await new Promise((r) => s.close(r))
   }
 })

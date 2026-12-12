@@ -175,3 +175,25 @@ test('2x raw throughput is required even when worker memory efficiency leads', (
   }
   assert.ok(result(200, 0.99).fix.some((r) => r.key === 'equal-core-realistic-stack'))
 })
+
+test('opt-in workers cannot satisfy the drop-in gate', () => {
+  const eq = (rps) => ({
+    cores: 4,
+    expressRs: side(rps),
+    fulmineCluster: side(100),
+    expressRsRpsPerGib: rps,
+    fulmineRpsPerGib: 100,
+  })
+  const { rows } = focus.buildFocus({
+    run: {
+      workloads: [{ key: 'realistic-stack', expressRs: side(80), fulmine: side(100) }],
+      equalCoreStack: eq(90),
+      equalCoreAdapters: eq(220),
+      equalCoreSnapshot: eq(230),
+    },
+  })
+  const raw = (key) => rows.find((row) => row.key === key).vsAlso.fulmine
+  assert.equal(raw('equal-core-realistic-stack'), 0.9)
+  assert.equal(raw('equal-core-stack-opt-in'), 2.2)
+  assert.equal(raw('equal-core-stack-snapshot'), 2.3)
+})

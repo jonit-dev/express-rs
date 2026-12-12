@@ -67,6 +67,7 @@ pub fn lower(src: &str, route_params: &[&str]) -> Res<Program> {
 struct Compiler<'r> {
   route_params: &'r [&'r str],
   json_get: bool,
+  json_cookies: bool,
   req: String,
   res: String,
   locals: Vec<String>,
@@ -80,6 +81,7 @@ impl<'r> Compiler<'r> {
     Self {
       route_params,
       json_get: false,
+      json_cookies: false,
       req: String::new(),
       res: String::new(),
       locals: Vec::new(),

@@ -3,6 +3,8 @@
 # Usage: bench/workloads.sh [workload ...]   (default: all)
 #   workloads: hello routes-1000 hello-pure routes-pure realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install equal-core
 #   (static-br runs a br and a gzip row; dynamic-gzip / dynamic-br compress a fresh ~22 KB body per request, no cache; json-post runs @1c, @4c and the equal-core row; hello adds equal-core-hello)
+#   stack-opt-in includes stock, cookies only, logging only and both adapters, plus stock and combined worker rows.
+#   stack-snapshot adds deep-frozen (Object.freeze) item data to both adapters, in ordinary and worker rows.
 #   (equal-core alone runs the worker rows for json-post, hello and realistic-stack)
 #   Equal-core rows (RX-28): fulmine `cluster: N` and express-rs `{ workers: N }` on the same N cores. Every other row
 #   runs every target as one process (no cluster, no workers).
@@ -52,6 +54,13 @@ OHA_CPUS=${OHA_CPUS:-$(cpus "$CORES" 4)}
 # row <key> <app workload> <server cpus|-> <cluster|-> <targets...> -- <oha args...>
 row() {
   local key=$1 app=$2 cpus=$3 cluster=$4; shift 4
+  local adapters=""
+  case "$key" in
+    stack-opt-in|equal-core-stack-opt-in) adapters=both ;;
+    stack-opt-in-cookies) adapters=cookies ;;
+    stack-opt-in-logging) adapters=logging ;;
+    stack-snapshot|equal-core-stack-snapshot) adapters=snapshot ;;
+  esac
   local targets=(); while [ "$1" != -- ]; do targets+=("$1"); shift; done; shift
   local pre=() opre=() gmp=""
   if [ "$cpus" != - ]; then
@@ -71,7 +80,7 @@ row() {
           PORT=$PORT setsid "${pre[@]}" "$OUT/go-workloads" "$app" >"$OUT/log" 2>&1 & PID=$!
         fi
       else
-        TARGET=$t PORT=$PORT CLUSTER=$cl WORKERS=$wk \
+        STACK_ADAPTERS=$adapters TARGET=$t PORT=$PORT CLUSTER=$cl WORKERS=$wk \
           setsid "${pre[@]}" node bench/workloads-app.mjs "$app" >"$OUT/log" 2>&1 & PID=$!
       fi
       until up; do
@@ -99,9 +108,21 @@ want routes-1000 && row routes-1000 routes-1000 - - "${TARGETS[@]}" -- "$BASE/r9
 want hello-pure && row hello-pure hello-pure - - "${TARGETS[@]}" -- "$BASE/users/42?q=x"
 want routes-pure && row routes-pure routes-pure - - "${TARGETS[@]}" -- "$BASE/r987/42"
 STACK=(-H cookie:sid=abc -H origin:https://app.example "$BASE/api/items/7")
-want realistic-stack && row realistic-stack realistic-stack - - "${TARGETS[@]}" -- "${STACK[@]}"
-if want realistic-stack || want equal-core; then
+if want realistic-stack || want stack-opt-in; then
+  row realistic-stack realistic-stack - - "${TARGETS[@]}" -- "${STACK[@]}"
+fi
+if want realistic-stack || want equal-core || want stack-opt-in; then
   row equal-core-realistic-stack realistic-stack "$(cpus 0 "$CORES")" "$CORES" fulmine express-rs go -- "${STACK[@]}"
+fi
+if want stack-opt-in; then
+  for key in stack-opt-in-cookies stack-opt-in-logging stack-opt-in; do
+    row "$key" realistic-stack - - "${TARGETS[@]}" -- "${STACK[@]}"
+  done
+  row equal-core-stack-opt-in realistic-stack "$(cpus 0 "$CORES")" "$CORES" fulmine express-rs go -- "${STACK[@]}"
+fi
+if want stack-snapshot; then
+  row stack-snapshot realistic-stack - - "${TARGETS[@]}" -- "${STACK[@]}"
+  row equal-core-stack-snapshot realistic-stack "$(cpus 0 "$CORES")" "$CORES" fulmine express-rs go -- "${STACK[@]}"
 fi
 if want static-br; then
   row static-br static-br - - "${TARGETS[@]}" -- -H accept-encoding:br "$BASE/app.css"
@@ -188,6 +209,8 @@ const workerKeys = {
   'equal-core': 'equalCore',
   'equal-core-hello': 'equalCoreHello',
   'equal-core-realistic-stack': 'equalCoreStack',
+  'equal-core-stack-opt-in': 'equalCoreAdapters',
+  'equal-core-stack-snapshot': 'equalCoreSnapshot',
 }
 
 for (const key of rows) {
