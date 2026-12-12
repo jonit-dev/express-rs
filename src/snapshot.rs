@@ -30,7 +30,9 @@ static SNAPSHOTS: LazyLock<Mutex<HashMap<u32, Arc<Tree>>>> = LazyLock::new(Defau
 static NEXT: AtomicU32 = AtomicU32::new(1);
 
 impl Tree {
-  // `kinds` is the JSON text with \u{1} for the next string and \u{2} for the next number.
+  // `kinds` is the JSON text with \u{1} for the next string value, \u{2} for the next number and
+  // \u{3} for the next object key. Keys join the fixed structure, as Go's encoder and V8's key
+  // cache keep encoded field names. Every value is written again per reply.
   fn new(kinds: &str, strings: Vec<String>, numbers: Vec<f64>) -> Option<Self> {
     let (mut strings, mut numbers) = (strings.into_iter(), numbers.into_iter());
     let mut nodes = Vec::new();
@@ -38,10 +40,8 @@ impl Tree {
       match c {
         '\u{1}' => nodes.push(Node::Text(strings.next()?)),
         '\u{2}' => nodes.push(Node::Number(numbers.next()?)),
-        c => match nodes.last_mut() {
-          Some(Node::Raw(raw)) => raw.push(c),
-          _ => nodes.push(Node::Raw(c.into())),
-        },
+        '\u{3}' => quote(&strings.next()?, raw(&mut nodes)),
+        c => raw(&mut nodes).push(c),
       }
     }
     let mut tree = Self { nodes, size: 0 };
@@ -63,6 +63,17 @@ impl Tree {
         Node::Number(n) => number(*n, out),
       }
     }
+  }
+}
+
+// The fixed text at the end of the tree, where structure and keys accumulate.
+fn raw(nodes: &mut Vec<Node>) -> &mut String {
+  if !matches!(nodes.last(), Some(Node::Raw(_))) {
+    nodes.push(Node::Raw(String::new()));
+  }
+  match nodes.last_mut() {
+    Some(Node::Raw(raw)) => raw,
+    _ => unreachable!(),
   }
 }
 
@@ -345,7 +356,7 @@ mod tests {
 
   #[test]
   fn frames_splice_snapshots_outside_strings_only() {
-    let tree = Tree::new("[{\u{1}:\u{2}},true,null]", vec!["k".into()], vec![2.5]).unwrap();
+    let tree = Tree::new("[{\u{3}:\u{2}},true,null]", vec!["k".into()], vec![2.5]).unwrap();
     let id = register(tree);
     let frame = format!("\0200{{\"a\":\"-0e{id}\\\"\",\"s\":-0e{id}}}");
     assert_eq!(

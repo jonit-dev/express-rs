@@ -289,10 +289,35 @@ pub(crate) struct Native {
 
 pub(crate) struct JsonRoute {
   pub(crate) stack: Option<crate::replies::Fields>,
+  /// The stack fields as `name: value` lines, when a HeaderMap would keep them as they are:
+  /// unique names and none of the reply's own content-type, content-length or etag.
+  pub(crate) head: Option<String>,
   prefix_len: usize,
   pub(crate) method: String,
   pub(crate) path: String,
   pub(crate) limit: u32,
+}
+
+fn plain_head(fields: &crate::replies::Fields) -> Option<String> {
+  let mut names = std::collections::HashSet::new();
+  let mut head = String::new();
+  for (name, value) in fields.iter() {
+    if !names.insert(name)
+      || [
+        hyper::header::CONTENT_TYPE,
+        hyper::header::CONTENT_LENGTH,
+        hyper::header::ETAG,
+      ]
+      .contains(name)
+    {
+      return None;
+    }
+    head.push_str(name.as_str());
+    head.push_str(": ");
+    head.push_str(value.to_str().ok()?);
+    head.push_str("\r\n");
+  }
+  Some(head)
 }
 
 /// Send URL, log prefix and suffix, then cookie pairs. Only the URL is also needed by the router.
@@ -418,6 +443,7 @@ impl Native {
     }
     let prefix_len = path.find([':', '*', '{', '\\']).unwrap_or(path.len());
     self.json = Some(JsonRoute {
+      head: None,
       stack: None,
       method,
       path,
@@ -435,7 +461,9 @@ impl Native {
       return false;
     };
     let prefix_len = path.find([':', '*', '{', '\\']).unwrap_or(path.len());
+    let head = plain_head(&block.fields);
     self.json = Some(JsonRoute {
+      head,
       stack: Some(block.fields),
       method: "GET".into(),
       path,

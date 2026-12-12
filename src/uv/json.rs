@@ -134,6 +134,11 @@ impl Server {
   // The same head as the hyper reply: json_parts' headers, then the Date hyper adds.
   fn stack_wire(&self, frame: String) -> Option<Vec<u8>> {
     use std::io::Write;
+    let route = self.native.json.as_ref()?;
+    let cors = matches!(self.native.stages.first(), Some(crate::native::Stage::Cors(_)));
+    if let (Some(fields), false) = (route.head.as_deref(), cors) {
+      return plain_wire(fields, &frame);
+    }
     let (head, body) = self.native.json_parts(frame)?;
     let mut out = Vec::with_capacity(body.len() + 1024);
     write!(out, "HTTP/1.1 {}\r\n", head.status).unwrap();
@@ -180,6 +185,25 @@ impl Server {
     out.push_str(body);
     Some(out.into_bytes())
   }
+}
+
+// json_parts' order for a plain head: the stack fields, then content-type, content-length and etag.
+fn plain_wire(fields: &str, frame: &str) -> Option<Vec<u8>> {
+  use std::fmt::Write;
+  let (code, body) = frame.split_at_checked(3)?;
+  let status = StatusCode::from_bytes(code.as_bytes()).ok()?;
+  let mut out = String::with_capacity(body.len() + fields.len() + 256);
+  write!(out, "HTTP/1.1 {status}\r\n{fields}").unwrap();
+  write!(
+    out,
+    "content-type: application/json; charset=utf-8\r\ncontent-length: {}\r\netag: ",
+    body.len()
+  )
+  .unwrap();
+  crate::etag::append(&mut out, body.as_bytes(), true);
+  let date = httpdate::HttpDate::from(std::time::SystemTime::now());
+  write!(out, "\r\ndate: {date}\r\n\r\n{body}").unwrap();
+  Some(out.into_bytes())
 }
 
 const INTERNAL_ERROR: &[u8] = b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n";
