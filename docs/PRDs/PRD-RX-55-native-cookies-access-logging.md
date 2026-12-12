@@ -209,3 +209,65 @@ JSON.stringify and 194,027 with the schema (+9.9%). The schema used
 more instructions in all three pairs. All 180,000 measured requests
 returned 200. Load ranged from 49 to 65, so use the instruction counts
 for this decision. Keep the package out of runtime dependencies.
+
+### 2026-12-11 — Rust-owned data experiment on 0d0e610
+
+Keep these results separate from the adapter and stock gates. The
+application explicitly copies JSON data once, freezes that copy and
+uses it as the last field of a fresh object. The copy has snapshot
+semantics. Changing the original data requires replacing the field.
+The ordinary stack continues to read live mutable JS data.
+
+A disposable Rust module stored typed numbers, strings and structural
+tokens. It emitted every number and string again for every request.
+The JS closure still matched the request, read the cookie, incremented
+its counter and built the payload. First returning the serialized
+subtree through V8 cost a second crossing. Instead, the second version
+sent a dynamic prefix to Rust, which serialized the subtree directly
+into the response before computing the ETag. This let Tokio share the
+serialization work across its pool. No encoded response was retained.
+
+Node 24.22.1, three rotating rounds, oha -c 100 -z 5s -w after
+-c 50 -z 1s, same cookie and origin as above. Median requests/s.
+Ordinary was unpinned. Four workers used Intel 0/2/4/6 vs 8–15 and
+Ryzen 0–3 vs 4–7. All measured HTTP replies were 200.
+
+| CPU and experiment | Layout | Combined JS data | Snapshot | Fulmine |
+|---|---|---:|---:|---:|
+| Core i7-1360P via V8 | ordinary | 84,837 | 107,697 | 52,940 |
+| Core i7-1360P via V8 | workers | 158,711 | 181,003 | 129,560 |
+| Core i7-1360P direct | ordinary | 80,529 | 194,740 | 50,520 |
+| Core i7-1360P direct | workers | 158,272 | 211,064 | 131,088 |
+| Ryzen 9 5900X direct | ordinary | 10,296 | 41,596 | 6,739 |
+| Ryzen 9 5900X direct | workers | 44,982 | 56,736 | 9,630 |
+
+Ryzen load reached 94 on 24 threads. Snapshot workers ranged from
+17,456 to 96,838 req/s. Discard these throughput ratios for release
+decisions. On the same Ryzen, Node 24.22.1 libuv, oha -c 100 -n 30000
+after -n 14000 on 6 vs 8–11, three rotations, median user instructions
+per response fell from 176,484 to 107,797 vs Fulmine 215,134.
+
+Both transports on both hosts passed five requests including cookie
+fallback, escaped text, Unicode, replacing the snapshot with mutable
+data, edits after replacement and one log with the correct length per
+response. A separate Ryzen audit checked 5,000 ordinary and 5,000 worker
+replies for fresh bodies, counter range, lengths, weak ETags, CORS and
+security headers. The first audit expected strong tags. Correcting the
+oracle to Express defaults left the implementation unchanged.
+
+A second experiment extended the libuv POST transport shortcut to
+complete GETs with restricted headers. Both hosts served 1,000 successive
+keep-alive requests then handed the connection to Hyper. On the same
+Core i7-1360P worker protocol, the shortcut achieved 300,967 median
+req/s vs 205,608 with Hyper and 142,800 with Fulmine. The last round
+alone gave 237,540 vs 131,343. Check sustained performance separately.
+
+Five more alternating pairs on the same Intel worker setup immediately
+after that run gave 239,298 vs 130,527 req/s (1.83×, zero errors). The
+snapshot shortcut's p99 was 0.882 vs 1.655 ms, RSS 184.0 vs 402.1 MiB
+and CPU 16.54 vs 30.56 µs per response at saturation. The apparent
+2.11× result did not hold. Keep both changes experimental. The direct
+serializer warrants further work, while the separate parser increased
+paired throughput by only 15.5% in the three rotations. The prototype
+assumes a plain object with the snapshot last and no custom serialization.
+Do not publish an implicit snapshot optimization for mutable JS data.
