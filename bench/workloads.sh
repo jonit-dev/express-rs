@@ -4,7 +4,7 @@
 #   workloads: hello routes-1000 hello-pure routes-pure realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install equal-core
 #   (static-br runs a br and a gzip row; dynamic-gzip / dynamic-br compress a fresh ~22 KB body per request, no cache; json-post runs @1c, @4c and the equal-core row; hello adds equal-core-hello)
 #   stack-opt-in includes stock, cookies only, logging only and both adapters, plus stock and combined worker rows.
-#   stack-snapshot adds express.snapshot() item data to both adapters, in ordinary and worker rows.
+#   stack-snapshot adds deep-frozen (Object.freeze) item data to both adapters, in ordinary and worker rows.
 #   (equal-core alone runs the worker rows for json-post, hello and realistic-stack)
 #   Equal-core rows (RX-28): fulmine `cluster: N` and express-rs `{ workers: N }` on the same N cores. Every other row
 #   runs every target as one process (no cluster, no workers).

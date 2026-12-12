@@ -71,8 +71,9 @@ export const RELEVANCE = {
     metric: 'rps',
     also: 'p99',
     label: 'stack-snapshot',
-    why: 'Measures both adapters plus express.snapshot() item data, which Rust serializes again for each reply.',
-    caveat: 'Requires application changes and immutable data. Compare with realistic-stack for unchanged applications.',
+    why: 'Measures both adapters plus deep-frozen item data, which Rust serializes again for each reply.',
+    caveat:
+      'Requires the two adapters and data frozen with Object.freeze. Compare with realistic-stack for unchanged applications.',
   },
   'equal-core-stack-snapshot': {
     tier: 2,
@@ -80,8 +81,9 @@ export const RELEVANCE = {
     metric: 'gib',
     also: 'rps',
     label: 'equal-core stack-snapshot',
-    why: 'Measures four-worker throughput and memory with both adapters and express.snapshot() item data.',
-    caveat: 'Requires application changes and immutable data. The drop-in middleware stack has a separate gate.',
+    why: 'Measures four-worker throughput and memory with both adapters and deep-frozen item data.',
+    caveat:
+      'Requires the two adapters and data frozen with Object.freeze. The drop-in middleware stack has a separate gate.',
   },
   'equal-core-stack-opt-in': {
     tier: 2,

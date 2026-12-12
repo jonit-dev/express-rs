@@ -61,6 +61,55 @@ encodings, custom log formats, conditional requests and streams retain
 the normal middleware chain. Loading Morgan before the adapter also keeps
 its normal logger so previously registered tokens are respected.
 
+## Constant JSON data: freeze it
+
+Freeze data that never changes (catalogs, config, lookup tables) with plain `Object.freeze` on every level.
+No express-rs API is needed, and the same code runs on real Express.
+
+```js
+const express = require('express-rs')
+
+const deepFreeze = (v) => {
+  if (v !== null && typeof v === 'object') for (const k of Object.keys(v)) deepFreeze(v[k])
+  return Object.freeze(v)
+}
+const catalog = deepFreeze([{ id: 1, name: 'tea', price: 3.5, tags: ['hot'] }])
+
+const app = express()
+app.use(express.cookieParser())
+app.use(express.accessLog('combined', { stream: { write() {} } }))
+app.get('/items/:id', (req, res) => res.json({ id: req.params.id, sid: req.cookies.sid, catalog }))
+
+const server = app.listen(0, async () => {
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/items/7`)
+  console.log(await res.text())
+  server.close()
+})
+```
+
+- When a deep-frozen value is a direct property of a `res.json({ ... })` reply on the compact path, Rust writes it
+  for that reply. V8 skips `JSON.stringify` for it. Nothing is cached: Rust formats every string and number again
+  for each reply.
+- express-rs checks a frozen value once, the first time it sees it. It must be a plain object or array, frozen on
+  every level, with data properties and finite numbers only.
+- Anything else uses the normal JS path and sends the same bytes: mutable data, partly frozen data, getters,
+  `toJSON` (for example `Date`), class instances, `NaN`, lone surrogates, Node 20.
+- `express.snapshot(value)` returns a deep-frozen JSON copy in one call. It is optional.
+
+Measured 2026-12-12, `bench/workloads.sh stack-snapshot` with the cookie and log adapters, `oha -c 100 -z 5s`, Node
+24.22.1, ratio vs `fulmine.js` 5.34.4 req/s (ordinary process / four workers):
+
+| Item data                                   |      i7-1360P | Ryzen 9 5900X |
+| ------------------------------------------- | ------------: | ------------: |
+| Deep-frozen                                 | 3.78x / 2.24x | 6.78x / 2.43x |
+| Mutable (the same 40 items)                 | 1.60x / 1.41x | 2.71x / 1.79x |
+| Mutable, stock `cookie-parser` and `morgan` | 0.97x / 0.72x | 1.31x / 0.67x |
+
+Mutable data stays near 1.6x because V8's `JSON.stringify` uses about 42% of each worker's CPU, and `fulmine.js`
+pays the same cost. The Ryzen ordinary rows ran under background load. Evidence:
+[RX-55](docs/PRDs/done/PRD-RX-55-native-cookies-access-logging.md) and
+[RX-54](docs/PRDs/PRD-RX-54-compiled-native-middleware-pipeline.md).
+
 ## Multi-core: opt-in worker isolates
 
 `app.listen(port, { workers: 4 })` (or `workers: 'auto'`, one per available core) serves one port from several V8 isolates in

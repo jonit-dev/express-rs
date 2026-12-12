@@ -66,7 +66,38 @@ test('snapshots send the same bytes as JSON.stringify at the top level or in any
   assert.equal(await many.get(), JSON.stringify({ first: b, s: '-0e1', n: 1, a: data, b }))
   assert.equal(await many.get(), JSON.stringify({ first: b, s: '-0e1', n: 2, a: data, b }))
   assert.equal(await bad.get(), JSON.stringify({ lone: { bad: '\ud800' }, tie: [662936471232937.25], n: 3 }))
-  if (!isExpress) assert.deepEqual([...lookups.values()], [2, 4, 1], 'compact JSON dispatch of objects')
+  if (!isExpress) assert.deepEqual([...lookups.values()], [2, 6, 1], 'compact JSON dispatch of objects')
+})
+
+test('deep-frozen data takes the Rust path without express.snapshot()', async (t) => {
+  const items = freeze([{ id: 1, name: 'a', price: 3.5, tags: ['x', 'é'] }])
+  const shallow = Object.freeze([{ id: 2 }]) // the inner object can still change
+  let calls = 0
+  const getter = Object.freeze({
+    get n() {
+      return calls
+    },
+  })
+  const date = freeze({ at: new Date(0) })
+  const nan = freeze({ x: NaN, y: [Infinity] })
+  const added = new Set()
+  const set = WeakMap.prototype.set
+  WeakMap.prototype.set = function (key, value) {
+    added.add(key)
+    return set.call(this, key, value)
+  }
+  t.after(() => {
+    WeakMap.prototype.set = set
+  })
+  let n = 0
+  const reply = await serve(t, (_req, res) => res.json({ n: ++n, items, shallow, getter, date, nan }))
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(await reply.get(), JSON.stringify({ n: i, items, shallow, getter, date, nan }))
+    shallow[0].id++
+    calls++
+  }
+  const kept = [items, shallow, getter, date, nan].map((v) => added.has(v))
+  if (!isExpress) assert.deepEqual(kept, [true, false, false, false, false], 'only plain deep-frozen data goes to Rust')
 })
 
 test('raw JSON that looks like a snapshot marker is sent as written', async (t) => {

@@ -30,6 +30,10 @@ let hits = 0 // makes every body differ per request, so no target can precompile
 
 const items = Array.from({ length: 40 }, (_, i) => ({ id: i, name: `item-${i}`, price: i * 3.5, tags: ['a', 'b'] }))
 const data = items // realistic-stack shadows items
+const deepFreeze = (v) => {
+  if (v !== null && typeof v === 'object') for (const k of Object.keys(v)) deepFreeze(v[k])
+  return Object.freeze(v)
+}
 
 // Hand-written schema check for json-post: { user: { id: integer, name: non-empty string }, items: number[1..100] }.
 function invalid(b) {
@@ -88,8 +92,9 @@ const routes = {
     const both = mode === 'both' || mode === 'snapshot'
     const cookies = both || mode === 'cookies' ? express.cookieParser : require('cookie-parser')
     const logger = both || mode === 'logging' ? express.accessLog : require('morgan')
-    // stack-snapshot: the opt-in rows plus a frozen copy of the item data that Rust serializes per reply.
-    const items = mode === 'snapshot' ? express.snapshot(data) : data
+    // stack-snapshot: the opt-in rows plus a deep-frozen copy of the item data (plain Object.freeze).
+    // express-rs finds it and Rust serializes it again for every reply.
+    const items = mode === 'snapshot' ? deepFreeze(structuredClone(data)) : data
     app.use(cookies())
     app.use(express.json())
     app.use(logger('combined', { stream: { write() {} } }))
