@@ -593,3 +593,48 @@ adds `express.snapshot()` and the libuv direct GET path. Its Intel rows
 reach 3.52× and 2.23× Fulmine, but they change the application. The
 unchanged realistic-stack measured 0.97× ordinary and 0.73× workers in
 the 93c031e Intel record. Keep this PRD's stock criteria open.
+
+### 2026-12-12 — Drop-in gap at 3f0322b, and the JSON.stringify bound
+
+Intel i7-1360P, load 0.03, `OHA_CPUS=8-15 RUNS=3 DUR=5 bash
+bench/workloads.sh stack-opt-in`, the same oha flags as above, zero
+errors. Node 24.22.1
+[record](../../bench/results/20261212-095315-workloads-3f0322b6.json);
+Node 26.13.1 diagnostic with `stack-snapshot` added
+[record](../../bench/results/20261212-100613-workloads-3f0322b6.json).
+uWebSockets.js ships a Node 26 binary (ABI 147), so Fulmine runs on both.
+
+| Row | Node 24 ordinary | Node 24 workers | Node 26 ordinary | Node 26 workers |
+|---|---:|---:|---:|---:|
+| Stock realistic-stack | 0.97× | 0.72× | 0.98× | 0.70× |
+| Cookies adapter only | 0.96× | – | 0.92× | – |
+| Logging adapter only | 0.97× | – | 0.92× | – |
+| Both adapters, mutable data | 1.60× | 1.41× | 1.81× | 1.50× |
+| Both adapters + `express.snapshot()` | 3.78× | 2.24× | 2.81× | 1.78× |
+
+The libuv direct GET path raised the mutable four-worker row from 1.24×
+(93c031e) to 1.41×. One adapter alone does not help. Each one leaves the
+route on the generic Express chain, and only the pair lets the compact
+dispatch take the route.
+
+Measured on Ryzen with the bench payload: `JSON.stringify` of
+`{ id, sid, n, items }` (2,270 bytes, 40 items) takes a best of 7.96 µs
+on Node 24 (V8 13.6) and 4.21 µs on Node 26 (V8 14.6). On Intel Node 24,
+the mutable row spends 12.8 µs of JS thread per request (78.4k req/s).
+The snapshot row spends 4.9 µs (204k req/s), so the JS stringify of the
+items is about 7.9 µs. 2× Fulmine needs 9.9 µs ordinary (Fulmine
+50.6k req/s). Every server that serializes mutable objects in JS pays
+this fixed cost, Fulmine too. So no change outside the stringify can bring
+the mutable row to 2× on Node 24. A Rust walk over the live object costs
+one napi call per property, about 280 calls for this payload, which is
+slower than V8. A per-identity response cache would break Rule 3.
+
+Drop-in recognition of the stock `cookie-parser` and `morgan` packages is
+not provable. Both keep their options (secret, format, stream) in
+closures, and a listen-time probe of `morgan` writes to the user's stream.
+Even with recognition, the stock row could reach only the mutable
+both-adapter result (1.60×, 1.41×).
+
+Open decisions for the owner: accept the opt-in snapshot rows as the 2×
+target, move the benchmark toolchain to Node 26 (a pin decision), or keep
+the drop-in mutable-data target and accept that V8 bounds it.
