@@ -638,3 +638,17 @@ both-adapter result (1.60×, 1.41×).
 Open decisions for the owner: accept the opt-in snapshot rows as the 2×
 target, move the benchmark toolchain to Node 26 (a pin decision), or keep
 the drop-in mutable-data target and accept that V8 bounds it.
+
+Profile 2026-12-12, Ryzen 9 5900X at load 6–10: one express-rs process
+pinned to CPU 2 (libuv lane) with both adapters and mutable data, oha
+`-c 100` on CPUs 12–19, `perf record -e cycles:u -F 497` with
+`--perf-basic-prof`. Result: 36,399 req/s, all 200. V8's JSON serializer
+(`JsonStringifier::Serialize_`, `SerializeString`, `SerializeDouble`,
+`FastDtoa`, `DoubleToStringView`, key and field lookups) takes about 42%
+of user cycles. One `JSON.stringify` runs per request
+(`lib/native.js` `JsonReply.json`). `String::Utf8Length` takes 3%. No
+other symbol is above 1.3%. To reach 2× Fulmine on four workers, the
+remaining 58% must shrink by more than half, and it is spread over
+router, dispatch and libuv code with no single hot spot. A hand-specialized
+JS serializer for this shape measured 7.95 µs against 7.46 µs for
+`JSON.stringify` with identical output, so that lever is closed.
