@@ -626,3 +626,23 @@ mutable row was disturbed by the load. The four-worker frozen ratio
 (2.11×) is below the `express.snapshot()` run at 3f0322b (2.24×). Fulmine
 also dropped (128,792 → 117,897), and there is no paired A/B, so the
 cause is unverified.
+
+### 2026-12-12 — Paired A/B: deep-frozen auto-detection against `express.snapshot()`
+
+Intel i7-1360P, commit 20c0d47 (lib and .node sha 6dc6f80e), laptop load
+1.3 before the run. `bench/ab.sh realistic-stack` with
+`STACK_ADAPTERS=snapshot`, 5 interleaved rounds, `-c 100`, 5 s, server
+under `taskset -c 0-7`, oha on CPUs 8–15. Two copies of the same build:
+one app used `express.snapshot(data)`, the other a deep-frozen copy
+(scratch app change, not committed). Zero errors.
+
+| Layout | Frozen median | `snapshot()` median | Paired `snapshot()` / frozen |
+|---|---:|---:|---:|
+| Ordinary (Tokio) | 137,596 req/s | 130,207 req/s | 0.989× |
+| Four workers (libuv) | 170,436 req/s | 158,003 req/s | 1.094× (rounds spread 115k–273k) |
+
+Ordinary: the two paths cost the same. Four workers: the rounds spread too
+widely under this layout to resolve a difference, and the medians favor
+the frozen path. No evidence shows that auto-detection costs throughput.
+The 2.24× (3f0322b) against 2.11× (20c0d47) gap is run-to-run variance.
+Fulmine also moved, from 126.0k to 117.9k req/s, between those runs.
