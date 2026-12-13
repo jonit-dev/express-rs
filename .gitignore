@@ -5,5 +5,8 @@ compat-report*.json
 .claude/worktrees/
 /.worktrees/
 .afk/
+# RX-57: scripts/packed-install.mjs stages in a temp dir here and defaults its output to pack/.
+.packed-*/
+/pack/
 bench/go-workloads/go-workloads
 bench/go-sse/go-sse

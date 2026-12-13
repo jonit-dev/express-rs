@@ -129,3 +129,16 @@ measurements; RX-54's qualification dependency is satisfied by its recorded
 2026-12-12 owner decision (the opt-in snapshot rows are the 2× target and pass
 on both hosts) with the stock row kept on the dashboard as the honest drop-in
 number.
+
+### Gate review · 2026-12-13
+
+PROCEED, verified against the run and the code. It agreed the packing path is
+not circular (the pinned CLI's `resolveRootOptionalDependencies` writes exactly
+the names the pack step writes, while package names and contents come from
+`napi create-npm-dirs` and `napi artifacts`), that the registry keeps npm's own
+os/cpu/libc filter in charge, and that skipping roadmap orders 1–2 was
+measurement-blocked rather than a bypassed gate: the diff touches no runtime
+code, `publish` now needs `[test, install]`, no tag exists and RX-05 AC-1 stays
+unchecked. Its three follow-ups: the platform `os`/`cpu`/`libc` field check and
+the `prepublish` merge-vs-replace divergence are recorded in RX-05, and the
+`.packed-*` / `pack/` staging paths are now gitignored.
