@@ -204,7 +204,8 @@ jobs:
         if: ${{ matrix.withheld }}
         run: |
           mkdir -p withheld && cp pack/*.tgz withheld/ && rm withheld/express-rs-linux-x64-gnu-*.tgz
-          node scripts/packed-install.mjs smoke --pack withheld --abi linux-x64-gnu 2>&1 | tee withheld.log
+          node scripts/packed-install.mjs smoke --pack withheld --abi linux-x64-gnu > withheld.log 2>&1 || true
+          cat withheld.log
           grep -q 'automatic selection has nothing to install' withheld.log
 
   publish:
