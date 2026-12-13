@@ -34,7 +34,9 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 
 ## Decisions
 
-- 2026-12-13 — Run [RX-57](PRD-RX-57-packed-install-matrix.md) before AC-1. A matching pre-release tag can publish to npm under `next`. Use a PR for the install rehearsal. Keep the tagged run pending until release authorization.
+- 2026-12-13 — Run [RX-57](done/PRD-RX-57-packed-install-matrix.md) before AC-1. A matching pre-release tag can publish to npm under `next`. Use a PR for the install rehearsal. Keep the tagged run pending until release authorization.
+
+- 2026-12-13 — RX-57 passed on a pull request: seven packed installs on seven runners, publish skipped ([run 49148182834](https://github.com/jonit-dev/express-rs/actions/runs/49148182834)). The precondition on AC-1 is met. AC-1 still waits for João's explicit release authorization, so no tag has been pushed.
 
 - 2026-12-09 (João): agent-built end to end. The repo is public (RX-00), so hosted Actions run for free. README benchmark numbers come from this desktop, with the CPU model and `oha` flags printed under the table.
 

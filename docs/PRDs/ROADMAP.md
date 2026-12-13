@@ -37,7 +37,7 @@ flowchart TD
 |---|---|---|
 | 1 | [RX-54](PRD-RX-54-compiled-native-middleware-pipeline.md) | On Ryzen and Intel, isolate reply encoding from dispatch against Phase 3. Follow the PRD's matched-load, saturation and release checks. Require both stock throughput targets, worker memory parity and regression limits. Update the dashboard. |
 | 2 | [RX-20](PRD-RX-20-lean-request-objects.md) → [RX-15](PRD-RX-15-json-post-throughput-native-prematch.md) → [RX-21](PRD-RX-21-libuv-lane-spike-and-core.md) → [RX-23](PRD-RX-23-offload-pool-batched-return.md) → [RX-35](PRD-RX-35-batched-reply-abi.md) | Reconcile the carried gates below against the qualified revision. Reuse equivalent evidence. Run only missing checks. |
-| 3 | [RX-57](PRD-RX-57-packed-install-matrix.md) → [RX-05](PRD-RX-05-packaging-ci-launch.md) | Seven clean installs from packed artifacts on a PR. Only after João authorizes release, run the tagged matrix and verify registry packages per RX-05. |
+| 3 | [RX-57](done/PRD-RX-57-packed-install-matrix.md) → [RX-05](PRD-RX-05-packaging-ci-launch.md) | Seven clean installs from packed artifacts on a PR. Only after João authorizes release, run the tagged matrix and verify registry packages per RX-05. |
 | 4 | [RX-25](PRD-RX-25-route-lowering-oxc-native-ir.md) → [RX-30](PRD-RX-30-native-json-body-validation.md) → conditional [RX-26](PRD-RX-26-cranelift-route-jit.md) | Resume the merged lowering work at Phase 2. Prove differential parity and fallback, then record the Phase 3 Go comparison. Validate the opt-in API against Ajv. Start JIT only on a recorded GO. |
 | 5 | [RX-18](PRD-RX-18-websockets.md) → [RX-24](PRD-RX-24-stream-ram-beat-go.md) | Verify stock WebSocket echo on both transports and the native import separately from [RX-33](PRD-RX-33-native-websocket-routes.md). Then measure 100,000 idle WebSockets against Go. Reuse the completed SSE evidence. |
 
@@ -60,6 +60,22 @@ RX-57 uses existing RX-05 preparation and precedes its tagged run.
 RX-30 is independent of JIT. Skip RX-26 unless RX-25 shows interpreter
 dispatch at least 15% of handler CPU on compute/branching routes or
 higher CPU per request than Go. A no-go proceeds directly to RX-18.
+
+**State after the RX-57 session · 2026-12-13.** RX-57 is done and its PR
+run is green: seven builds, seven packed installs, publish skipped. The
+work that stays in order is measurement, not code:
+
+- Order 1 (RX-54 Phase 4) and order 2 (RX-20 → RX-15 → RX-21 → RX-23 →
+  RX-35) need the Intel i7-1360P host and a quiet desktop. This session
+  had neither: no Intel host was reachable, and RX-54 records A/A spread
+  up to 1.669× on the Ryzen desktop, which cannot resolve the under-3%
+  deltas those checks require. Both stay open with their own criteria
+  unchanged; no result was fabricated from the loaded host.
+- Order 3's first half (RX-57) is complete. RX-05's remaining work is
+  João's release authorization for the tagged matrix and the npm OTP.
+- Orders 4 and 5 (RX-25 → RX-30 → conditional RX-26, then RX-18 → RX-24)
+  need the same measurement environment plus a launch decision; they are
+  not code-blocked.
 
 ## PRD index
 
@@ -102,7 +118,7 @@ higher CPU per request than Go. A no-go proceeds directly to RX-18.
 | RX-54 | [Compiled native middleware pipeline](PRD-RX-54-compiled-native-middleware-pipeline.md) | Agent | 3–5 days | RX-27, RX-49 | Unchanged realistic-stack ≥2× Fulmine, ordinary and workers |
 | RX-55 | [Opt-in native cookies and access logging](done/PRD-RX-55-native-cookies-access-logging.md) | Agent | 3–5 days | RX-54 profile and continuation | Cookie and access-log parity with separately measured opt-in results |
 | RX-56 | [Stock middleware patch](done/PRD-RX-56-stock-middleware.md) | Agent | Complete | RX-54 profile | Optional patch measured separately |
-| RX-57 | [Packed install matrix](PRD-RX-57-packed-install-matrix.md) | Agent | 4–8 h | RX-05 preparation, RX-54 | Seven clean consumer installs before tagging |
+| RX-57 | [Packed install matrix](done/PRD-RX-57-packed-install-matrix.md) | Agent | 4–8 h | RX-05 preparation, RX-54 | ✅ DONE 2026-12-13 `3184103` (7 packed installs on 7 runners, PR [run 49148182834](https://github.com/jonit-dev/express-rs/actions/runs/49148182834)) |
 
 ## Original wave dependencies (historical)
 
