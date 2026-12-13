@@ -15,6 +15,9 @@ const require = createRequire(import.meta.url)
 const N = Number(process.env.N ?? 10000)
 const HOLD = Number(process.env.HOLD ?? 60)
 const HEARTBEAT_MS = Number(process.env.HEARTBEAT_MS ?? 15000)
+// MODE=ws switches the harness to idle WebSocket connections (RX-24 AC-4): no heartbeat, no echo,
+// one `/ws` route, and the Go side is bench/go-ws instead of bench/go-sse.
+const WS = process.env.MODE === 'ws'
 const MiB = 1024 * 1024
 const LOCAL_ADDRS = ['127.0.0.2', '127.0.0.3', '127.0.0.4', '127.0.0.5']
 const OPEN_TOKEN = Buffer.from(': open\n\n')
@@ -33,10 +36,36 @@ function serveJsTarget(target) {
   const mod = { express: 'express', fulmine: 'fulmine.js', 'express-rs': `${rsDir}/lib/express.js` }[target]
   if (!mod) throw new Error(`Unknown JS target: ${target}`)
   const express = require(mod)
-  // The usual SSE shape: the app keeps each client and forgets it on close.
-  const clients = new Set()
   const app = express()
   if (process.env.LANE && process.env.LANE !== 'auto') app[Symbol.for('express-rs.lane')] = process.env.LANE
+  const server = app.listen(0, '127.0.0.1', () => process.send({ port: server.address().port }))
+  if (WS) serveWs(server)
+  else serveSse(app)
+  process.on('message', (m) => {
+    if (m !== 'mem') return
+    globalThis.gc?.()
+    const { rss, heapUsed } = process.memoryUsage()
+    process.send({ rss, heapUsed })
+  })
+}
+
+// An idle WebSocket: `ws` holds the socket, so the server keeps whatever it allocated at upgrade.
+function serveWs(server) {
+  // WS_RAW isolates the cost of the Duplex facade itself: answer the handshake and park the socket.
+  if (process.env.WS_RAW) {
+    server.on('upgrade', (req, socket) =>
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'),
+    )
+    return
+  }
+  const { WebSocketServer } = require('ws')
+  const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: false })
+  wss.on('connection', (ws) => ws.on('error', () => {}))
+}
+
+// The usual SSE shape: the app keeps each client and forgets it on close.
+function serveSse(app) {
+  const clients = new Set()
   app.get('/sse', (req, res) => {
     res.setHeader('content-type', 'text/event-stream')
     res.setHeader('cache-control', 'no-cache')
@@ -53,13 +82,6 @@ function serveJsTarget(target) {
       }
     }, HEARTBEAT_MS).unref()
   }
-  const server = app.listen(0, '127.0.0.1', () => process.send({ port: server.address().port }))
-  process.on('message', (m) => {
-    if (m !== 'mem') return
-    globalThis.gc?.()
-    const { rss, heapUsed } = process.memoryUsage()
-    process.send({ rss, heapUsed })
-  })
 }
 
 async function main() {
@@ -81,8 +103,8 @@ async function main() {
 }
 
 function buildGoServer() {
-  const goDir = fileURLToPath(new URL('./go-sse', import.meta.url))
-  const outBin = path.join(os.tmpdir(), `express-rs-go-sse-${process.pid}`)
+  const goDir = fileURLToPath(new URL(WS ? './go-ws' : './go-sse', import.meta.url))
+  const outBin = path.join(os.tmpdir(), `express-rs-go-${WS ? 'ws' : 'sse'}-${process.pid}`)
   execFileSync('go', ['build', '-o', outBin, '.'], { cwd: goDir, stdio: 'inherit' })
   return outBin
 }
@@ -92,8 +114,12 @@ function printHeader(targets) {
     ? `, ${execFileSync('go', ['version'], { encoding: 'utf8' }).trim().split(/\s+/)[2]}`
     : ''
   const laneNote = process.env.LANE && targets.includes('express-rs') ? `, LANE=${process.env.LANE}` : ''
+  const mode = process.env.MODE ? `MODE=${process.env.MODE}, ` : ''
+  const what = WS
+    ? 'idle WebSocket connections (no heartbeat, no echo)'
+    : `idle SSE streams, heartbeat ${HEARTBEAT_MS} ms`
   console.log(
-    `N=${N} idle SSE streams, held ${HOLD} s, heartbeat ${HEARTBEAT_MS} ms, one server process (Node ${process.version}${goVer}${laneNote})\n`,
+    `N=${N} ${mode}${what}, held ${HOLD} s, one server process (Node ${process.version}${goVer}${laneNote})\n`,
   )
   console.log(
     '| Target | streams after ramp | streams still open after hold | server RSS idle → held (MiB) | KiB/stream | server CPU (s) | heartbeats (min/avg/total) | hb p99 lag (ms) | JS heap (MiB) |',
@@ -136,7 +162,7 @@ async function startServer(target, goBin) {
 function startJsServer(target) {
   const child = fork(new URL(import.meta.url).pathname, ['--serve', target], {
     execArgv: ['--expose-gc'],
-    env: { ...process.env, HEARTBEAT_MS: String(HEARTBEAT_MS) },
+    env: { ...process.env, HEARTBEAT_MS: String(HEARTBEAT_MS), MODE: process.env.MODE ?? '' },
   })
   const ask = () =>
     new Promise((resolve) => {
@@ -215,7 +241,7 @@ async function stopChild(child) {
 async function runTarget(target, goBin, clkTck) {
   const { child, port, ask } = await startServer(target, goBin)
   const socks = new Array(N)
-  const hbCounts = new Uint32Array(N)
+  const hbCounts = WS ? null : new Uint32Array(N)
   const lastPingMs = new Float64Array(N)
   const lags = []
   try {
@@ -248,11 +274,14 @@ async function runTarget(target, goBin, clkTck) {
 
 async function rampStreams(port, socks, hbCounts, lastPingMs, lags) {
   let open = 0
+  const openOne = WS
+    ? (idx) => openWsStream(port, idx, socks)
+    : (idx) => openStream(port, idx, socks, hbCounts, lastPingMs, lags)
   for (let base = 0; base < N; base += 500) {
     const batch = Math.min(500, N - base)
     await Promise.all(
       Array.from({ length: batch }, (_, offset) =>
-        openStream(port, base + offset, socks, hbCounts, lastPingMs, lags).then(() => {
+        openOne(base + offset).then(() => {
           open++
         }),
       ),
@@ -262,12 +291,18 @@ async function rampStreams(port, socks, hbCounts, lastPingMs, lags) {
 }
 
 function buildResult({ target, afterRamp, alive, idleRssKb, heldRssKb, cpuSec, hbCounts, open, lags, heapMb }) {
-  let hbTotal = 0
-  let hbMin = open > 0 ? Infinity : 0
-  for (let i = 0; i < open; i++) {
-    const count = hbCounts[i]
-    hbTotal += count
-    if (count < hbMin) hbMin = count
+  let hbTotal = null
+  let hbMin = null
+  let hbAvg = null
+  if (hbCounts) {
+    hbTotal = 0
+    hbMin = open > 0 ? Infinity : 0
+    for (let i = 0; i < open; i++) {
+      const count = hbCounts[i]
+      hbTotal += count
+      if (count < hbMin) hbMin = count
+    }
+    hbAvg = open > 0 ? hbTotal / open : 0
   }
   return {
     target,
@@ -278,7 +313,7 @@ function buildResult({ target, afterRamp, alive, idleRssKb, heldRssKb, cpuSec, h
     kibPerStream: N > 0 ? (heldRssKb - idleRssKb) / N : 0,
     cpuSec,
     hbMin,
-    hbAvg: open > 0 ? hbTotal / open : 0,
+    hbAvg,
     hbTotal,
     hbP99LagMs: lags.length > 0 ? percentile(lags, 0.99) : null,
     heapMb,
@@ -295,7 +330,7 @@ function percentile(values, q) {
 function formatRow(r) {
   const lag = r.hbP99LagMs === null ? '-' : r.hbP99LagMs.toFixed(1)
   const heap = r.heapMb === null ? '-' : r.heapMb.toFixed(0)
-  const hb = `${r.hbMin} / ${r.hbAvg.toFixed(1)} / ${r.hbTotal}`
+  const hb = r.hbTotal === null ? '-' : `${r.hbMin} / ${r.hbAvg.toFixed(1)} / ${r.hbTotal}`
   return `| ${r.target} | ${r.afterRamp} | ${r.alive} | ${r.idleRssMb.toFixed(0)} → ${r.heldRssMb.toFixed(0)} | ${r.kibPerStream.toFixed(2)} | ${r.cpuSec.toFixed(2)} | ${hb} | ${lag} | ${heap} |`
 }
 
@@ -362,6 +397,39 @@ function openStream(port, idx, socks, hbCounts, lastPingMs, lags) {
       if (isStreamTerminated(chunk)) s.ended = true
     })
     s.on('close', () => fail(new Error(`stream ${idx} closed before open`)))
+    s.on('error', fail)
+  })
+}
+
+// One idle WebSocket. The handshake is written by hand so the client stays as cheap as the SSE
+// one: no `ws` object, no frames after the 101, the socket is just parked.
+function openWsStream(port, idx, socks) {
+  return new Promise((resolve, reject) => {
+    const opts = { port, host: '127.0.0.1' }
+    if (N > 20000) opts.localAddress = LOCAL_ADDRS[idx % LOCAL_ADDRS.length]
+    const s = net.connect(opts, () => {
+      s.write(
+        'GET /ws HTTP/1.1\r\nhost: x\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n\r\n',
+      )
+    })
+    socks[idx] = s
+    let head = ''
+    let settled = false
+    const fail = (err) => {
+      s.ended = true
+      if (settled) return
+      settled = true
+      reject(err)
+    }
+    s.on('data', (chunk) => {
+      if (settled) return
+      head += chunk.toString('latin1')
+      if (!head.includes('\r\n\r\n')) return
+      if (!head.startsWith('HTTP/1.1 101')) return fail(new Error(`ws ${idx}: ${head.split('\r\n')[0]}`))
+      settled = true
+      resolve()
+    })
+    s.on('close', () => fail(new Error(`ws ${idx} closed before open`)))
     s.on('error', fail)
   })
 }

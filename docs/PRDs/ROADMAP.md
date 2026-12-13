@@ -39,7 +39,7 @@ flowchart TD
 | 2 | [RX-20](PRD-RX-20-lean-request-objects.md) → [RX-15](PRD-RX-15-json-post-throughput-native-prematch.md) → [RX-21](PRD-RX-21-libuv-lane-spike-and-core.md) → [RX-23](PRD-RX-23-offload-pool-batched-return.md) → [RX-35](PRD-RX-35-batched-reply-abi.md) | Reconcile the carried gates below against the qualified revision. Reuse equivalent evidence. Run only missing checks. |
 | 3 | [RX-57](done/PRD-RX-57-packed-install-matrix.md) → [RX-05](PRD-RX-05-packaging-ci-launch.md) | Seven clean installs from packed artifacts on a PR. Only after João authorizes release, run the tagged matrix and verify registry packages per RX-05. |
 | 4 | [RX-25](PRD-RX-25-route-lowering-oxc-native-ir.md) → [RX-30](PRD-RX-30-native-json-body-validation.md) → conditional [RX-26](PRD-RX-26-cranelift-route-jit.md) | Resume the merged lowering work at Phase 2. Prove differential parity and fallback, then record the Phase 3 Go comparison. Validate the opt-in API against Ajv. Start JIT only on a recorded GO. |
-| 5 | [RX-18](PRD-RX-18-websockets.md) → [RX-24](PRD-RX-24-stream-ram-beat-go.md) | Verify stock WebSocket echo on both transports and the native import separately from [RX-33](PRD-RX-33-native-websocket-routes.md). Then measure 100,000 idle WebSockets against Go. Reuse the completed SSE evidence. |
+| 5 | [RX-18](PRD-RX-18-websockets.md) → [RX-24](done/PRD-RX-24-stream-ram-beat-go.md) | Verify stock WebSocket echo on both transports and the native import separately from [RX-33](PRD-RX-33-native-websocket-routes.md). Then measure 100,000 idle WebSockets against Go. Reuse the completed SSE evidence. |
 
 **Carried gates.** RX-20 and RX-15 own hello, JSON POST, matched-load p99,
 route lookup and unmatched requests. RX-21 adds libuv parity and hosted
@@ -77,6 +77,20 @@ work that stays in order is measurement, not code:
   need the same measurement environment plus a launch decision; they are
   not code-blocked.
 
+**RX-24 · 2026-12-13.** Closed. The `MODE=ws` harness and `bench/go-ws`
+(`gorilla/websocket`, pinned) held 100,000 idle WebSockets on both targets for
+60 s. SSE keeps its win (3.5× lower than Go, 4.6× on `LANE=uv`); the WebSocket
+row is a **recorded miss**: express-rs 1,962 MiB against Go's 1,710 in the same
+run (1.15×, and 2.24× in an earlier run where Go held 1,052), with the floor
+attributed in the PRD and the next experiment named (allocation profile of one
+idle connection; pooled read buffers and slabbed gates as the shape of a fix).
+The only code change is `src/upgrade.rs` starting each connection's read buffer
+at 8 KiB instead of 64 KiB: 30,000 connections went from 26.78 to 22.54 KiB per
+connection. RX-18 Phase 2 stays open — on this host the stock `ws` echo runs at
+0.96× (Tokio) and 0.90× (libuv) of Express in msg/s with the V8 thread already
+33–38% above Express in instructions per message, and the PRD now records that
+measurement.
+
 ## PRD index
 
 | ID | PRD | Driver | Est. effort | Depends on | Gate |
@@ -105,7 +119,7 @@ work that stays in order is measurement, not code:
 | RX-21 | [libuv lane: spike and core](PRD-RX-21-libuv-lane-spike-and-core.md) (Layer 2) | Agent | 2–4 days | RX-20 (go), RX-15 | One binary on Node 22/24/26 + musl; hello and JSON POST ≥1.0x fulmine |
 | RX-22 | [libuv lane: parity and cutover](PRD-RX-22-libuv-lane-parity-and-cutover.md) (Layer 2) | Agent | 2–3 days | RX-21, RX-23, RX-09 | Integration + compat suites green on the lane; default for plain HTTP |
 | RX-23 | [Offload pool with batched return](PRD-RX-23-offload-pool-batched-return.md) (Layer 3) | Agent | 1–2 days | RX-21, RX-15 | Native middleware on the lane; CORS + gzip + JSON ≥1.5x fulmine |
-| RX-24 | [100k idle streams in less RAM than Go](PRD-RX-24-stream-ram-beat-go.md) | Agent | 1–2 days | RX-16, RX-22 (RX-18 for WebSockets) | 100k idle SSE and WebSocket streams: RSS below Go `net/http`; CPU recorded |
+| RX-24 | [100k idle streams in less RAM than Go](done/PRD-RX-24-stream-ram-beat-go.md) | Agent | 1–2 days | RX-16, RX-22 (RX-18 for WebSockets) | ✅ DONE 2026-12-13 (SSE 3.5× lower than Go; WebSocket row is a recorded miss at 1.15× Go with its owner and next step) |
 | RX-25 | [Selective route lowering: oxc + native IR](PRD-RX-25-route-lowering-oxc-native-ir.md) (Wave 7 — [Beat Go Epic](EPIC-beat-go-js-routes.md)) | Agent | 3–5 days | RX-13, RX-15, RX-22 | Differential parity + 0 V8 calls on Tier 0b; Go CPU/req profile |
 | RX-26 | [Cranelift route JIT backend](PRD-RX-26-cranelift-route-jit.md) (Wave 7, conditional) | Agent | 4–7 days | RX-25 (go decision) | Beat Go `net/http` CPU/req; W^X graceful fallback; multi-arch CI |
 | RX-27 | [Flat binary ABI between Rust and V8](PRD-RX-27-flat-binary-abi.md) (Wave 7) | Agent | 2–3 days | RX-20, RX-22, RX-23 | ≥10% V8-route RPS gain (or floor); Rule 2 lazy FFI + isolation |

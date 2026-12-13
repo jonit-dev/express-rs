@@ -54,6 +54,9 @@ pub type UpgradeFn = ThreadsafeFunction<Request, (), Request, Status, false, tru
 /// Largest chunk one read hands to JS.
 pub const CHUNK: usize = 64 * 1024;
 
+/// Bytes a connection's read buffer starts at; it grows to `CHUNK` on the first read that fills it.
+const READ_START: usize = 8 * 1024;
+
 /// Bytes a pull lets through before Rust waits for the next one (the read credit).
 pub const WINDOW: usize = 64 * 1024;
 
@@ -511,7 +514,9 @@ pub async fn drive_tokio(io: Tracked, prefix: Bytes, handoff: StreamHandoff, clo
 /// write-only). Credit hands that chunk over; no more than one chunk is held, so a slow reader still stalls the peer.
 async fn read_half(mut rd: tokio::io::ReadHalf<Tracked>, mut prefix: Bytes, reader: &mut Reader) -> Result<(), ()> {
   let gate = reader.gate.clone();
-  let mut buf = vec![0u8; CHUNK];
+  // RX-24: idle sockets (the common WebSocket case) only ever receive a handshake and a few small frames, so a
+  // connection starts with this and takes the full `CHUNK` as soon as a read fills it.
+  let mut buf = vec![0u8; READ_START];
   let mut held: Option<Vec<u8>> = None;
   let mut eof = false;
   loop {
@@ -522,7 +527,12 @@ async fn read_half(mut rd: tokio::io::ReadHalf<Tracked>, mut prefix: Bytes, read
       };
       match read {
         Ok(0) => eof = true,
-        Ok(n) => held = Some(buf[..n].to_vec()),
+        Ok(n) => {
+          if n == buf.len() && buf.len() < CHUNK {
+            buf.resize(CHUNK, 0);
+          }
+          held = Some(buf[..n].to_vec());
+        }
         Err(e) => {
           reader.fail_io(&e);
           return Err(());

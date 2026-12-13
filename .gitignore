@@ -10,3 +10,4 @@ compat-report*.json
 /pack/
 bench/go-workloads/go-workloads
 bench/go-sse/go-sse
+bench/go-ws/go-ws
