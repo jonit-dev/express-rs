@@ -2,17 +2,19 @@
 //! reproduce exactly; anything else is `Err(reason)` and the route stays on V8 with no runtime cost.
 //!
 //! Accepted handler shape: `(req, res) => ...` or `function (req, res) { ... }`, sync, two plain identifier
-//! params, `const` locals, and one final `res.json(E)` / `res.send(E)` (optionally `res.status(N).` first), either
-//! as the arrow body or as a `return` / expression statement. `E` is built from literals, template literals,
-//! `+`, array and object literals, `req.params.x`, `req.query.x`, locals, and `Date.now()`. Any other identifier
-//! (a closure variable, a global, `this`, `arguments`) is a free variable and rejects the handler.
+//! params, `const` locals at the top level, `if`/`else` over comparisons, and a `res.json(E)` / `res.send(E)`
+//! (optionally `res.status(N).` first) as the last statement of every path, either as the arrow body or as a
+//! `return` / expression statement. Every reply must carry the same status and the same `json`/`send` kind,
+//! because the reply shape lives on the `Program`. `E` is built from literals, template literals, `+`, array and
+//! object literals, `req.params.x`, `req.query.x`, locals, `Date.now()` and strict comparisons. Any other
+//! identifier (a closure variable, a global, `this`, `arguments`) is a free variable and rejects the handler.
 pub(crate) mod json;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
   Argument, ArrayExpressionElement, ArrowFunctionBody, BinaryOperator, BindingPattern, CallExpression, Expression,
-  FormalParameters, FunctionBody, MemberExpression, ObjectPropertyKind, PropertyKey, Statement, UnaryOperator,
-  VariableDeclarationKind,
+  FormalParameters, FunctionBody, IfStatement, MemberExpression, ObjectPropertyKind, PropertyKey, Statement,
+  UnaryOperator, VariableDeclarationKind,
 };
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
@@ -23,6 +25,9 @@ use super::{
 };
 
 pub type Reject = &'static str;
+
+/// Target of a jump whose destination is patched in `Compiler::finish`.
+const END: u32 = u32::MAX;
 type Res<T = ()> = Result<T, Reject>;
 
 /// Compiles `src` (the text of `handler.toString()`), for a route whose pattern names `route_params`.
@@ -90,8 +95,16 @@ impl<'r> Compiler<'r> {
     }
   }
 
-  fn finish(self) -> Res<Program> {
+  fn finish(mut self) -> Res<Program> {
     let (status, json) = self.reply.ok_or("no res.json or res.send reply")?;
+    // A reply ends its path: the value is on the stack and the rest of the program is skipped. The target is
+    // only known once every branch is compiled, so the sentinel is patched here.
+    let end = self.ops.len() as u32;
+    for op in &mut self.ops {
+      if matches!(op, Op::Jump(END)) {
+        *op = Op::Jump(end);
+      }
+    }
     Ok(Program {
       ops: self.ops,
       locals: self.locals.len() as u8,
@@ -120,17 +133,75 @@ impl<'r> Compiler<'r> {
   }
 
   fn block_body(&mut self, body: &FunctionBody) -> Res {
-    let Some((last, decls)) = body.statements.split_last() else {
+    if body.statements.is_empty() {
       return Err("empty body");
+    }
+    let mut replied = false;
+    for stmt in &body.statements {
+      if replied {
+        return Err("statement after the reply");
+      }
+      replied = self.statement(stmt, true)?;
+    }
+    Ok(())
+  }
+
+  /// Compiles one statement and says whether it replied on every path. `top` marks the function body,
+  /// the only place a `const` may appear: a flat local slot would leak out of a branch.
+  fn statement(&mut self, stmt: &Statement, top: bool) -> Res<bool> {
+    match stmt {
+      Statement::VariableDeclaration(_) => {
+        if !top {
+          return Err("declaration inside a branch");
+        }
+        self.declaration(stmt)?;
+        Ok(false)
+      }
+      Statement::ReturnStatement(r) => {
+        self.respond(r.argument.as_ref().ok_or("bare return")?)?;
+        Ok(true)
+      }
+      Statement::ExpressionStatement(e) => {
+        self.respond(&e.expression)?;
+        Ok(true)
+      }
+      Statement::IfStatement(i) => self.if_statement(i),
+      _ => Err("unsupported statement"),
+    }
+  }
+
+  fn branch(&mut self, stmt: &Statement) -> Res<bool> {
+    let Statement::BlockStatement(block) = stmt else {
+      return self.statement(stmt, false);
     };
-    for stmt in decls {
-      self.declaration(stmt)?;
+    let mut replied = false;
+    for inner in &block.body {
+      if replied {
+        return Err("statement after the reply");
+      }
+      replied = self.statement(inner, false)?;
     }
-    match last {
-      Statement::ReturnStatement(r) => self.respond(r.argument.as_ref().ok_or("bare return")?),
-      Statement::ExpressionStatement(e) => self.respond(&e.expression),
-      _ => Err("last statement is not a reply"),
-    }
+    Ok(replied)
+  }
+
+  /// `if (cond) A [else B]`: both branches are compiled in place and jumped over. A path that reaches the
+  /// end of the program without a value deopts in the VM, so a branch that does not reply is safe, just slower.
+  fn if_statement(&mut self, i: &IfStatement) -> Res<bool> {
+    self.expr(&i.test)?;
+    let to_else = self.ops.len();
+    self.ops.push(Op::JumpIfFalse(0));
+    let then_replied = self.branch(&i.consequent)?;
+    let to_end = self.ops.len();
+    self.ops.push(Op::Jump(0));
+    let else_at = self.ops.len() as u32;
+    let else_replied = match &i.alternate {
+      Some(alternate) => self.branch(alternate)?,
+      None => false,
+    };
+    let end = self.ops.len() as u32;
+    self.ops[to_else] = Op::JumpIfFalse(else_at);
+    self.ops[to_end] = Op::Jump(end);
+    Ok(then_replied && else_replied)
   }
 
   fn declaration(&mut self, stmt: &Statement) -> Res {
@@ -177,7 +248,13 @@ impl<'r> Compiler<'r> {
       return Err("reply takes one argument");
     };
     self.expr(arg_expression(arg)?)?;
-    self.reply = Some((status, json));
+    // Leave the path here: a later statement belongs to the paths that did not reply.
+    self.ops.push(Op::Jump(END));
+    // One `Program` carries one reply shape, so every path has to agree on status and kind.
+    match self.reply {
+      Some(previous) if previous != (status, json) => return Err("replies differ in status or kind"),
+      _ => self.reply = Some((status, json)),
+    }
     Ok(())
   }
 
@@ -218,6 +295,20 @@ impl<'r> Compiler<'r> {
         self.expr(&b.left)?;
         self.expr(&b.right)?;
         self.ops.push(Op::Add);
+      }
+      Expression::BinaryExpression(b) => {
+        let op = match b.operator {
+          BinaryOperator::StrictEquality => Op::Eq,
+          BinaryOperator::StrictInequality => Op::Ne,
+          BinaryOperator::LessThan => Op::Lt,
+          BinaryOperator::LessEqualThan => Op::Le,
+          BinaryOperator::GreaterThan => Op::Gt,
+          BinaryOperator::GreaterEqualThan => Op::Ge,
+          _ => return Err("unsupported binary operator"),
+        };
+        self.expr(&b.left)?;
+        self.expr(&b.right)?;
+        self.ops.push(op);
       }
       Expression::ObjectExpression(o) => self.object(&o.properties)?,
       Expression::ArrayExpression(a) => self.array(&a.elements)?,
@@ -408,6 +499,49 @@ mod tests {
         query,
       },
     )
+  }
+
+  #[test]
+  fn lowers_if_else_over_comparisons() {
+    let src =
+      "(req, res) => { if (req.params.id === '7') { return res.json({ a: 1 }) } else { return res.json({ a: 2 }) } }";
+    let program = lower(src, &["id"]).expect("if/else lowers");
+    assert!(program.ops.iter().any(|op| matches!(op, Op::JumpIfFalse(_))));
+    assert!(program.ops.iter().any(|op| matches!(op, Op::Eq)));
+    let seven = run(
+      &program,
+      &Input {
+        params: &[Cow::Borrowed("7")],
+        query: None,
+      },
+    )
+    .expect("seven replies");
+    let other = run(
+      &program,
+      &Input {
+        params: &[Cow::Borrowed("8")],
+        query: None,
+      },
+    )
+    .expect("other replies");
+    assert_ne!(seven, other);
+  }
+
+  #[test]
+  fn lowers_if_without_else() {
+    let src = "(req, res) => { const id = req.params.id; if (id !== '7') return res.json({ other: id }); return res.json({ seven: true }) }";
+    let program = lower(src, &["id"]).expect("if without else lowers");
+    let other = run(
+      &program,
+      &Input {
+        params: &[Cow::Borrowed("42")],
+        query: None,
+      },
+    )
+    .expect("other replies");
+    let mut out = Vec::new();
+    vm::json(&other, &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), r#"{"other":"42"}"#);
   }
 
   #[test]

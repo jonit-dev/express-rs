@@ -16,13 +16,24 @@ const MAX_QUERY_PAIRS: usize = 1000;
 pub fn run(program: &Program, input: &Input) -> Option<Value> {
   let mut stack: Vec<Value> = Vec::with_capacity(8);
   let mut locals = vec![Value::Undefined; program.locals as usize];
-  for op in &program.ops {
-    step(op, input, &mut stack, &mut locals)?;
+  let mut pc = 0usize;
+  while let Some(op) = program.ops.get(pc) {
+    pc = match step(op, input, &mut stack, &mut locals)? {
+      Flow::Next => pc + 1,
+      Flow::At(target) => target,
+    };
   }
-  stack.pop()
+  // A path that ends without exactly one value never replied: let V8 answer it.
+  Some(stack.pop()?).filter(|_| stack.is_empty())
 }
 
-fn step(op: &Op, input: &Input, stack: &mut Vec<Value>, locals: &mut [Value]) -> Option<()> {
+/// Where the next op is: the one after this, or a jump target.
+enum Flow {
+  Next,
+  At(usize),
+}
+
+fn step(op: &Op, input: &Input, stack: &mut Vec<Value>, locals: &mut [Value]) -> Option<Flow> {
   match op {
     Op::Const(v) => stack.push(v.clone()),
     Op::Param(i) => stack.push(Value::Str(input.params.get(*i as usize)?.to_string())),
@@ -48,8 +59,47 @@ fn step(op: &Op, input: &Input, stack: &mut Vec<Value>, locals: &mut [Value]) ->
       let items = stack.split_off(stack.len().checked_sub(*n as usize)?);
       stack.push(Value::Arr(items));
     }
+    Op::Eq | Op::Ne => {
+      let b = stack.pop()?;
+      let a = stack.pop()?;
+      let equal = strict_eq(&a, &b)?;
+      stack.push(Value::Bool(if matches!(op, Op::Eq) { equal } else { !equal }));
+    }
+    Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+      let b = stack.pop()?;
+      let a = stack.pop()?;
+      let (Value::Num(a), Value::Num(b)) = (&a, &b) else {
+        return None;
+      };
+      // NaN makes every comparison false, as in JS.
+      let held = match op {
+        Op::Lt => a < b,
+        Op::Le => a <= b,
+        Op::Gt => a > b,
+        _ => a >= b,
+      };
+      stack.push(Value::Bool(held));
+    }
+    Op::JumpIfFalse(target) => {
+      if !stack.pop()?.truthy() {
+        return Some(Flow::At(*target as usize));
+      }
+    }
+    Op::Jump(target) => return Some(Flow::At(*target as usize)),
   }
-  Some(())
+  Some(Flow::Next)
+}
+
+/// `===` over the values the VM holds. Reference identity for arrays and objects is not modelled, so they deopt.
+fn strict_eq(a: &Value, b: &Value) -> Option<bool> {
+  Some(match (a, b) {
+    (Value::Arr(_) | Value::Obj(_), _) | (_, Value::Arr(_) | Value::Obj(_)) => return None,
+    (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+    (Value::Bool(x), Value::Bool(y)) => x == y,
+    (Value::Num(x), Value::Num(y)) => x == y,
+    (Value::Str(x), Value::Str(y)) => x == y,
+    _ => false,
+  })
 }
 
 /// `Math.random()`: xorshift64* per thread, seeded from the OS through `RandomState`. Not for secrets, like V8's.

@@ -77,6 +77,12 @@ work that stays in order is measurement, not code:
   need the same measurement environment plus a launch decision; they are
   not code-blocked.
 
+**RX-25 Phase 2 · 2026-12-13 (in progress).** Control flow is in: `if`/`else` (with and
+without `else`), strict comparisons and a reply on every path, compiled to a jump IR; a
+path that reaches the end without a value deopts to V8, and every path must agree on the
+reply's status and kind. Headers (`req.get`, `res.set`/`res.type`) and `req.body` are the
+rest of Phase 2.
+
 **RX-24 · 2026-12-13.** Closed. The `MODE=ws` harness and `bench/go-ws`
 (`gorilla/websocket`, pinned) held 100,000 idle WebSockets on both targets for
 60 s. SSE keeps its win (3.5× lower than Go, 4.6× on `LANE=uv`); the WebSocket

@@ -35,6 +35,32 @@ pub enum Op {
   /// Pop one value per key into an object literal.
   MakeObj(Box<[Box<str>]>),
   MakeArr(u8),
+  /// `a === b` / `a !== b` over primitives; an array or object operand deopts.
+  Eq,
+  Ne,
+  /// `a < b` and friends. Numbers only: any other operand pair deopts, because JS compares strings by
+  /// UTF-16 code unit while Rust compares UTF-8 bytes.
+  Lt,
+  Le,
+  Gt,
+  Ge,
+  /// Pop a value and jump forward when it is falsy (JS `ToBoolean`).
+  JumpIfFalse(u32),
+  /// Jump forward unconditionally: the end of an `if` branch.
+  Jump(u32),
+}
+
+impl Value {
+  /// JS `ToBoolean` for the values the VM can hold.
+  pub fn truthy(&self) -> bool {
+    match self {
+      Value::Undefined | Value::Null => false,
+      Value::Bool(b) => *b,
+      Value::Num(n) => *n != 0.0 && !n.is_nan(),
+      Value::Str(s) => !s.is_empty(),
+      Value::Arr(_) | Value::Obj(_) => true,
+    }
+  }
 }
 
 /// The reply a handler gives: `res.status(status).json(value)` or `.send(value)`.

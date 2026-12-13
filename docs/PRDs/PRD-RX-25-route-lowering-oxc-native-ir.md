@@ -1,6 +1,6 @@
 # PRD-RX-25 — Selective Route Lowering: Oxc Analyzer & Native Rust IR (Tier 0b)
 
-**Status:** IN PROGRESS (Phase 1 of 4 merged, review PROCEED in `.afk/review-rx25-final2.txt`; see Execution Phases)
+**Status:** IN PROGRESS (Phase 1 merged, review PROCEED in `.afk/review-rx25-final2.txt`; Phase 2 in progress: `if`/`else` over strict comparisons landed 2026-12-13, headers and `req.body` still open)
 **Priority:** P3 — Wave 7 post-launch epic ([EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)); targets beating Go `net/http` CPU-per-request on simple-to-medium JS routes without touching user code. Does not block Waves 1–6 or RX-05.
 **Complexity:** 9 (HIGH) — 6–10 files (+2), new compiler/IR module (+2), JS-semantics soundness and pre-commit `DEOPT` state across Rust and V8 (+2), new pinned crates (`oxc_parser`, `serde_json` or `sonic-rs`) (+1), Go `net/http` benchmark across a build boundary (+1), Express compat regression risk (+1); risk override: semantic-correctness boundary, because a miscompiled route silently serves wrong HTTP responses.
 **Owner:** Agent
@@ -101,9 +101,11 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
 - [ ] Analyzer compiles safe subset and bails out cleanly on closures and unsupported constructs. proof: `cargo test --lib && node --test test/native/lowering-parity.test.mjs` — covers AC-1 (bailout slice).
 
 #### Phase 2: Flat IR executor, Rust JSON body & pre-commit `DEOPT`
-**Status:** NOT STARTED
+**Status:** IN PROGRESS (2026-12-13: control flow landed; headers and `req.body` open)
 **Files:** `src/lower/ir.rs`, `src/lower/vm.rs`, `src/server.rs`, `src/request.rs`, `test/native/lowering-deopt.test.mjs`, `test/native/lowering-parity.test.mjs`
 **Implementation:** Red tests for parity + `DEOPT` first, then implement `Vec<Op>` execution on Tokio, Rust JSON field lookup, ETag/header parity, and pre-commit `DEOPT` handoff to V8; run full Express compat suite.
+- [x] Control flow: `if`/`else` (with and without `else`), strict comparisons, and a reply on every path, with a jump-based flat IR and a reply sentinel patched at `finish()`. A path that reaches the end without a value deopts to V8, so a branch the analyzer cannot prove is slow, never wrong. Every path must agree on the reply's status and `json`/`send` kind, because the shape lives on `Program`. Ordering comparisons are numbers-only: JS compares strings by UTF-16 code unit and Rust by UTF-8 byte, so a string operand deopts. Evidence 2026-12-13: `lowers_if_else_over_comparisons` and `lowers_if_without_else` in `src/lower/analyzer.rs`; five new integration shapes (`ifelse`, `ifnoelse`, `ifnum`, `ifsend`, and `ifstatus`, which must stay in V8 because its branches disagree on status) and three deopt cases in `test/native/lowering-deopt.test.mjs`; `node --test test/native/lowering-parity.test.mjs test/native/lowering-deopt.test.mjs` passes 51 of 51.
+- [ ] Headers and body: `req.get`/`req.headers`, `res.set`/`res.type`, and `req.body` over the native `express.json()` layer. proof: the same two suites plus `node scripts/compat-report.mjs`.
 - [ ] Differential parity, zero V8 calls, pre-commit `DEOPT`, and `1259/1261` compat pass. proof: `node --test test/native/lowering-parity.test.mjs test/native/lowering-deopt.test.mjs && node scripts/compat-report.mjs` — covers AC-1, AC-2, AC-3.
 
 #### Phase 3: Go `net/http` benchmark & RX-26 go/no-go profile
