@@ -99,13 +99,13 @@ jobs:
       - name: Tests
         timeout-minutes: 10
         if: ${{ !matrix.alpine }}
-        run: node --test --test-timeout=120000 test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
+        run: node --test --test-timeout=120000 test/bridge.test.mjs test/packed-install.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'
       # node_modules is pure JS, so the host's npm ci tree mounts into the musl container as is.
       - name: Tests (musl, node:24-alpine)
         if: ${{ matrix.alpine }}
         run: >-
           docker run --rm -e CI -v "$PWD:/w" -w /w node:24-alpine
-          sh -c "apk add --no-cache curl coreutils >/dev/null && node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'"
+          sh -c "apk add --no-cache curl coreutils >/dev/null && node --test test/bridge.test.mjs test/packed-install.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'"
       # The Express compat gate runs once, on the Linux x64 glibc binary: 1261 of 1261 pass today.
       - name: Compat gate (at least 1261 passes)
         if: ${{ matrix.compat }}
@@ -126,9 +126,90 @@ jobs:
             LANE=$lane TARGET=$lane node --test test/integration/{middleware-pipeline,native-middleware,stock-middleware,snapshot}.test.mjs
           done
 
+  # RX-57: pack the eight release tarballs from this run's artifacts, then install only the root
+  # tarball per target. No tag, no credentials and no publish: the packing path is what is under test.
+  pack:
+    name: pack tarballs
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bindings-*
+          path: artifacts
+          merge-multiple: true
+      - name: Pack root and seven platform packages
+        run: node scripts/packed-install.mjs pack --artifacts artifacts --out pack
+      # AC-1: the packed root must list the seven candidates and hold no loose addon; every
+      # platform archive must carry the exact artifact bytes this run built.
+      - name: Check the packed release
+        run: node scripts/check-packed-release.mjs pack --artifacts artifacts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packed
+          path: pack/*.tgz
+          if-no-files-found: error
+
+  # AC-2: a consumer installs the root tarball alone on each native runner (and in node:24-alpine
+  # for the musl builds), loads the candidate platform package by path and hash and serves one request.
+  install:
+    name: install ${{ matrix.abi }}
+    needs: pack
+    runs-on: ${{ matrix.test_os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { abi: linux-x64-gnu, test_os: ubuntu-24.04, withheld: true }
+          - { abi: linux-x64-musl, test_os: ubuntu-24.04, alpine: true }
+          - { abi: linux-arm64-gnu, test_os: ubuntu-24.04-arm }
+          - { abi: linux-arm64-musl, test_os: ubuntu-24.04-arm, alpine: true }
+          - { abi: darwin-arm64, test_os: macos-15 }
+          - { abi: darwin-x64, test_os: macos-15-intel }
+          - { abi: win32-x64-msvc, test_os: windows-2025 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packed
+          path: pack
+      # A checkout binary is present on purpose: the consumer install must not be able to use it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bindings-${{ matrix.abi }}
+          path: .
+      - name: Install and smoke ${{ matrix.abi }}
+        timeout-minutes: 10
+        if: ${{ !matrix.alpine }}
+        run: node scripts/packed-install.mjs smoke --pack pack --abi ${{ matrix.abi }}
+      - name: Install and smoke ${{ matrix.abi }} (musl, node:24-alpine)
+        timeout-minutes: 10
+        if: ${{ matrix.alpine }}
+        run: >-
+          docker run --rm -v "$PWD:/w" -w /w node:24-alpine
+          node scripts/packed-install.mjs smoke --pack pack --abi ${{ matrix.abi }}
+      - name: A withheld platform artifact fails even with a checkout binary present
+        if: ${{ matrix.withheld }}
+        run: |
+          mkdir -p withheld && cp pack/*.tgz withheld/ && rm withheld/express-rs-linux-x64-gnu-*.tgz
+          node scripts/packed-install.mjs smoke --pack withheld --abi linux-x64-gnu 2>&1 | tee withheld.log
+          grep -q 'automatic selection has nothing to install' withheld.log
+
   publish:
     name: publish
-    needs: test
+    needs: [test, install]
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-24.04
     steps:
