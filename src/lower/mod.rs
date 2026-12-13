@@ -272,7 +272,7 @@ impl Lowered {
     if query.is_some_and(|q| !q.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'#')) {
       return None;
     }
-    let value = vm::run(program, &vm::Input { params: &params, query })?;
+    let value = vm::run(program, &vm::Input { params: &params, query, headers: &parts.headers })?;
     let mut body = Vec::with_capacity(128);
     if program.json {
       vm::json(&value, &mut body)?;

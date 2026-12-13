@@ -2,12 +2,16 @@
 //! a value or input it does not model returns `None`, and the caller hands the untouched request to V8 (deopt).
 use std::borrow::Cow;
 
+use hyper::{header::HeaderName, HeaderMap};
+
 use super::ir::{Op, Program, Value};
 
-/// What a request gives the program. `params` are already percent-decoded.
+/// What a request gives the program. `params` are already percent-decoded; `headers` are read lazily, only
+/// for a handler that asks for one.
 pub struct Input<'a> {
   pub params: &'a [Cow<'a, str>],
   pub query: Option<&'a str>,
+  pub headers: &'a HeaderMap,
 }
 
 /// More pairs than this and `querystring.parse` may drop keys (maxKeys 1000): V8 decides.
@@ -38,6 +42,7 @@ fn step(op: &Op, input: &Input, stack: &mut Vec<Value>, locals: &mut [Value]) ->
     Op::Const(v) => stack.push(v.clone()),
     Op::Param(i) => stack.push(Value::Str(input.params.get(*i as usize)?.to_string())),
     Op::Query(name) => stack.push(query_value(input.query, name)?),
+    Op::Header { name, fallback } => stack.push(header(input.headers, name, fallback.as_ref())?),
     Op::DateNow => stack.push(Value::Num(now_ms())),
     Op::Random => stack.push(Value::Num(random())),
     Op::Load(i) => stack.push(locals.get(*i as usize)?.clone()),
@@ -88,6 +93,32 @@ fn step(op: &Op, input: &Input, stack: &mut Vec<Value>, locals: &mut [Value]) ->
     Op::Jump(target) => return Some(Flow::At(*target as usize)),
   }
   Some(Flow::Next)
+}
+
+/// A header value, `undefined` when the request has none. A name the request repeats and bytes that are not
+/// UTF-8 deopt: Node joins repeats with ", " (and `set-cookie` is an array), which the VM does not model.
+fn header(headers: &HeaderMap, name: &HeaderName, fallback: Option<&HeaderName>) -> Option<Value> {
+  if let Some(value) = single_header(headers, name)? {
+    return Some(Value::Str(value.to_owned()));
+  }
+  if let Some(other) = fallback {
+    if let Some(value) = single_header(headers, other)? {
+      return Some(Value::Str(value.to_owned()));
+    }
+  }
+  Some(Value::Undefined)
+}
+
+/// `Some(None)` when absent, `None` when the request repeats the header or its bytes are not UTF-8.
+fn single_header<'h>(headers: &'h HeaderMap, name: &HeaderName) -> Option<Option<&'h str>> {
+  let mut all = headers.get_all(name).iter();
+  let Some(first) = all.next() else {
+    return Some(None);
+  };
+  if all.next().is_some() {
+    return None;
+  }
+  Some(Some(std::str::from_utf8(first.as_bytes()).ok()?))
 }
 
 /// `===` over the values the VM holds. Reference identity for arrays and objects is not modelled, so they deopt.

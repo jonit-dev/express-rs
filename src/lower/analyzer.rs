@@ -17,6 +17,7 @@ use oxc_ast::ast::{
   UnaryOperator, VariableDeclarationKind,
 };
 use oxc_parser::{ParseOptions, Parser};
+use hyper::header::HeaderName;
 use oxc_span::SourceType;
 
 use super::{
@@ -258,6 +259,27 @@ impl<'r> Compiler<'r> {
     Ok(())
   }
 
+  /// `req.headers.<name>` and `req.get('<name>')`, both case-insensitive as Node's lowercased header names are.
+  fn header(&mut self, name: &str) -> Res {
+    let lower = name.to_ascii_lowercase();
+    // Node hands `set-cookie` to JS as an array, and the VM has no header arrays.
+    if lower == "set-cookie" {
+      return Err("set-cookie is an array");
+    }
+    // Express reads `headers.referrer || headers.referer` for either spelling.
+    let (primary, fallback) = if lower == "referer" || lower == "referrer" {
+      ("referrer", Some("referer"))
+    } else {
+      (lower.as_str(), None)
+    };
+    let parse = |n: &str| HeaderName::from_bytes(n.as_bytes()).map_err(|_| "header name is not valid");
+    self.ops.push(Op::Header {
+      name: parse(primary)?,
+      fallback: fallback.map(parse).transpose()?,
+    });
+    Ok(())
+  }
+
   fn status_of(&self, object: &Expression) -> Res<u16> {
     if self.is_ident(object, &self.res) {
       return Ok(200);
@@ -407,7 +429,18 @@ impl<'r> Compiler<'r> {
   fn call(&mut self, c: &CallExpression) -> Res {
     let (object, method) = static_member(&c.callee).ok_or("unsupported call")?;
     let known = |global: &str, name: &str| method == name && self.is_ident(object, global);
-    if !c.arguments.is_empty() || c.optional {
+    if c.optional {
+      return Err("unsupported call");
+    }
+    // `req.get('<name>')`: the argument must be a string literal the analyzer can read now.
+    if self.is_ident(object, &self.req) && method == "get" {
+      let [Argument::StringLiteral(name)] = &c.arguments[..] else {
+        return Err("req.get takes one string literal");
+      };
+      let name = plain(name.lone_surrogates, name.value.as_str()).ok_or("string with a lone surrogate")?;
+      return self.header(name);
+    }
+    if !c.arguments.is_empty() {
       return Err("unsupported call");
     }
     if known("Date", "now") {
@@ -436,6 +469,7 @@ impl<'r> Compiler<'r> {
           .push(Op::Param(u8::try_from(i).map_err(|_| "too many route params")?));
       }
       "query" => self.ops.push(Op::Query(name.into())),
+      "headers" => self.header(name)?,
       _ => return Err("unsupported member access"),
     }
     Ok(())
@@ -497,8 +531,29 @@ mod tests {
       &Input {
         params: &decoded,
         query,
+        headers: &hyper::HeaderMap::new(),
       },
     )
+  }
+
+  #[test]
+  fn reads_request_headers() {
+    let src = "(req, res) => res.json({ c: req.get('Connection'), m: req.get('x-absent') })";
+    let program = lower(src, &["id"]).expect("header read lowers");
+    let mut headers = hyper::HeaderMap::new();
+    headers.insert(hyper::header::CONNECTION, hyper::header::HeaderValue::from_static("close"));
+    let value = run(
+      &program,
+      &Input {
+        params: &[],
+        query: None,
+        headers: &headers,
+      },
+    )
+    .expect("reads the header");
+    let mut out = Vec::new();
+    vm::json(&value, &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), r#"{"c":"close"}"#);
   }
 
   #[test]
@@ -513,6 +568,7 @@ mod tests {
       &Input {
         params: &[Cow::Borrowed("7")],
         query: None,
+        headers: &hyper::HeaderMap::new(),
       },
     )
     .expect("seven replies");
@@ -521,6 +577,7 @@ mod tests {
       &Input {
         params: &[Cow::Borrowed("8")],
         query: None,
+        headers: &hyper::HeaderMap::new(),
       },
     )
     .expect("other replies");
@@ -537,6 +594,7 @@ mod tests {
       &Input {
         params: &[Cow::Borrowed("42")],
         query: None,
+        headers: &hyper::HeaderMap::new(),
       },
     )
     .expect("other replies");

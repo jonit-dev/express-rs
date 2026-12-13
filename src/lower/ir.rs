@@ -1,6 +1,8 @@
 //! The flat IR a lowered handler runs as (RX-25). One `Program` per route, built once at `listen()`
 //! and executed per request by `vm::run`. The ops form a postfix stack program: no jumps in tier 1.
 
+use hyper::header::HeaderName;
+
 /// A JS value the VM can hold. Anything else makes the analyzer reject the handler or the VM deopt.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -22,6 +24,12 @@ pub enum Op {
   Param(u8),
   /// Push `req.query[name]`: a string, or undefined when the key is absent.
   Query(Box<str>),
+  /// Push `req.headers.<name>` / `req.get('<name>')`: the value, or undefined when absent. Express folds
+  /// `referer` and `referrer` into one header, so a miss on `name` tries `fallback`.
+  Header {
+    name: HeaderName,
+    fallback: Option<HeaderName>,
+  },
   /// Push `Date.now()`.
   DateNow,
   /// Push `Math.random()`: a uniform double in [0, 1), fresh per call.

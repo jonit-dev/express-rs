@@ -46,7 +46,7 @@ const shapes = [
   ['sendnum', 'res.send(42)', false],
   ['sendobj', "res.send({ a: 'b' })", false],
   ['math', 'res.json({ r: Math.max(1, 2) })', false],
-  ['header', "res.json({ h: req.headers['x-a'] })", false],
+  ['header', "res.json({ h: req.headers['x-a'] })", true], // RX-25 Phase 2: headers now lower
   ['spread', 'res.json({ ...req.query })', false],
   ['cookie', "res.cookie('a', 'b').json({})", false],
   ['setheader', "res.set('x-a', 'b').json({})", false],
@@ -137,6 +137,10 @@ const forms = {
     },
     true,
   ],
+  // RX-25 Phase 2: request headers, read lazily and case-insensitively like Node's lowercased map.
+  header: [(req, res) => res.json({ c: req.get('Connection'), m: req.get('x-absent') }), true],
+  headerdot: [(req, res) => res.json({ c: req.headers.connection, m: req.headers['x-absent'] }), true],
+  setcookie: [(req, res) => res.json({ c: req.get('set-cookie') }), false],
   ifstatus: [
     (req, res) => {
       if (req.params.id === '7') return res.status(404).json({ found: false })
