@@ -80,8 +80,10 @@ work that stays in order is measurement, not code:
 **RX-24 · 2026-12-13.** Closed. The `MODE=ws` harness and `bench/go-ws`
 (`gorilla/websocket`, pinned) held 100,000 idle WebSockets on both targets for
 60 s. SSE keeps its win (3.5× lower than Go, 4.6× on `LANE=uv`); the WebSocket
-row is a **recorded miss**: express-rs 1,962 MiB against Go's 1,710 in the same
-run (1.15×, and 2.24× in an earlier run where Go held 1,052), with the floor
+row is lane-dependent: `LANE=uv` holds 100,000 idle connections in 1.6× less RAM
+than Go (7.94 vs 12.67 KiB per connection, same run), while the default Tokio
+lane uses 1.15× Go's (19.28 vs 17.40; Go itself moved between 10.66 and 17.40
+across runs), with the floor
 attributed in the PRD and the next experiment named (allocation profile of one
 idle connection; pooled read buffers and slabbed gates as the shape of a fix).
 The only code change is `src/upgrade.rs` starting each connection's read buffer
