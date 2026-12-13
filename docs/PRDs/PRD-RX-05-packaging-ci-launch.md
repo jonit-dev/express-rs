@@ -23,7 +23,7 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [shared]: Every matrix target builds its binary and passes the RX-02 integration suite on its own runner. proof: GitHub Actions `release.yml` run on a pre-release tag — actor: agent pushes the tag — Evidence: pending.
+- [ ] AC-1 [shared]: Every matrix target builds its binary and passes the RX-02 integration suite on its own runner. proof: GitHub Actions `release.yml` run on a pre-release tag — actor: agent pushes the tag only after RX-57 passes and João explicitly authorizes publication — Evidence: pending.
 - [x] AC-2 [local]: In a clean container with no Rust toolchain, `npm install` of the packed tarball plus the local platform package works and serves a request. proof: `docker run --rm node:24-slim` script in `scripts/smoke-install.sh` — Evidence: 2026-12-09, `scripts/smoke-install.sh` on linux-x64-gnu: release build, `npm pack` of `express-rs` + `express-rs-linux-x64-gnu` (0.0.0), `npm install` of both tarballs in `node:24-slim` (script asserts no cargo/rustc), `app.get('/')` + `fetch` returned `200 {"ok":true}`; temp dir removed on exit.
 - [x] AC-3 [local]: `npm run bench` finishes in ≤60 s on this machine and prints a table with all three servers. proof: `time npm run bench` — Evidence: 2026-12-10, `time npm run bench` (`RUNS=1 DUR=4 RECORD=0 bash bench/workloads.sh hello api`, release binary `3.1M`, `LANE=auto`, load 8.1) finished in `41.116 s` (`real 0m41.116s`, exit 0), printing all three servers (`hello`: `23379 / 53784 / 95297`, 2.30x express; `api`: `10295 / 28849 / 21652`, 2.80x express / 1.33x fulmine) without overwriting `bench/results/`. Full suite moved to `npm run bench:full`.
 - [x] AC-4 [local]: Every README code sample runs. proof: `node scripts/check-readme.mjs` (extracts and runs fenced `js` blocks) — Evidence: 2026-12-10, `npm run check:readme` on `README.md`: `ok block 1/3 (README.md:7)`, `ok block 2/3 (README.md:23)`, `ok block 3/3 (README.md:53)`, exit 0. Red first: on a copy of the README with `express.json()` changed to `express.jsno()` and a block that calls `express().listen(0)` and never closes, the checker printed `FAIL block 3/4` (`TypeError: express.jsno is not a function`) and `FAIL block 4/4` (`timed out after 20000 ms (close the server?)`), exit 1. The copy and its temp dirs were removed.
@@ -33,6 +33,8 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 - First npm publish (`npm publish` needs João's OTP) — unblocked by João. The agent prepares the exact command, pings João once, then verifies the registry returns 200 for every platform package.
 
 ## Decisions
+
+- 2026-12-13 — Run [RX-57](PRD-RX-57-packed-install-matrix.md) before AC-1. A matching pre-release tag can publish to npm under `next`. Use a PR for the install rehearsal. Keep the tagged run pending until release authorization.
 
 - 2026-12-09 (João): agent-built end to end. The repo is public (RX-00), so hosted Actions run for free. README benchmark numbers come from this desktop, with the CPU model and `oha` flags printed under the table.
 

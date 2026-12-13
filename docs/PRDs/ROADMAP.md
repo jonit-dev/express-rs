@@ -12,6 +12,55 @@
 
 **Rule for every phase:** a hard verification gate ends each phase. The next phase does not start on a red gate.
 
+## Agent handoff · 2026-12-13
+
+**Start with [RX-54](PRD-RX-54-compiled-native-middleware-pipeline.md) Phase 4 on the latest main.** Record the base SHA.
+Read [RX-55](done/PRD-RX-55-native-cookies-access-logging.md) and [RX-56](done/PRD-RX-56-stock-middleware.md) as completed experiments. Keep stock npm packages,
+the local patch and opt-in adapters in separate result rows. The stock
+row alone decides RX-54. Run one benchmark at a time on each host.
+
+```mermaid
+flowchart TD
+  A["RX-54 · finish stock qualification"] --> B["RX-20 → 15 → 21 → 23 → 35 · verify carried gates"]
+  B --> C["RX-57 · packed installs on seven targets"]
+  C --> D["RX-05 · authorized release"]
+  D --> E["RX-25 · route lowering and profile"]
+  E --> F["RX-30 · opt-in JSON validation"]
+  F --> G{"RX-25 recorded GO?"}
+  G -->|Yes| H["RX-26 · JIT"]
+  G -->|No| I["RX-18 · WebSocket echo"]
+  H --> I
+  I --> J["RX-24 · idle WebSocket memory"]
+```
+
+| Order | Work | Exit before advancing |
+|---|---|---|
+| 1 | [RX-54](PRD-RX-54-compiled-native-middleware-pipeline.md) | On Ryzen and Intel, isolate reply encoding from dispatch against Phase 3. Follow the PRD's matched-load, saturation and release checks. Require both stock throughput targets, worker memory parity and regression limits. Update the dashboard. |
+| 2 | [RX-20](PRD-RX-20-lean-request-objects.md) → [RX-15](PRD-RX-15-json-post-throughput-native-prematch.md) → [RX-21](PRD-RX-21-libuv-lane-spike-and-core.md) → [RX-23](PRD-RX-23-offload-pool-batched-return.md) → [RX-35](PRD-RX-35-batched-reply-abi.md) | Reconcile the carried gates below against the qualified revision. Reuse equivalent evidence. Run only missing checks. |
+| 3 | [RX-57](PRD-RX-57-packed-install-matrix.md) → [RX-05](PRD-RX-05-packaging-ci-launch.md) | Seven clean installs from packed artifacts on a PR. Only after João authorizes release, run the tagged matrix and verify registry packages per RX-05. |
+| 4 | [RX-25](PRD-RX-25-route-lowering-oxc-native-ir.md) → [RX-30](PRD-RX-30-native-json-body-validation.md) → conditional [RX-26](PRD-RX-26-cranelift-route-jit.md) | Resume the merged lowering work at Phase 2. Prove differential parity and fallback, then record the Phase 3 Go comparison. Validate the opt-in API against Ajv. Start JIT only on a recorded GO. |
+| 5 | [RX-18](PRD-RX-18-websockets.md) → [RX-24](PRD-RX-24-stream-ram-beat-go.md) | Verify stock WebSocket echo on both transports and the native import separately from [RX-33](PRD-RX-33-native-websocket-routes.md). Then measure 100,000 idle WebSockets against Go. Reuse the completed SSE evidence. |
+
+**Carried gates.** RX-20 and RX-15 own hello, JSON POST, matched-load p99,
+route lookup and unmatched requests. RX-21 adds libuv parity and hosted
+Windows/macOS proof. RX-23 owns the single-process API comparison.
+For RX-35 inspect [the existing flush](../../lib/batch.js) and [RX-43](done/PRD-RX-43-reply-word.md)
+before proposing code. Verify per-reply cost, API and four-core JSON POST,
+ordering, disconnects, streams and stability. Keep proof in each owning PRD.
+
+**Stop on a red gate.** Record the failing criterion, revision and next
+experiment in its PRD. A measured ceiling counts only where that PRD
+explicitly allows it. Keep a missed RX-54 target open. Do not intercept
+package imports or count patched results as stock. Move completed PRDs
+to `done/` with their finishing commit and refresh links.
+
+**Scheduling decisions · 2026-12-13.** This is the recommended execution
+order. The index below records the original dependencies and estimates.
+RX-57 uses existing RX-05 preparation and precedes its tagged run.
+RX-30 is independent of JIT. Skip RX-26 unless RX-25 shows interpreter
+dispatch at least 15% of handler CPU on compute/branching routes or
+higher CPU per request than Go. A no-go proceeds directly to RX-18.
+
 ## PRD index
 
 | ID | PRD | Driver | Est. effort | Depends on | Gate |
@@ -52,8 +101,10 @@
 | RX-35 | [Batched reply ABI: one napi call per batch](PRD-RX-35-batched-reply-abi.md) (Wave 7 — the reply half of RX-27) | Agent | 1–2 days | RX-23, RX-27, RX-29 | `reply` < 1.0 us per response (2.0 to 3.6 today, 16% of api and 22% of json-post@4c); api and json-post@4c ≥ 2.00x fulmine |
 | RX-54 | [Compiled native middleware pipeline](PRD-RX-54-compiled-native-middleware-pipeline.md) | Agent | 3–5 days | RX-27, RX-49 | Unchanged realistic-stack ≥2× Fulmine, ordinary and workers |
 | RX-55 | [Opt-in native cookies and access logging](done/PRD-RX-55-native-cookies-access-logging.md) | Agent | 3–5 days | RX-54 profile and continuation | Cookie and access-log parity with separately measured opt-in results |
+| RX-56 | [Stock middleware patch](done/PRD-RX-56-stock-middleware.md) | Agent | Complete | RX-54 profile | Optional patch measured separately |
+| RX-57 | [Packed install matrix](PRD-RX-57-packed-install-matrix.md) | Agent | 4–8 h | RX-05 preparation, RX-54 | Seven clean consumer installs before tagging |
 
-## Order
+## Original wave dependencies (historical)
 
 Goal (João, 2026-12-09): beat `fulmine.js`. The launch (RX-05) waits for the fulmine track, so the first public numbers are the ones we want to publish.
 
@@ -113,19 +164,6 @@ flowchart LR
   RX23 --> RX28
   RX25 -- "go: IR >=15% or misses Go" --> RX26
 ```
-
-**Next up, in order:**
-
-1. ~~**RX-11** AC-6~~ — ✅ done 2026-12-09.
-2. **RX-13** — every later target is measured with this suite.
-3. **RX-20** — the cheapest JS-cost fix. Its profile decides whether RX-21 starts.
-4. **RX-15** — after RX-20, because both edit `lib/request.js`. It owns fulmine's 1,000-route headline row.
-5. **RX-21 → RX-23 → RX-22** — the libuv lane, one at a time (all edit `src/server.rs`).
-6. **RX-05** — launch with the head-to-head numbers. On an RX-21 no-go, launch after RX-23 Phase 1.
-7. **Wave 5** (RX-12, RX-14, RX-16, RX-18, then RX-24 after RX-16), then **wave 6** (RX-17, RX-19, RX-06 Phases 2–3).
-8. **Wave 7 (future epic: [EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md))** — post-launch track to beat Go `net/http` on simple-to-medium JS routes (RX-25 → conditional RX-26) and shrink V8 boundary/single-core costs for dynamic routes (RX-27, RX-28), and move fixed per-request work off the V8 thread (RX-29 ETag, RX-30 opt-in body validation).
-
-**Parallel lanes:** inside waves 2 and 3, run one PRD at a time, because they share `lib/request.js` and `src/server.rs`. RX-13 (bench files only) can run beside RX-11. In wave 5, RX-14 and RX-16 can run in parallel (different modules). RX-12 and RX-18 both edit the listener code, so they run in sequence.
 
 **History:** RX-00..RX-04 ran in sequence. RX-07..RX-11 were added on 2026-12-09 as production basics and ran as RX-07 → RX-08 → RX-09, with RX-10 and RX-11 in their own worktrees.
 
