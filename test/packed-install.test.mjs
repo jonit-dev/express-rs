@@ -94,7 +94,7 @@ test('a complete assembly passes and every tarball is reported', (t) => {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const run = failuresIn(dir, artifacts)
   assert.equal(run.status, 0, run.output)
-  assert.match(run.output, new RegExp(`ok ${dir}: ${abis.length + 1} tarballs`))
+  assert.ok(run.output.includes(`ok ${dir}: ${abis.length + 1} tarballs`), run.output)
 })
 
 test('a missing optional dependency fails', (t) => {
