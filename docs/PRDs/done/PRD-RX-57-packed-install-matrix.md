@@ -142,3 +142,14 @@ code, `publish` now needs `[test, install]`, no tag exists and RX-05 AC-1 stays
 unchecked. Its three follow-ups: the platform `os`/`cpu`/`libc` field check and
 the `prepublish` merge-vs-replace divergence are recorded in RX-05, and the
 `.packed-*` / `pack/` staging paths are now gitignored.
+
+### Head run · 2026-12-13
+
+[Run 49150144039](https://github.com/jonit-dev/express-rs/actions/runs/49150144039)
+at `8275c08` (the follow-up commit: gitignored staging dirs, the same filtered
+and merged artifact download in `publish`, the gate notes) finished green:
+seven builds, seven `test` jobs, `pack tarballs`, seven `install` jobs and
+`publish` skipped. `test darwin-x64` needed one rerun for a second
+pre-existing timing flake, `multi-isolate` AC-2 SIGTERM drain ending in
+`ECONNRESET`; it passed on the rerun. Both flakes are load-sensitive suites
+under the same macOS/hosted timing assumptions, not packaging paths.
