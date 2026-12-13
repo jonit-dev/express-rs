@@ -104,6 +104,46 @@ const forms = {
     false,
   ],
   cond: [(req, res) => (req.query.q ? res.json({ a: 1 }) : res.json({ a: 2 })), false],
+  // RX-25 Phase 2: if/else over comparisons, and every path replying with the same status and kind.
+  ifelse: [
+    (req, res) => {
+      if (req.params.id === '7') {
+        return res.json({ seven: true })
+      } else {
+        return res.json({ seven: false })
+      }
+    },
+    true,
+  ],
+  ifnoelse: [
+    (req, res) => {
+      const id = req.params.id
+      if (id !== '7') return res.json({ other: id })
+      return res.json({ seven: true })
+    },
+    true,
+  ],
+  ifnum: [
+    (req, res) => {
+      if (Date.now() > 0) return res.json({ low: true })
+      return res.json({ low: false })
+    },
+    true,
+  ],
+  ifsend: [
+    (req, res) => {
+      if (`${req.params.id}` === '7') return res.send('seven')
+      return res.send(`other ${req.params.id}`)
+    },
+    true,
+  ],
+  ifstatus: [
+    (req, res) => {
+      if (req.params.id === '7') return res.status(404).json({ found: false })
+      return res.json({ found: true })
+    },
+    false,
+  ],
 }
 let counter = 0
 const closure = (req, res) => res.json({ id: req.params.id, n: ++counter })
@@ -134,6 +174,7 @@ const lowered = new Set([
   'root',
 ])
 const ids = [
+  '7', // the branch every if/else shape takes: `=== '7'`
   '42',
   'a%20b',
   '%C3%A9',

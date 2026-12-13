@@ -11,6 +11,12 @@ const stats = () => (native ? [native.loweredCount(), native.loweredDeoptCount()
 function makeApp() {
   const app = express()
   app.get('/u/:id', (req, res) => res.json({ id: req.params.id, q: req.query.q }))
+  // `req.query.n` is a string, so `<` against a number is the one comparison the VM cannot model:
+  // it deopts per request and V8 answers with JS's string-to-number conversion.
+  app.get('/v/:id', (req, res) => {
+    if (req.query.n < 5) return res.json({ low: true, id: req.params.id })
+    return res.json({ low: false, id: req.params.id })
+  })
   return app
 }
 
@@ -25,6 +31,9 @@ const cases = [
   ['/u/%zz', 400, null, true],
   ['/u/%E0%A4%A?q=a', 400, null, true],
   ['/u/1?q=ok&x=%zz', 200, '{"id":"1","q":"ok"}', false], // an unread key never decodes,
+  ['/v/1?n=3', 200, '{"low":true,"id":"1"}', true], // string < number: V8 decides
+  ['/v/1?n=9', 200, '{"low":false,"id":"1"}', true],
+  ['/v/1', 200, '{"low":false,"id":"1"}', true], // undefined < 5 is false in JS
 ]
 
 for (const [path, status, body, deopt] of cases) {

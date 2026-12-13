@@ -530,6 +530,7 @@ mod tests {
   #[test]
   fn lowers_if_without_else() {
     let src = "(req, res) => { const id = req.params.id; if (id !== '7') return res.json({ other: id }); return res.json({ seven: true }) }";
+    // Forward jumps only: a reply jumps to the end, so the VM needs no step budget.
     let program = lower(src, &["id"]).expect("if without else lowers");
     let other = run(
       &program,
@@ -570,6 +571,21 @@ mod tests {
   }
 
   #[test]
+  #[test]
+  fn rejects_branch_shapes_it_cannot_keep() {
+    let bad = [
+      // A flat local slot would leak out of the branch.
+      "(req, res) => { if (req.query.q) { const a = 1; return res.json({ a }) } return res.json({ a: 0 }) }",
+      // The first statement replied on every path, so the second can never run.
+      "(req, res) => { if (req.query.q) return res.json({ a: 1 }); else return res.json({ a: 2 }); return res.json({ a: 3 }) }",
+      // An expression that is not a reply has an effect the IR does not model.
+      "(req, res) => { if (req.query.q) req.params.id; return res.json({ a: 1 }) }",
+    ];
+    for (src, _) in bad.iter().map(|s| (s, ())) {
+      assert!(lower(src, &["id"]).is_err(), "{src}");
+    }
+  }
+
   fn rejects_what_it_cannot_prove() {
     let bad = [
       "(req, res) => res.json({ n: ++hits })",
