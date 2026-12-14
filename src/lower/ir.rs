@@ -80,6 +80,9 @@ pub struct Program {
   pub locals: u8,
   pub status: u16,
   pub json: bool,
+  /// True when `express.json()` runs before this route: the parser may answer 400/413 itself, so the lowered
+  /// path only answers requests that cannot carry a body.
+  pub after_body: bool,
   /// Headers set with `res.set('<name>', '<value>')`, applied before the computed ones. Names the reply
   /// writer computes (`content-type`, `content-length`, `etag`, `x-powered-by`) are rejected at compile time,
   /// so nothing here can fight them.

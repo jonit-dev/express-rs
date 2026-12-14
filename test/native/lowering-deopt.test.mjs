@@ -109,6 +109,36 @@ for (const [label, headers, body, deopt] of headerCases) {
   })
 }
 
+test('AC-2: express.json() no longer blocks lowering, but a body always goes to V8', async () => {
+  // The parser answers 400/413 on its own, so a lowered route may only take a request that cannot carry a body.
+  const app = express()
+  app.use(express.json())
+  app.get('/p/:id', (req, res) => res.json({ id: req.params.id }))
+  const s = await start(app)
+  try {
+    const [hits0, , js0] = stats()
+    const got = await fetch(`${s.base}/p/7`)
+    assert.equal(await got.text(), '{"id":"7"}')
+    const [hits1, , js1] = stats()
+    if (native) {
+      assert.equal(hits1 - hits0, 1, 'lowered despite express.json()')
+      assert.equal(js1 - js0, 0, 'no JS call')
+    }
+    // A body means the parser runs, so every such request goes to V8: a valid one falls through to the 404 for
+    // a GET-only route, a malformed one gets body-parser's own 400.
+    const post = (body) =>
+      fetch(`${s.base}/p/7`, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+    const before = stats()[2]
+    assert.equal((await post('{"a":1}')).status, 404)
+    const malformed = await post('{"a":')
+    assert.equal(malformed.status, 400)
+    assert.match(malformed.headers.get('content-type') ?? '', /^text\/html/)
+    if (native) assert.equal(stats()[2] - before, 2, 'both body requests reached V8')
+  } finally {
+    await s.close()
+  }
+})
+
 test('AC-2: a deopt sends no byte before V8 answers (one response, one status line)', { skip: isExpress }, async () => {
   const s = await start(makeApp())
   try {

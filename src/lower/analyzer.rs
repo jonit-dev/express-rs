@@ -113,6 +113,7 @@ impl<'r> Compiler<'r> {
       locals: self.locals.len() as u8,
       status,
       json,
+      after_body: false,
       headers: self.headers,
     })
   }

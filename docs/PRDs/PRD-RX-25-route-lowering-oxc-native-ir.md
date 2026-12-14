@@ -109,6 +109,16 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
 - [x] Reply headers: `res.set('<name>', '<value>')` chained anywhere before the reply (`res.set(...).status(201).json(...)`, `res.status(201).set(...)`, in any order), recorded on `Program` and written before the computed ones. Names the reply writer owns reject the handler — the four computed ones and the framing/hop-by-hop set; see the header rules below for why. Evidence 2026-12-13: `reply_headers_ride_the_program` in `src/lower/analyzer.rs`; `setheader`, `setstatus` (status and setters in either order) and `setdup` (last call wins) lowered, `setbanned` and `setframing` still in V8; lowering suites 57 of 57, compat 1261/1261, `npm run check` exit 0.
 - [ ] `req.body` over the native `express.json()` layer, and `res.type` (needs the `mime.contentType` table). proof: the same two suites plus `node scripts/compat-report.mjs`.
 
+- [x] `express.json()` no longer blocks lowering. The native body layer is tagged in the layer spec
+  (`body: true`) and treated as transparent for routing, but every later route is marked `after_body`: it only
+  answers a request that certainly carries no body (`content-length` absent or `0`, no `transfer-encoding`),
+  because the parser owns its own 400/413 and a lowered answer would skip them. Measured before/after: a GET on a
+  route mounted after `app.use(express.json())` went from `loweredHits 0` to `1`, and a POST with a body still
+  reaches V8 (`{"a":1}` → Express's 404, malformed → body-parser's 400). Evidence 2026-12-13: unit test
+  `a_body_layer_is_transparent_but_marks_the_routes_after_it`, integration test in
+  `test/native/lowering-deopt.test.mjs`, `npm run check` exit 0. This matters because until now any app with
+  `express.json()` mounted lowered **nothing** — the first middleware broke the lowering walk.
+
   **`req.body` design (scoped 2026-12-13, not started).** The lowered answer runs before any body is read
   (`Native::answer_inline` is consulted ahead of `take_small_body`/`take_body` in both lanes), so a body read has
   to be answered in a second phase, after the body is buffered:

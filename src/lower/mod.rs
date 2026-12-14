@@ -54,6 +54,9 @@ pub struct LayerSpec {
   pub methods: Vec<String>,
   /// `handler.toString()` when the route has exactly one plain function handler.
   pub source: Option<String>,
+  /// True for the native `express.json()` layer mounted at '/': it sets `req.body` for every later layer.
+  #[napi(ts_type = "boolean | undefined")]
+  pub body: Option<bool>,
 }
 
 #[napi(object)]
@@ -97,6 +100,18 @@ struct Trie {
   lit: HashMap<Box<str>, Trie>,
   param: Option<Box<Trie>>,
   route: Option<usize>,
+}
+
+/// The request may carry a body: the parser would run and could answer before the route. `content-length: 0`
+/// and no transfer coding is the only shape that is certainly empty.
+fn may_carry_body(parts: &hyper::http::request::Parts) -> bool {
+  let h = &parts.headers;
+  if h.contains_key(header::TRANSFER_ENCODING) {
+    return true;
+  }
+  h.get(header::CONTENT_LENGTH)
+    .and_then(|v| v.to_str().ok())
+    .is_some_and(|v| v.trim() != "0")
 }
 
 /// The only verbs a lowered route may use: methods whose request Express reads no body for unless a parser asks.
@@ -205,17 +220,23 @@ impl Lowered {
     }
     // ponytail: O(layers^2) overlap scan (about a millisecond at 1,000 routes); index by first segment if apps grow past 10,000.
     let mut earlier: Vec<Earlier> = Vec::new();
+    let mut body = false;
     for layer in &spec.layers {
+      if layer.body == Some(true) {
+        // The parser answers 400/413 on its own, so a later route may only answer a request with no body.
+        body = true;
+        continue;
+      }
       let Some(prior) = Earlier::from(layer) else {
         break; // an opaque layer could answer or change any later request
       };
-      table.try_lower(layer, &earlier);
+      table.try_lower(layer, &earlier, body);
       earlier.push(prior);
     }
     table
   }
 
-  fn try_lower(&mut self, layer: &LayerSpec, earlier: &[Earlier]) {
+  fn try_lower(&mut self, layer: &LayerSpec, earlier: &[Earlier], after_body: bool) {
     let (Some(path), Some(source), [only]) = (&layer.path, &layer.source, &layer.methods[..]) else {
       return;
     };
@@ -228,9 +249,10 @@ impl Lowered {
     if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
       return;
     }
-    let Ok(program) = analyzer::lower(source, &names) else {
+    let Ok(mut program) = analyzer::lower(source, &names) else {
       return;
     };
+    program.after_body = after_body;
     self.routes.push(Route { program });
     let idx = self.routes.len() - 1;
     let pos = match self.tries.iter().position(|(m, _)| *m == method) {
@@ -257,6 +279,10 @@ impl Lowered {
       return None;
     }
     let (idx, raw) = trie.find(parts.uri.path(), self.sensitive)?;
+    // A body the parser could reject has to reach V8, which owns body-parser's 400/413.
+    if self.routes[idx].program.after_body && may_carry_body(parts) {
+      return None;
+    }
     let reply = self.run(idx, &raw, parts);
     match &reply {
       Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
@@ -412,6 +438,7 @@ mod tests {
       path: Some(path.into()),
       methods: methods.iter().map(|m| (*m).into()).collect(),
       source: source.map(Into::into),
+      body: None,
     }
   }
 
@@ -451,6 +478,7 @@ mod tests {
       path: None,
       methods: vec![],
       source: None,
+      body: None,
     };
     let t = table(vec![
       layer("/a/:id", &["get"], Some(H)),
@@ -458,6 +486,27 @@ mod tests {
       layer("/b/:id", &["get"], Some(H)),
     ]);
     assert_eq!(t.len(), 1);
+  }
+
+  #[test]
+  fn a_body_layer_is_transparent_but_marks_the_routes_after_it() {
+    let json = LayerSpec {
+      path: None,
+      methods: vec![],
+      source: None,
+      body: Some(true),
+    };
+    let t = table(vec![
+      layer("/a/:id", &["get"], Some(H)),
+      json,
+      layer("/b/:id", &["get"], Some(H)),
+    ]);
+    assert_eq!(t.len(), 2, "express.json() does not block a later route");
+    assert!(!t.routes[0].program.after_body);
+    assert!(
+      t.routes[1].program.after_body,
+      "the later route must defer a body to V8"
+    );
   }
 
   #[test]

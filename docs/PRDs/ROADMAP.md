@@ -81,7 +81,9 @@ work that stays in order is measurement, not code:
 without `else`), strict comparisons and a reply on every path, compiled to a jump IR; a
 path that reaches the end without a value deopts to V8, and every path must agree on the
 reply's status and kind, and request headers (`req.get`, `req.headers.x`) are readable.
-Reply headers (`res.set`) land too; `res.type` and `req.body` are the rest of Phase 2.
+Reply headers (`res.set`) land too, and `express.json()` no longer blocks lowering: the native body layer is
+transparent for routing, and a route after it answers only requests that certainly carry no body (a body stays
+with V8, which owns body-parser's 400/413). `res.type` and reading `req.body` are the rest of Phase 2.
 
 Open framework item found while gating RX-25 (not a lowering bug): a handler that sets
 `transfer-encoding` itself sends no reply at all — the reply writer emits `content-length` beside it, so the
