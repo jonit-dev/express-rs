@@ -49,7 +49,9 @@ const shapes = [
   ['header', "res.json({ h: req.headers['x-a'] })", true], // RX-25 Phase 2: headers now lower
   ['spread', 'res.json({ ...req.query })', false],
   ['cookie', "res.cookie('a', 'b').json({})", false],
-  ['setheader', "res.set('x-a', 'b').json({})", false],
+  ['setheader', "res.set('x-a', 'b').json({})", true], // RX-25 Phase 2: reply headers ride the Program
+  ['setstatus', "res.set('x-a', 'b').status(201).json({ ok: true })", true],
+  ['setbanned', "res.set('Content-Type', 'text/plain').json({})", false],
   ['badparam', 'res.json({ x: req.params.other })', false],
   ['jsonp', 'res.jsonp({ a: 1 })', false],
 ]
@@ -228,7 +230,16 @@ function call(base, method, path, headers = {}) {
   const { hostname, port } = new URL(base)
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { hostname, port, method, path, agent: false, headers: { connection: 'close', ...headers } },
+      // A server that never answers must fail here, not stall the suite.
+      {
+        hostname,
+        port,
+        method,
+        path,
+        agent: false,
+        timeout: 5000,
+        headers: { connection: 'close', ...headers },
+      },
       (res) => {
         const chunks = []
         res.on('data', (c) => chunks.push(c))
@@ -237,6 +248,7 @@ function call(base, method, path, headers = {}) {
         )
       },
     )
+    req.on('timeout', () => req.destroy(new Error(`no answer: ${method} ${path} (${base})`)))
     req.on('error', reject)
     req.end()
   })

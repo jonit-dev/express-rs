@@ -81,7 +81,7 @@ work that stays in order is measurement, not code:
 without `else`), strict comparisons and a reply on every path, compiled to a jump IR; a
 path that reaches the end without a value deopts to V8, and every path must agree on the
 reply's status and kind, and request headers (`req.get`, `req.headers.x`) are readable.
-Reply headers (`res.set`/`res.type`) and `req.body` are the rest of Phase 2.
+Reply headers (`res.set`) land too; `res.type` and `req.body` are the rest of Phase 2.
 
 **RX-24 · 2026-12-13.** Closed. The `MODE=ws` harness and `bench/go-ws`
 (`gorilla/websocket`, pinned) held 100,000 idle WebSockets on both targets for

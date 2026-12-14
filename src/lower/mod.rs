@@ -21,6 +21,7 @@ use std::{
 use http_body_util::Full;
 use hyper::{
   body::Bytes,
+  header::HeaderName,
   header::{self, HeaderValue},
   http::request::Parts,
   Method, Response, StatusCode,
@@ -261,7 +262,7 @@ impl Lowered {
       Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
       None => LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed),
     };
-    Some(self.respond(reply?, powered_by))
+    Some(self.respond(&self.routes[idx].program.headers, reply?, powered_by))
   }
 
   fn run(&self, idx: usize, raw: &[&str], parts: &Parts) -> Option<(u16, bool, Vec<u8>)> {
@@ -272,7 +273,14 @@ impl Lowered {
     if query.is_some_and(|q| !q.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'#')) {
       return None;
     }
-    let value = vm::run(program, &vm::Input { params: &params, query, headers: &parts.headers })?;
+    let value = vm::run(
+      program,
+      &vm::Input {
+        params: &params,
+        query,
+        headers: &parts.headers,
+      },
+    )?;
     let mut body = Vec::with_capacity(128);
     if program.json {
       vm::json(&value, &mut body)?;
@@ -283,10 +291,20 @@ impl Lowered {
     Some((program.status, program.json, body))
   }
 
-  fn respond(&self, (status, json, body): (u16, bool, Vec<u8>), powered_by: bool) -> Response<Full<Bytes>> {
+  fn respond(
+    &self,
+    headers: &[(Box<str>, Box<str>)],
+    (status, json, body): (u16, bool, Vec<u8>),
+    powered_by: bool,
+  ) -> Response<Full<Bytes>> {
     let mut res = Response::new(Full::new(Bytes::new()));
     *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
     let h = res.headers_mut();
+    for (name, value) in headers {
+      if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) {
+        h.insert(name, value);
+      }
+    }
     if powered_by {
       h.insert("x-powered-by", HeaderValue::from_static("Express"));
     }

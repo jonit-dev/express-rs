@@ -10,6 +10,7 @@
 //! identifier (a closure variable, a global, `this`, `arguments`) is a free variable and rejects the handler.
 pub(crate) mod json;
 
+use hyper::header::{HeaderName, HeaderValue};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
   Argument, ArrayExpressionElement, ArrowFunctionBody, BinaryOperator, BindingPattern, CallExpression, Expression,
@@ -17,7 +18,6 @@ use oxc_ast::ast::{
   UnaryOperator, VariableDeclarationKind,
 };
 use oxc_parser::{ParseOptions, Parser};
-use hyper::header::HeaderName;
 use oxc_span::SourceType;
 
 use super::{
@@ -80,6 +80,7 @@ struct Compiler<'r> {
   ops: Vec<Op>,
   /// The reply, once the final `res.json` / `res.send` call is compiled.
   reply: Option<(u16, bool)>,
+  headers: Vec<(Box<str>, Box<str>)>,
 }
 
 impl<'r> Compiler<'r> {
@@ -93,6 +94,7 @@ impl<'r> Compiler<'r> {
       locals: Vec::new(),
       ops: Vec::new(),
       reply: None,
+      headers: Vec::new(),
     }
   }
 
@@ -111,6 +113,7 @@ impl<'r> Compiler<'r> {
       locals: self.locals.len() as u8,
       status,
       json,
+      headers: self.headers,
     })
   }
 
@@ -244,7 +247,14 @@ impl<'r> Compiler<'r> {
       "send" => false,
       _ => return Err("reply is not res.json or res.send"),
     };
-    let status = self.status_of(object)?;
+    let (base, status, setters) = reply_chain(object)?;
+    if !self.is_ident(base, &self.res) {
+      return Err("reply is not on res");
+    }
+    let status = status.unwrap_or(200);
+    for (name, value) in setters {
+      self.add_header(name, value)?;
+    }
     let [arg] = &call.arguments[..] else {
       return Err("reply takes one argument");
     };
@@ -280,21 +290,21 @@ impl<'r> Compiler<'r> {
     Ok(())
   }
 
-  fn status_of(&self, object: &Expression) -> Res<u16> {
-    if self.is_ident(object, &self.res) {
-      return Ok(200);
+  fn add_header(&mut self, name: &str, value: &str) -> Res {
+    let lower = name.to_ascii_lowercase();
+    // The reply writer computes these, and `res.set` on them also has mime/charset rules the IR does not model.
+    if matches!(
+      lower.as_str(),
+      "content-type" | "content-length" | "etag" | "x-powered-by"
+    ) {
+      return Err("reply header is computed by the framework");
     }
-    let Expression::CallExpression(call) = object else {
-      return Err("reply is not on res");
-    };
-    let (target, method) = static_member(&call.callee).ok_or("reply is not on res")?;
-    if method != "status" || !self.is_ident(target, &self.res) {
-      return Err("reply is not on res");
+    HeaderName::from_bytes(lower.as_bytes()).map_err(|_| "header name is not valid")?;
+    if HeaderValue::from_str(value).is_err() {
+      return Err("header value is not valid");
     }
-    let [Argument::NumericLiteral(n)] = &call.arguments[..] else {
-      return Err("status is not a number literal");
-    };
-    status_code(n.value)
+    self.headers.push((lower.into(), value.into()));
+    Ok(())
   }
 
   fn is_ident(&self, e: &Expression, name: &str) -> bool {
@@ -476,6 +486,45 @@ impl<'r> Compiler<'r> {
   }
 }
 
+/// `res`, the status if the chain set one, and the headers it collected.
+type Chain<'a, 'e> = (&'e Expression<'a>, Option<u16>, Vec<(&'a str, &'a str)>);
+
+/// Walks the chain in front of a reply — `res.status(201).set('a', 'b')` in either order — and returns the
+/// leftmost expression (which must be `res`), the status if one was set, and the headers it collected.
+pub(super) fn reply_chain<'a, 'e>(object: &'e Expression<'a>) -> Res<Chain<'a, 'e>> {
+  let mut setters = Vec::new();
+  let mut status = None;
+  let mut current: &'e Expression<'a> = object;
+  while let Expression::CallExpression(call) = current {
+    let Some((inner, method)) = static_member(&call.callee) else {
+      break;
+    };
+    if call.optional {
+      return Err("optional call in a reply chain");
+    }
+    match method {
+      "set" => {
+        let [Argument::StringLiteral(name), Argument::StringLiteral(value)] = &call.arguments[..] else {
+          return Err("res.set takes two string literals");
+        };
+        if name.lone_surrogates || value.lone_surrogates {
+          return Err("lone surrogate");
+        }
+        setters.push((name.value.as_str(), value.value.as_str()));
+      }
+      "status" if status.is_none() => {
+        let [Argument::NumericLiteral(n)] = &call.arguments[..] else {
+          return Err("status is not a number literal");
+        };
+        status = Some(status_code(n.value)?);
+      }
+      _ => break,
+    }
+    current = inner;
+  }
+  Ok((current, status, setters))
+}
+
 /// Names the IR reads as globals: a binding with one of them would change what the handler means.
 fn reserved(name: &str) -> bool {
   matches!(name, "undefined" | "Date" | "Math")
@@ -537,11 +586,30 @@ mod tests {
   }
 
   #[test]
+  fn reply_headers_ride_the_program() {
+    let src = "(req, res) => res.set('X-A', 'b').status(201).json({ ok: true })";
+    let program = lower(src, &[]).expect("chained res.set lowers");
+    assert_eq!(program.status, 201);
+    assert_eq!(program.headers, vec![(Box::from("x-a"), Box::from("b"))]);
+    // Names the reply writer computes, and anything it cannot read now, keep the handler in V8.
+    for bad in [
+      "(req, res) => res.set('Content-Type', 'text/plain').json({})",
+      "(req, res) => res.set('content-length', '1').json({})",
+      "(req, res) => res.set(name, 'b').json({})",
+    ] {
+      assert!(lower(bad, &[]).is_err(), "{bad}");
+    }
+  }
+
+  #[test]
   fn reads_request_headers() {
     let src = "(req, res) => res.json({ c: req.get('Connection'), m: req.get('x-absent') })";
     let program = lower(src, &["id"]).expect("header read lowers");
     let mut headers = hyper::HeaderMap::new();
-    headers.insert(hyper::header::CONNECTION, hyper::header::HeaderValue::from_static("close"));
+    headers.insert(
+      hyper::header::CONNECTION,
+      hyper::header::HeaderValue::from_static("close"),
+    );
     let value = run(
       &program,
       &Input {
