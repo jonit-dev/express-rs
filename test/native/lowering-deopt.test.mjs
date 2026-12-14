@@ -38,6 +38,20 @@ function raw(base, path, headers) {
   })
 }
 
+/// True when one request to `handler` is answered by the IR.
+async function loweredOnce(handler, method) {
+  const app = express()
+  app[method]('/c/:id', handler)
+  const s = await start(app)
+  try {
+    const [hits0] = stats()
+    await fetch(`${s.base}/c/1`).then((r) => r.text())
+    return stats()[0] - hits0 > 0
+  } finally {
+    await s.close()
+  }
+}
+
 // [case, request headers, expected body, deopts to V8?]
 const headerCases = [
   ['plain value', { 'x-a': 'v1' }, '{"v":"v1"}', false],
@@ -194,27 +208,30 @@ test('AC-2: a handler that reads req.body answers in Rust once the parser buffer
 test('AC-2: req.body and req.headers stay in V8 for prototype names and non-lowercase keys', async () => {
   // `req.body` and `req.headers` are ordinary objects: their prototype answers names the IR would call undefined,
   // and Node lower-cases every header key, so a mixed-case key is undefined in Express.
+  // Header shapes run as a GET with no body and no body parser, so nothing else can explain the miss.
   for (const handler of [
-    (req, res) => res.json({ c: req.body.constructor }),
     (req, res) => res.json({ c: req.headers.constructor }),
     (req, res) => res.json({ v: req.headers['X-A'] }),
+    (req, res) => res.json({ v: req.headers['x-a'], c: req.headers.constructor }),
   ]) {
-    const app = express()
-    app.use(express.json())
-    app.post('/c/:id', handler)
-    const s = await start(app)
-    try {
-      const [hits0] = stats()
-      const r = await fetch(`${s.base}/c/1`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{"a":1}',
-      })
-      await r.text()
-      if (native) assert.equal(stats()[0] - hits0, 0, `should stay in V8: ${handler}`)
-    } finally {
-      await s.close()
-    }
+    assert.equal(await loweredOnce(handler, 'get'), false, `should stay in V8: ${handler}`)
+  }
+  // A body read needs the JSON parser: with only express.urlencoded() it stays in V8.
+  const urlencoded = express()
+  urlencoded.use(express.urlencoded())
+  urlencoded.post('/c/:id', (req, res) => res.json({ a: req.body.a }))
+  const s = await start(urlencoded)
+  try {
+    const [hits0] = stats()
+    const r = await fetch(`${s.base}/c/1`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'a=1',
+    })
+    assert.equal(r.status, 200)
+    if (native) assert.equal(stats()[0] - hits0, 0, 'no JSON parser: not lowered')
+  } finally {
+    await s.close()
   }
 })
 
