@@ -1,6 +1,6 @@
 # PRD-RX-25 — Selective Route Lowering: Oxc Analyzer & Native Rust IR (Tier 0b)
 
-**Status:** IN PROGRESS (Phase 1 merged, review PROCEED in `.afk/review-rx25-final2.txt`; Phase 2 done 2026-12-13: `if`/`else`, request and reply headers, `req.body` fields and `res.type` landed; Phase 3 next)
+**Status:** IN PROGRESS (Phase 1 merged, review PROCEED in `.afk/review-rx25-final2.txt`; Phase 2 done 2026-12-13, gate PROCEED on `06e8194`: `if`/`else`, request and reply headers, `req.body` fields and `res.type`; Phase 3 in progress: per-path replies and the `validate-shape` bench landed, Go measurement next)
 **Priority:** P3 — Wave 7 post-launch epic ([EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)); targets beating Go `net/http` CPU-per-request on simple-to-medium JS routes without touching user code. Does not block Waves 1–6 or RX-05.
 **Complexity:** 9 (HIGH) — 6–10 files (+2), new compiler/IR module (+2), JS-semantics soundness and pre-commit `DEOPT` state across Rust and V8 (+2), new pinned crates (`oxc_parser`, `serde_json` or `sonic-rs`) (+1), Go `net/http` benchmark across a build boundary (+1), Express compat regression risk (+1); risk override: semantic-correctness boundary, because a miscompiled route silently serves wrong HTTP responses.
 **Owner:** Agent
@@ -127,7 +127,9 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
   the end of `test/native/lowering-parity.test.mjs` (each fails with its fix removed); lowering suites 62 of 62 on
   express-rs and 48 of 48 with `TARGET=express`, compat 1261/1261. Not changed: header order still differs
   (`res.set` headers come before `x-powered-by` and `content-type`); the parity test compares headers by name, and
-  this predates `res.type`.
+  this predates `res.type`. Re-review of `06e8194`: PROCEED. Two non-blocking gaps it named: `mime.charset` is not
+  checked (only a patch returning extra parameters would show), and a `mime.contentType` replaced before express-rs
+  loads passes the identity check — the same known limit as `Math.random`.
 
 - [x] `express.json()` no longer blocks lowering. The native body layer is tagged in the layer spec
   (`body: true`) and treated as transparent for routing, but every later route is marked `after_body`: it only
@@ -183,7 +185,21 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
 - [x] Differential parity, zero V8 calls, pre-commit `DEOPT`, and `1259/1261` compat pass. proof: `node --test test/native/lowering-parity.test.mjs test/native/lowering-deopt.test.mjs && node scripts/compat-report.mjs` — covers AC-1, AC-2, AC-3. Evidence 2026-12-13: 60 of 60 against real express@5, compat 1261/1261 (debug build).
 
 #### Phase 3: Go `net/http` benchmark & RX-26 go/no-go profile
-**Status:** NOT STARTED
+**Status:** IN PROGRESS (2026-12-13: per-path replies and the `validate-shape` workload landed; measurement next)
 **Files:** `bench/go-http/go.mod`, `bench/go-http/main.go`, `bench/workloads.sh`, `bench/workloads-app.mjs`, `docs/performance-log.md`, `docs/PRDs/PRD-RX-25-route-lowering-oxc-native-ir.md`
 **Implementation:** Add pinned Go baseline and `validate-shape` route, record equal-core RPS/p99/CPU µs/req, profile IR dispatch share (`bench/profile-top.mjs`), measure cdylib size delta, and run `npm run check`.
+- [x] Per-path reply shapes, so a handler that answers 401, 400 or 200 on different branches lowers. Each path ends in
+  `Op::Reply(n)` naming its own entry in `Program::replies` (status, `json`/`send`, `res.set` headers, `res.type`),
+  replacing the patched end-jump and the rule that every path agree. Equal shapes share an entry. Evidence 2026-12-13:
+  `each_path_keeps_its_own_reply` (Rust); `ifstatus`, `ifheader` and `iftype` flipped from "stays in V8" to lowered
+  with Express parity; the bench's `validate-shape` handler answers its four paths (200, 401, 400, 400) lowered —
+  `loweredCount` 4, deopts 0 — byte-identical to Express; lowering suites 62/62 (48/48 `TARGET=express`), compat
+  1261/1261, `npm run check` exit 0. Also fixed while there: `rejects_what_it_cannot_prove` had lost its `#[test]`
+  (a duplicate attribute sat on the test above it) and had never run since Phase 1; its `req.headers.a` case was stale
+  after Phase 2 and is removed.
+- [x] `validate-shape` workload: `bench/workloads-app.mjs` (express-rs, Express, fulmine), `bench/go-workloads`
+  (`POST /validate`, same checks, `encoding/json`), a single-process row and an `equal-core-validate` row in
+  `bench/workloads.sh`, and the dashboard's worker rows. Reuses the pinned `bench/go-workloads` module instead of a new
+  `bench/go-http`. `bench/workloads.sh` now records server CPU per request (utime + stime of the server's session over
+  the timed run, divided by answered requests) as `cpuUsPerReq` in every record and prints it per row.
 - [ ] Go baseline measured, RX-26 go/no-go profile and binary size recorded, and full check green. proof: `npm run bench -- hello json-post validate-shape && npm run check` — covers AC-4, AC-5.

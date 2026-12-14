@@ -151,27 +151,27 @@ const forms = {
   header: [(req, res) => res.json({ c: req.get('Connection'), m: req.get('x-absent') }), true],
   headerdot: [(req, res) => res.json({ c: req.headers.connection, m: req.headers['x-absent'] }), true],
   setcookie: [(req, res) => res.json({ c: req.get('set-cookie') }), false],
-  // Every path must agree on its reply headers: Express sends a res.set header only on its own branch.
+  // RX-25 Phase 3: each path ends with its own reply shape. Express sends a res.set header only on its own branch.
   ifheader: [
     (req, res) => {
       if (req.params.id === '7') return res.set('x-a', 'b').json({ seven: true })
       return res.json({ seven: false })
     },
-    false,
+    true,
   ],
   iftype: [
     (req, res) => {
       if (req.params.id === '7') return res.type('txt').send('seven')
       return res.send('other')
     },
-    false,
+    true,
   ],
   ifstatus: [
     (req, res) => {
       if (req.params.id === '7') return res.status(404).json({ found: false })
       return res.json({ found: true })
     },
-    false,
+    true,
   ],
 }
 let counter = 0

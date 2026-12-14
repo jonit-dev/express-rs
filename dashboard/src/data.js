@@ -121,6 +121,7 @@ export function workerRows(run) {
   return [
     { key: 'equal-core', name: 'json-post', eq: run?.equalCore },
     { key: 'equal-core-hello', name: 'hello', eq: run?.equalCoreHello },
+    { key: 'equal-core-validate', name: 'validate-shape', eq: run?.equalCoreValidate },
     { key: 'equal-core-realistic-stack', name: 'realistic-stack', eq: run?.equalCoreStack },
     { key: 'equal-core-stack-opt-in', name: 'stack-opt-in', eq: run?.equalCoreAdapters },
     { key: 'equal-core-stack-snapshot', name: 'stack-snapshot', eq: run?.equalCoreSnapshot },

@@ -28,7 +28,7 @@ use hyper::{
 };
 use napi_derive::napi;
 
-use self::ir::{Program, Value};
+use self::ir::{Program, Reply, Value};
 
 /// Requests a lowered route answered (test and benchmark probe).
 pub(crate) static LOWERED_HITS: AtomicU64 = AtomicU64::new(0);
@@ -293,7 +293,8 @@ impl Lowered {
       Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
       None => LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed),
     };
-    Some(self.respond(&self.routes[idx].program, reply?, powered_by))
+    let (reply, body) = reply?;
+    Some(self.respond(reply, body, powered_by))
   }
 
   /// Answers a handler that reads `req.body`, after the JSON parser buffered the body. A body the parser rejects,
@@ -316,7 +317,8 @@ impl Lowered {
       Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
       None => LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed),
     };
-    Some(self.respond(&self.routes[idx].program, reply?, powered_by))
+    let (reply, body) = reply?;
+    Some(self.respond(reply, body, powered_by))
   }
 
   fn run(
@@ -325,7 +327,7 @@ impl Lowered {
     raw: &[&str],
     parts: &Parts,
     body: Option<&serde_json::Map<String, serde_json::Value>>,
-  ) -> Option<(u16, bool, Vec<u8>)> {
+  ) -> Option<(&Reply, Vec<u8>)> {
     let program = &self.routes[idx].program;
     // Express decodes every param before the handler runs, used or not: a bad escape is its 400.
     let params: Vec<Cow<str>> = raw.iter().map(|p| vm::decode(p)).collect::<Option<_>>()?;
@@ -333,7 +335,7 @@ impl Lowered {
     if query.is_some_and(|q| !q.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'#')) {
       return None;
     }
-    let value = vm::run(
+    let (value, n) = vm::run(
       program,
       &vm::Input {
         params: &params,
@@ -342,26 +344,22 @@ impl Lowered {
         body,
       },
     )?;
+    let reply = program.replies.get(n as usize)?;
     let mut body = Vec::with_capacity(128);
-    if program.json {
+    if reply.json {
       vm::json(&value, &mut body)?;
     } else {
       let Value::Str(s) = value else { return None };
       body.extend_from_slice(s.as_bytes());
     }
-    Some((program.status, program.json, body))
+    Some((reply, body))
   }
 
-  fn respond(
-    &self,
-    program: &Program,
-    (status, json, body): (u16, bool, Vec<u8>),
-    powered_by: bool,
-  ) -> Response<Full<Bytes>> {
+  fn respond(&self, reply: &Reply, body: Vec<u8>, powered_by: bool) -> Response<Full<Bytes>> {
     let mut res = Response::new(Full::new(Bytes::new()));
-    *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+    *res.status_mut() = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK);
     let h = res.headers_mut();
-    for (name, value) in &program.headers {
+    for (name, value) in &reply.headers {
       if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) {
         h.insert(name, value);
       }
@@ -369,9 +367,9 @@ impl Lowered {
     if powered_by {
       h.insert("x-powered-by", HeaderValue::from_static("Express"));
     }
-    let content_type = match &program.content_type {
+    let content_type = match &reply.content_type {
       Some(t) => t.clone(),
-      None if json => HeaderValue::from_static("application/json; charset=utf-8"),
+      None if reply.json => HeaderValue::from_static("application/json; charset=utf-8"),
       None => HeaderValue::from_static("text/html; charset=utf-8"),
     };
     h.insert(header::CONTENT_TYPE, content_type);

@@ -19,7 +19,8 @@ pub struct Input<'a> {
 /// More pairs than this and `querystring.parse` may drop keys (maxKeys 1000): V8 decides.
 const MAX_QUERY_PAIRS: usize = 1000;
 
-pub fn run(program: &Program, input: &Input) -> Option<Value> {
+/// Runs one path to its `Op::Reply`: the body value and the index of its reply shape.
+pub fn run(program: &Program, input: &Input) -> Option<(Value, u8)> {
   let mut stack: Vec<Value> = Vec::with_capacity(8);
   let mut locals = vec![Value::Undefined; program.locals as usize];
   let mut pc = 0usize;
@@ -27,16 +28,19 @@ pub fn run(program: &Program, input: &Input) -> Option<Value> {
     pc = match step(op, input, &mut stack, &mut locals)? {
       Flow::Next => pc + 1,
       Flow::At(target) => target,
+      // A reply with anything but exactly one value on the stack is not one the analyzer built: let V8 answer.
+      Flow::Reply(n) => return Some((stack.pop()?, n)).filter(|_| stack.is_empty()),
     };
   }
-  // A path that ends without exactly one value never replied: let V8 answer it.
-  Some(stack.pop()?).filter(|_| stack.is_empty())
+  // A path that ends without a reply never answered: let V8 answer it.
+  None
 }
 
-/// Where the next op is: the one after this, or a jump target.
+/// Where the next op is: the one after this, a jump target, or the end of the path.
 enum Flow {
   Next,
   At(usize),
+  Reply(u8),
 }
 
 fn step(op: &Op, input: &Input, stack: &mut Vec<Value>, locals: &mut [Value]) -> Option<Flow> {
@@ -98,6 +102,7 @@ fn step(op: &Op, input: &Input, stack: &mut Vec<Value>, locals: &mut [Value]) ->
       }
     }
     Op::Jump(target) => return Some(Flow::At(*target as usize)),
+    Op::Reply(n) => return Some(Flow::Reply(*n)),
   }
   Some(Flow::Next)
 }

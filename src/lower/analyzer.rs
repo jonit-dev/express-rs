@@ -21,14 +21,12 @@ use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
 
 use super::{
-  ir::{Op, Program, Value},
+  ir::{Op, Program, Reply, Value},
   vm,
 };
 
 pub type Reject = &'static str;
 
-/// Target of a jump whose destination is patched in `Compiler::finish`.
-const END: u32 = u32::MAX;
 type Res<T = ()> = Result<T, Reject>;
 
 /// Compiles `src` (the text of `handler.toString()`), for a route whose pattern names `route_params`. Test-only:
@@ -86,8 +84,8 @@ struct Compiler<'r> {
   res: String,
   locals: Vec<String>,
   ops: Vec<Op>,
-  /// The reply, once the final `res.json` / `res.send` call is compiled.
-  reply: Option<Reply>,
+  /// The reply shapes compiled so far; each `Op::Reply` names one by index.
+  replies: Vec<Reply>,
   /// Set when a `req.body` read compiles: the reply needs the buffered body, so it cannot answer early.
   needs_body: bool,
   /// A JSON body parser runs before this handler, so `req.body` reads are sound.
@@ -104,31 +102,22 @@ impl<'r> Compiler<'r> {
       res: String::new(),
       locals: Vec::new(),
       ops: Vec::new(),
-      reply: None,
+      replies: Vec::new(),
       needs_body: false,
       body: false,
     }
   }
 
-  fn finish(mut self) -> Res<Program> {
-    let (status, json, headers, content_type) = self.reply.take().ok_or("no res.json or res.send reply")?;
-    // A reply ends its path: the value is on the stack and the rest of the program is skipped. The target is
-    // only known once every branch is compiled, so the sentinel is patched here.
-    let end = self.ops.len() as u32;
-    for op in &mut self.ops {
-      if matches!(op, Op::Jump(END)) {
-        *op = Op::Jump(end);
-      }
+  fn finish(self) -> Res<Program> {
+    if self.replies.is_empty() {
+      return Err("no res.json or res.send reply");
     }
     Ok(Program {
       ops: self.ops,
       locals: self.locals.len() as u8,
-      status,
-      json,
+      replies: self.replies,
       needs_body: self.needs_body,
       after_body: false,
-      headers,
-      content_type,
     })
   }
 
@@ -273,19 +262,28 @@ impl<'r> Compiler<'r> {
       .rev()
       .map(|(n, v)| reply_header(n, v))
       .collect::<Res<Vec<_>>>()?;
-    let reply = (status, json, headers, mime);
+    let reply = Reply {
+      status,
+      json,
+      headers,
+      content_type: mime,
+    };
     let [arg] = &call.arguments[..] else {
       return Err("reply takes one argument");
     };
     self.expr(arg_expression(arg)?)?;
+    // Each path ends with its own shape, so a header set on one branch is sent on that branch only, as in Express.
+    let n = match self.replies.iter().position(|r| *r == reply) {
+      Some(n) => n,
+      None => {
+        self.replies.push(reply);
+        self.replies.len() - 1
+      }
+    };
     // Leave the path here: a later statement belongs to the paths that did not reply.
-    self.ops.push(Op::Jump(END));
-    // One `Program` carries one reply shape, so every path has to agree on status, kind and headers: Express sends
-    // a `res.set` header only on the path that called it.
-    match &self.reply {
-      Some(previous) if *previous != reply => return Err("replies differ in status, kind or headers"),
-      _ => self.reply = Some(reply),
-    }
+    self
+      .ops
+      .push(Op::Reply(u8::try_from(n).map_err(|_| "too many reply shapes")?));
     Ok(())
   }
 
@@ -572,9 +570,6 @@ impl Compiler<'_> {
   }
 }
 
-/// The reply shape every path must agree on: status, `json` or `send`, `res.set` headers, `res.type` content type.
-type Reply = (u16, bool, Vec<(Box<str>, Box<str>)>, Option<HeaderValue>);
-
 /// `res`, the status if the chain set one, the headers it collected, and the content type of the last `res.type`.
 type Chain<'a, 'e> = (
   &'e Expression<'a>,
@@ -711,14 +706,15 @@ mod tests {
         body: None,
       },
     )
+    .map(|(value, _)| value)
   }
 
   #[test]
   fn reply_headers_ride_the_program() {
     let src = "(req, res) => res.set('X-A', 'b').status(201).json({ ok: true })";
     let program = lower(src, &[]).expect("chained res.set lowers");
-    assert_eq!(program.status, 201);
-    assert_eq!(program.headers, vec![(Box::from("x-a"), Box::from("b"))]);
+    assert_eq!(program.replies[0].status, 201);
+    assert_eq!(program.replies[0].headers, vec![(Box::from("x-a"), Box::from("b"))]);
     // Names the reply writer computes, and anything it cannot read now, keep the handler in V8.
     for bad in [
       "(req, res) => res.set('Content-Type', 'text/plain').json({})",
@@ -746,7 +742,7 @@ mod tests {
     ] {
       let program = lower(src, &[]).expect(src);
       assert_eq!(
-        program.content_type.as_ref().and_then(|v| v.to_str().ok()),
+        program.replies[0].content_type.as_ref().and_then(|v| v.to_str().ok()),
         Some(want),
         "{src}"
       );
@@ -763,15 +759,28 @@ mod tests {
   }
 
   #[test]
-  fn every_path_agrees_on_reply_headers() {
-    for bad in [
-      "(req, res) => { if (req.params.id === '7') return res.set('x-a', 'b').json({}); return res.json({}) }",
-      "(req, res) => { if (req.params.id === '7') return res.type('txt').send('a'); return res.send('b') }",
-    ] {
-      assert!(lower(bad, &["id"]).is_err(), "{bad}");
+  fn each_path_keeps_its_own_reply() {
+    let src = "(req, res) => { if (req.params.id === '7') return res.status(404).set('x-a', 'b').type('txt').send('seven'); return res.json({ id: req.params.id }) }";
+    let program = lower(src, &["id"]).expect("branches with different replies lower");
+    assert_eq!(program.replies.len(), 2);
+    for (id, status, header) in [("7", 404, true), ("8", 200, false)] {
+      let input = Input {
+        params: &[Cow::Borrowed(id)],
+        query: None,
+        headers: &hyper::HeaderMap::new(),
+        body: None,
+      };
+      let (_, n) = run(&program, &input).expect("replies");
+      let reply = &program.replies[n as usize];
+      assert_eq!(
+        (reply.status, !reply.headers.is_empty(), reply.json),
+        (status, header, !header),
+        "{id}"
+      );
     }
-    let same = "(req, res) => { if (req.params.id === '7') return res.set('x-a', 'b').json({}); return res.set('x-a', 'b').json({}) }";
-    assert!(lower(same, &["id"]).is_ok());
+    // Paths with the same shape share one entry.
+    let same = "(req, res) => { if (req.params.id === '7') return res.set('x-a', 'b').json({}); return res.set('x-a', 'b').json({ b: 1 }) }";
+    assert_eq!(lower(same, &["id"]).expect("lowers").replies.len(), 1);
   }
 
   #[test]
@@ -791,7 +800,8 @@ mod tests {
         body: Some(&body),
       },
     )
-    .expect("reads the fields");
+    .expect("reads the fields")
+    .0;
     let mut out = Vec::new();
     vm::json(&value, &mut out).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), r#"{"n":7,"s":"x"}"#);
@@ -827,7 +837,8 @@ mod tests {
         body: None,
       },
     )
-    .expect("reads the header");
+    .expect("reads the header")
+    .0;
     let mut out = Vec::new();
     vm::json(&value, &mut out).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), r#"{"c":"close"}"#);
@@ -849,7 +860,8 @@ mod tests {
         body: None,
       },
     )
-    .expect("seven replies");
+    .expect("seven replies")
+    .0;
     let other = run(
       &program,
       &Input {
@@ -859,7 +871,8 @@ mod tests {
         body: None,
       },
     )
-    .expect("other replies");
+    .expect("other replies")
+    .0;
     assert_ne!(seven, other);
   }
 
@@ -877,7 +890,8 @@ mod tests {
         body: None,
       },
     )
-    .expect("other replies");
+    .expect("other replies")
+    .0;
     let mut out = Vec::new();
     vm::json(&other, &mut out).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), r#"{"other":"42"}"#);
@@ -909,7 +923,6 @@ mod tests {
   }
 
   #[test]
-  #[test]
   fn rejects_branch_shapes_it_cannot_keep() {
     let bad = [
       // A flat local slot would leak out of the branch.
@@ -924,6 +937,7 @@ mod tests {
     }
   }
 
+  #[test]
   fn rejects_what_it_cannot_prove() {
     let bad = [
       "(req, res) => res.json({ n: ++hits })",
@@ -933,7 +947,6 @@ mod tests {
       "(req, res, next) => res.json({})",
       "(req, res) => { res.set('a', 'b'); res.json({}) }",
       "(req, res) => res.json({ x: req.params.nope })",
-      "(req, res) => res.json({ x: req.headers.a })",
       "(req, res) => res.json({ ...req.query })",
       "(req, res) => res.json({ 1: 1 })",
       "(req, res) => res.status(204).json({})",

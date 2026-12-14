@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # RX-13 positioning suite: express@5.3.0 vs express-rs vs fulmine.js vs Go net/http, one markdown table + bench/results/*.json.
 # Usage: bench/workloads.sh [workload ...]   (default: all)
-#   workloads: hello routes-1000 hello-pure routes-pure realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install equal-core
+#   workloads: hello routes-1000 hello-pure routes-pure validate-shape realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install equal-core
 #   (static-br runs a br and a gzip row; dynamic-gzip / dynamic-br compress a fresh ~22 KB body per request, no cache; json-post runs @1c, @4c and the equal-core row; hello adds equal-core-hello)
 #   stack-opt-in includes stock, cookies only, logging only and both adapters, plus stock and combined worker rows.
 #   stack-snapshot adds deep-frozen (Object.freeze) item data to both adapters, in ordinary and worker rows.
@@ -29,10 +29,20 @@ stop() {
   PID=""
 }
 trap 'stop; rm -rf "$OUT"' EXIT
+# cpu_ticks: utime + stime of every process in the server's session, in clock ticks (RX-25 AC-4 CPU per request).
+cpu_ticks() {
+  local t=0 p f
+  for p in $(ps --sid "$PID" -o pid=); do
+    read -r -a f <"/proc/$p/stat" 2>/dev/null || continue
+    t=$((t + f[13] + f[14]))
+  done
+  echo "$t"
+}
+export CLK_TCK=$(getconf CLK_TCK)
 BASE="http://127.0.0.1:$PORT"
 BODY='{"user":{"id":42,"name":"Ada","roles":["admin","dev"]},"items":[1,2,3,4,5,6,7,8]}'
 TARGETS=(express express-rs fulmine go)
-WANT=("$@"); [ ${#WANT[@]} -gt 0 ] || WANT=(hello routes-1000 hello-pure routes-pure realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install)
+WANT=("$@"); [ ${#WANT[@]} -gt 0 ] || WANT=(hello routes-1000 hello-pure routes-pure validate-shape realistic-stack static-br json-post api dynamic-gzip dynamic-br sse-10k alpine-install)
 want() { [[ " ${WANT[*]} " == *" $1 "* ]]; }
 
 # Snapshot: release binary + lib/ + loader, node_modules linked. A debug build (~49 MB) is refused.
@@ -88,7 +98,9 @@ row() {
       done
       sleep 0.5 # cluster workers finish binding
       "${opre[@]}" oha -c 50 -z 2s --no-tui --output-format quiet "$@" >/dev/null
+      local before; before=$(cpu_ticks)
       "${opre[@]}" oha -c "$CONNS" -z "${DUR}s" -w --no-tui --output-format json "$@" >"$OUT/$key-$t-$run.json"
+      echo $(($(cpu_ticks) - before)) >"$OUT/$key-$t-$run.cpu"
       kill -0 "$PID" 2>/dev/null || { echo "$key: $t died during run $run; server log:" >&2; cat "$OUT/log" >&2; exit 1; }
       ps --sid "$PID" -o rss= | awk '{s+=$1} END {print s*1024}' >"$OUT/$key-$t-$run.rss"
       stop
@@ -107,6 +119,12 @@ want routes-1000 && row routes-1000 routes-1000 - - "${TARGETS[@]}" -- "$BASE/r9
 # Closure-free twins of hello / routes-1000 (Math.random() per request): route lowering can apply on express-rs.
 want hello-pure && row hello-pure hello-pure - - "${TARGETS[@]}" -- "$BASE/users/42?q=x"
 want routes-pure && row routes-pure routes-pure - - "${TARGETS[@]}" -- "$BASE/r987/42"
+# RX-25 AC-4: closure-free POST (auth header + two JSON fields) that route lowering can answer without V8.
+VALIDATE=(-m POST -T application/json -d '{"name":"widget","qty":3}' -H 'authorization: Bearer bench' "$BASE/validate")
+want validate-shape && row validate-shape validate-shape - - "${TARGETS[@]}" -- "${VALIDATE[@]}"
+if want validate-shape || want equal-core; then
+  row equal-core-validate validate-shape "$(cpus 0 "$CORES")" "$CORES" fulmine express-rs go -- "${VALIDATE[@]}"
+fi
 STACK=(-H cookie:sid=abc -H origin:https://app.example "$BASE/api/items/7")
 if want realistic-stack || want stack-opt-in; then
   row realistic-stack realistic-stack - - "${TARGETS[@]}" -- "${STACK[@]}"
@@ -164,7 +182,14 @@ function stat(row, target) {
   const rss = Array.from({ length: js.length }, (_, i) => +fs.readFileSync(`${dir}/${row}-${target}-${i + 1}.rss`, 'utf8'))
   const nonOk = (j) => Object.entries(j.statusCodeDistribution || {}).filter(([c]) => !c.startsWith('2')).reduce((a, [, v]) => a + v, 0)
   const errors = js.reduce((n, j) => n + nonOk(j) + Object.values(j.errorDistribution || {}).reduce((a, b) => a + b, 0), 0)
-  return { rps: med(js.map((j) => j.summary.requestsPerSec)), p99Ms: med(js.map((j) => j.latencyPercentiles.p99 * 1000)), rssMb: med(rss) / MiB, errors }
+  // Server CPU (all processes of its session) over the timed run, per answered request.
+  const cpu = js.map((j, i) => {
+    const file = `${dir}/${row}-${target}-${i + 1}.cpu`
+    const requests = Object.values(j.statusCodeDistribution || {}).reduce((a, b) => a + b, 0)
+    return fs.existsSync(file) && requests ? ((+fs.readFileSync(file, 'utf8') / +process.env.CLK_TCK) * 1e6) / requests : null
+  })
+  const cpuUsPerReq = cpu.includes(null) ? null : med(cpu)
+  return { rps: med(js.map((j) => j.summary.requestsPerSec)), p99Ms: med(js.map((j) => j.latencyPercentiles.p99 * 1000)), rssMb: med(rss) / MiB, errors, cpuUsPerReq }
 }
 
 // Owner minimum 2026-12-11: 2x raw Fulmine RPS, including workers. Keep independent efficiency and Express gates.
@@ -208,6 +233,7 @@ const workerRows = {}
 const workerKeys = {
   'equal-core': 'equalCore',
   'equal-core-hello': 'equalCoreHello',
+  'equal-core-validate': 'equalCoreValidate',
   'equal-core-realistic-stack': 'equalCoreStack',
   'equal-core-stack-opt-in': 'equalCoreAdapters',
   'equal-core-stack-snapshot': 'equalCoreSnapshot',
@@ -230,7 +256,7 @@ for (const key of rows) {
   const pass = errs === 0 && (g.e == null || (ve != null && ve >= g.e)) && (vf != null && vf >= minRps) && (g.p99e == null || (p99e != null && p99e <= g.p99e))
   const goal = [g.e && `vs express >=${g.e}x`, `vs fulmine >=${minRps.toFixed(2)}x`, g.p99e && `p99 <=${g.p99e}x express`].filter(Boolean).join(', ')
   table.push(`| ${key} | ${quad(r, (s) => Math.round(s.rps))} | ${quad(r, (s) => s.p99Ms.toFixed(1))} | ${quad(r, (s) => s.rssMb.toFixed(0))} | ${x(ve)} | ${x(vf)} | ${x(vg)} | ${goal} | ${pass ? 'pass' : 'FAIL'}${errs ? ` (${errs} errors)` : ''} |`)
-  const out = (s) => (s ? { rps: s.rps, p99Ms: s.p99Ms, rssMb: s.rssMb, errors: s.errors } : null)
+  const out = (s) => (s ? { rps: s.rps, p99Ms: s.p99Ms, rssMb: s.rssMb, errors: s.errors, cpuUsPerReq: s.cpuUsPerReq } : null)
   results.push({ key, name: key, express: out(r.express), expressRs: out(r['express-rs']), fulmine: out(r.fulmine), go: out(r.go), vsExpress: ve, vsFulmine: vf, vsGo: vg, pass })
 }
 
@@ -251,6 +277,11 @@ if (table.length) {
   console.log(`\nTargets in each cell: express / express-rs / fulmine / go.  Lane: ${process.env.LANE}.\n`)
   console.log('| Row | RPS | p99 (ms) | RSS (MiB) | express-rs vs express | express-rs vs fulmine | express-rs vs go | Goal | Result |\n|---|---|---|---|---|---|---|---|---|')
   console.log(table.join('\n'))
+  console.log('\nServer CPU µs/req (express / express-rs / fulmine / go):')
+  for (const key of rows) {
+    const r = Object.fromEntries(Object.keys(keys).map((t) => [t, stat(key, t)]))
+    console.log(`- ${key}: ${quad(r, (s) => (s.cpuUsPerReq == null ? '-' : s.cpuUsPerReq.toFixed(1)))}`)
+  }
   console.log(`\nCPU: ${os.cpus()[0].model} (${os.cpus().length} threads), load ${os.loadavg()[0].toFixed(1)}, Node ${process.version}. oha -c ${conns} -z ${dur}s -w (warm-up -c 50 -z 2s), median of ${runs} runs, interleaved targets; RSS summed over the server's process group after the timed run; snapshot ${snap}.`)
   console.log(`Pinned rows (json-post, equal-core): express-rs runs { workers: N } only in the equal-core rows; server on the first threads of the first N cores via taskset, oha on other cores. Pass/fail is a report, not a build gate.`)
   if (process.env.RECORD !== '0') {

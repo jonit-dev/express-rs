@@ -116,6 +116,21 @@ const routes = {
       res.status(201).json({ id: ++hits, user: user.name, total: items.reduce((a, b) => a + b, 0) })
     })
   },
+  // RX-25 AC-4: an auth header and two JSON fields -> 401/400 or a shaped 200 with a fresh timestamp. Closure-free,
+  // so express-rs route lowering can answer it without V8.
+  'validate-shape'() {
+    app.use(express.json())
+    app.post('/validate', (req, res) => {
+      if (req.get('authorization') !== 'Bearer bench') return res.status(401).json({ error: 'unauthorized' })
+      const name = req.body.name
+      const qty = req.body.qty
+      if (name === undefined) return res.status(400).json({ error: 'name is required' })
+      if (qty === undefined) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      if (qty < 1) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      if (qty > 100) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      return res.json({ ok: true, name: `item-${name}`, qty: qty, at: Date.now() })
+    })
+  },
   // Legacy RX-03 names, kept for the performance-loop profile recipe.
   static() {
     app.use(express.static(publicDir))

@@ -180,6 +180,9 @@ func buildWorkload(name string) (http.Handler, bool) {
 	case "dynamic-gzip", "dynamic-br":
 		mux.HandleFunc("GET /dyn/{id}", handleDynamic)
 		return compressMiddleware(mux), true
+	case "validate-shape":
+		mux.HandleFunc("POST /validate", handleValidate)
+		return mux, true
 	default:
 		return nil, false
 	}
@@ -338,6 +341,36 @@ func handleOrderPost(w http.ResponseWriter, r *http.Request) {
 		User:  *req.User.Name,
 		Total: total,
 	})
+}
+
+// RX-25 AC-4: an auth header and two JSON fields -> 401/400 or a shaped 200 with a fresh timestamp.
+func handleValidate(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer bench" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	var req struct {
+		Name *string  `json:"name"`
+		Qty  *float64 `json:"qty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	if req.Name == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
+		return
+	}
+	if req.Qty == nil || *req.Qty < 1 || *req.Qty > 100 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "qty must be 1 to 100"})
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		OK   bool    `json:"ok"`
+		Name string  `json:"name"`
+		Qty  float64 `json:"qty"`
+		At   int64   `json:"at"`
+	}{true, "item-" + *req.Name, *req.Qty, time.Now().UnixMilli()})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

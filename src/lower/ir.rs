@@ -61,6 +61,8 @@ pub enum Op {
   JumpIfFalse(u32),
   /// Jump forward unconditionally: the end of an `if` branch.
   Jump(u32),
+  /// End the path: the one value on the stack is the reply body, sent with `Program::replies[n]`.
+  Reply(u8),
 }
 
 impl Value {
@@ -76,18 +78,12 @@ impl Value {
   }
 }
 
-/// The reply a handler gives: `res.status(status).json(value)` or `.send(value)`.
-#[derive(Debug)]
-pub struct Program {
-  pub ops: Vec<Op>,
-  pub locals: u8,
+/// One reply shape: `res.status(status).set(...).type(...).json(value)` or `.send(value)`. Each path of a handler
+/// ends in an `Op::Reply` naming its own shape, so branches may answer with different statuses and headers.
+#[derive(Debug, PartialEq)]
+pub struct Reply {
   pub status: u16,
   pub json: bool,
-  /// True when the handler reads `req.body`: answered only after the body is buffered, never on the early path.
-  pub needs_body: bool,
-  /// True when `express.json()` runs before this route: the parser may answer 400/413 itself, so the lowered
-  /// path only answers requests that cannot carry a body.
-  pub after_body: bool,
   /// Headers set with `res.set('<name>', '<value>')`, applied before the computed ones. Names the reply
   /// writer computes (`content-type`, `content-length`, `etag`, `x-powered-by`) are rejected at compile time,
   /// so nothing here can fight them.
@@ -95,4 +91,17 @@ pub struct Program {
   /// The `content-type` a `res.type('<literal>')` resolves to, computed at compile time. `None` keeps the
   /// writer's default for the reply kind.
   pub content_type: Option<HeaderValue>,
+}
+
+/// A lowered handler: its ops and the reply shapes its paths end with.
+#[derive(Debug)]
+pub struct Program {
+  pub ops: Vec<Op>,
+  pub locals: u8,
+  pub replies: Vec<Reply>,
+  /// True when the handler reads `req.body`: answered only after the body is buffered, never on the early path.
+  pub needs_body: bool,
+  /// True when `express.json()` runs before this route: the parser may answer 400/413 itself, so the lowered
+  /// path only answers requests that cannot carry a body.
+  pub after_body: bool,
 }
