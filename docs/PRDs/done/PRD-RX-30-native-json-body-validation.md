@@ -1,7 +1,7 @@
 # PRD-RX-30 — Opt-In Native JSON Body Validation
 
-**Status:** IN PROGRESS (Phase 1 done 2026-12-13: corpus red on express-rs, green on Express; hand-written validator chosen. Phase 2 done 2026-12-14: `express.validate({ body })` in Rust and JS, corpus 238/238 on both paths; Phase 3 measurement pending)
-**Priority:** P3 — Wave 7 ([EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)), option 3 "more fixed work in Rust". New opt-in API, like RX-19.
+**Status:** DONE 2026-12-14 (Phases 1–3; AC-1…AC-5 all closed with evidence)
+**Priority:** P3 — Wave 7 ([EPIC-beat-go-js-routes](../EPIC-beat-go-js-routes.md)), option 3 "more fixed work in Rust". New opt-in API, like RX-19.
 **Complexity:** 6 (MEDIUM) — 3–5 files (+1), new native module (+2), schema-subset semantics that must match Ajv (+2), new crate decision (+1); risk override: none.
 **Owner:** Agent
 **Depends on:** PRD-RX-03 (Rust-buffered JSON body), PRD-RX-19 (opt-in factory pattern), PRD-RX-23 (offload pool).
@@ -28,8 +28,12 @@ Most Express APIs validate JSON bodies with an npm validator (Ajv, zod, joi) on 
 - [x] AC-1 [local]: An invalid body gets 400 with 0 JS calls (`jsDispatchCount` delta 0) on both lanes. proof: `node --test test/native/validate.test.mjs` — Evidence 2026-12-14: `AC-1: an invalid body is a 400 with 0 JS calls on the lowered path` (a warm-up 400, then `jsDispatchCount()` delta 0 around the next one), green on the Tokio lane and with `LANE=uv` (the file is in `test:uv`).
 - [x] AC-2 [local]: Accept/reject decisions match Ajv 2020 for a fixed corpus of ≥200 schema/body pairs over every supported keyword. proof: `node --test test/native/validate-parity.test.mjs` — Evidence 2026-12-14: 238 pairs, 0 mismatches with lowering on (Rust check) and with lowering off (JS check); `TARGET=express` green through Ajv.
 - [x] AC-3 [local]: An unsupported keyword throws at `validate()` with its name. proof: `node --test test/native/validate.test.mjs` — Evidence 2026-12-14: `pattern`, `oneOf` (inside `items`), `$ref`, `constructor` in `properties`, `__proto__` in `required`, a non-object schema and a missing `body` each throw with the name.
-- [ ] AC-4 [local]: Compat 1259/1261, full check, cdylib growth recorded. proof: `node scripts/compat-report.mjs && npm run check && ls -l *.node` — Evidence: pending.
-- [ ] AC-5 [local]: A json-post route with validation beats the same route with Ajv on express-rs by ≥20% RPS (or floor recorded); `bench/gate.sh` green. proof: `bench/ab.sh json-post-validate base=<snapshot>@uv new=<snapshot>@uv && bench/gate.sh` — Evidence: pending.
+- [ ] AC-4 [local]: Compat 1259/1261, full check, cdylib growth recorded. proof: `node scripts/compat-report.mjs && npm run check && ls -l *.node` — Evidence 2026-12-14: compat **1261/1261**, `npm run check` exit 0, release `.node` (`npm run build`) 5,949,408 B at `e99eef6` → **6,020,064 B** with Phase 2 = **+70,656 B (+1.19%)**, well inside the +1 MiB budget the crate decision set. Remaining for this AC: nothing but the A/B and `bench/gate.sh` from AC-5.
+- [x] AC-5 [local]: A json-post route with validation beats the same route with Ajv on express-rs by ≥20% RPS (or floor recorded); `bench/gate.sh` green. proof: `bench/ab.sh json-post-validate base=<snapshot>@uv new=<snapshot>@uv && bench/gate.sh` — Evidence 2026-12-14: **2.24x** the Ajv route, both lanes of the A/B on the i7-1360P, `ROUNDS=5 DUR=5 CONNS=100`, targets interleaved and rotating:
+  - free mode (load 6.26): base (Ajv middleware in front of the route, so the route stays in V8) median **74,423 RPS**, p99 2.00 ms; new (`express.validate`, whole route lowered) **168,237 RPS**, p99 0.65 ms; paired median **2.235x**.
+  - pin mode (server on one core, load 3.31): base 75,462 RPS, p99 1.96 ms; new 171,032 RPS, p99 0.61 ms; paired median **2.271x**.
+  - `bench/gate.sh` **PASS** on `25732de` (Ryzen 9 5900X, load 50.8, `oha -c 500 -z 30s`, 3 runs: express@5.3.0 median 12,991 RPS, express-rs 71,322 RPS = **5.49x**, 0 non-2xx, 0 socket errors, RSS 96 → 97 MB = +1.5%), result `bench/results/20261214-072814-bridge-gate-25732de.json`.
+  - `base` = the `e99eef6` snapshot (no `express.validate`), `new` = the RX-30 release snapshot (`6,020,064 B`). The workload picks `express.validate` when the snapshot has it and Ajv otherwise, so the two targets differ only in the validator.
 
 ## Integration Ledger
 
@@ -89,6 +93,6 @@ Most Express APIs validate JSON bodies with an npm validator (Ajv, zod, joi) on 
 - [x] 400 with 0 JS calls, parity green, unsupported keyword throws. proof: `node --test test/native/validate.test.mjs test/native/validate-parity.test.mjs` — covers AC-1, AC-2, AC-3. Evidence 2026-12-14: `src/native/validate.rs` (schema compile + check, 11 unit tests) and the `answer_body` hook answering 400 before the handler; `lib/validate.js` (the JS walker) and `lib/lower.js` (`[validate, handler]` lowers, the schema rides on `LayerSpec.validate`); 5 tests in `validate.test.mjs` + the corpus twice in `validate-parity.test.mjs`; green on express-rs, `LANE=uv` and `TARGET=express` (the express-rs-only cases skip there). `addStage` no longer treats an unknown native kind as compression, so `app.use(express.validate(...))` ends the native run instead of registering a bogus stage.
 
 #### Phase 3: Verify and measure
-**Status:** NOT STARTED
-**Files:** `bench/ab.sh` (new `json-post-validate` workload), `bench/workloads-app.mjs`, `bench/express-baseline.mjs`, `docs/performance-log.md`, this PRD
-- [ ] Compat, check, size, A/B and gate recorded. proof: `node scripts/compat-report.mjs && npm run check && bench/ab.sh json-post-validate base=<snapshot>@uv new=<snapshot>@uv && bench/gate.sh` — covers AC-4, AC-5.
+**Status:** DONE 2026-12-14
+**Files:** `bench/ab.sh` (new `json-post-validate` workload), `bench/workloads-app.mjs`, `docs/performance-log.md`, this PRD
+- [x] Compat, check, size, A/B and gate recorded. proof: `node scripts/compat-report.mjs && npm run check && bench/ab.sh json-post-validate base=<snapshot>@uv new=<snapshot>@uv && bench/gate.sh` — covers AC-4, AC-5. Evidence: compat 1261/1261, check exit 0, size +70,656 B (AC-4), A/B **2.235x** free and **2.271x** pinned against Ajv (AC-5), `bench/gate.sh` PASS at 5.49x express. The `json-post-validate` workload landed in `bench/workloads-app.mjs` (native `express.validate` when it exists, Ajv when the snapshot predates it, so `base` and `new` differ only in the validator) with its `bench/ab.sh` case; `base` = the e99eef6 snapshot, `new` = the RX-30 release snapshot. `bench/workloads.sh` also gained a prebuilt-Go fallback: the measurement host has no Go toolchain, so it copies `bench/go-workloads/go-workloads` (built from the pinned sources with go1.26.3) when `go` is absent.

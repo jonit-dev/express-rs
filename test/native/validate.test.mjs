@@ -131,3 +131,40 @@ test('a body the JSON parser does not produce is validated as undefined', async 
     await s.close()
   }
 })
+
+// The lowered path only checks a body when the JSON parser ran first: without it Express's `req.body` is undefined, so
+// a route mounted before `express.json()` must stay in V8 rather than answer 200 from the parsed bytes.// A body that breaks two properties: Rust visits them in key order (its schema is a `BTreeMap`), so the JS check has
+// to report the same first error or the two paths answer different bytes.
+test('two failing properties report the same first error on both paths', { skip: isExpress }, async () => {
+  const two = { type: 'object', properties: { z: { type: 'string' }, a: { type: 'string' } } }
+  const run = async (lower) => {
+    const app = express()
+    app[Symbol.for('express-rs.noLower')] = !lower
+    app.use(express.json())
+    app.post('/v', express.validate({ body: two }), (req, res) => res.json({ ok: true }))
+    const s = await start(app)
+    try {
+      return await post(s.base, '{"z":1,"a":1}')
+    } finally {
+      await s.close()
+    }
+  }
+  const lowered = await run(true)
+  assert.equal(lowered.status, 400)
+  assert.deepEqual(lowered, await run(false))
+  assert.equal(JSON.parse(lowered.body).errors[0].instancePath, '/a')
+})
+
+test('a route before express.json() is not lowered and validates undefined', async () => {
+  const app = express()
+  app.post('/v', validate({ body: schema }), (req, res) => res.json({ ok: req.body.id }))
+  app.use(express.json())
+  const s = await start(app)
+  try {
+    const hits = native?.loweredCount()
+    assert.equal((await post(s.base, valid)).status, 400)
+    if (native) assert.equal(native.loweredCount(), hits, 'answered without the parser')
+  } finally {
+    await s.close()
+  }
+})

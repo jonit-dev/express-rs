@@ -1,0 +1,289 @@
+{
+  "suite": "workloads",
+  "date": "2026-12-14",
+  "recordedAt": "2026-12-14T09:01:06.631Z",
+  "commit": "e99eef66",
+  "dirty": true,
+  "cpu": "13th Gen Intel(R) Core(TM) i7-1360P",
+  "threads": 16,
+  "load": 13.5,
+  "node": "v24.22.1",
+  "source": "bench/workloads.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 10,
+    "runs": 3,
+    "flags": "-c 100 -z 10s -w",
+    "aggregate": "median"
+  },
+  "lane": "auto",
+  "workloads": [
+    {
+      "key": "hello",
+      "name": "hello",
+      "express": {
+        "rps": 62208.94996037462,
+        "p99Ms": 1.9690799999999997,
+        "rssMb": 116.9296875,
+        "errors": 0,
+        "cpuUsPerReq": 16.342230056218554
+      },
+      "expressRs": {
+        "rps": 266910.75041267055,
+        "p99Ms": 0.815242,
+        "rssMb": 86.6796875,
+        "errors": 0,
+        "cpuUsPerReq": 24.812195090893155
+      },
+      "fulmine": {
+        "rps": 179548.8135032307,
+        "p99Ms": 0.897411,
+        "rssMb": 81.25,
+        "errors": 0,
+        "cpuUsPerReq": 5.561137723050888
+      },
+      "go": {
+        "rps": 220799.2858070667,
+        "p99Ms": 2.18628,
+        "rssMb": 22.9296875,
+        "errors": 0,
+        "cpuUsPerReq": 39.021709758324306
+      },
+      "vsExpress": 4.290552253054991,
+      "vsFulmine": 1.4865637104745775,
+      "vsGo": 1.2088388304203836,
+      "pass": false
+    },
+    {
+      "key": "hello-pure",
+      "name": "hello-pure",
+      "express": {
+        "rps": 62717.605605640536,
+        "p99Ms": 1.980375,
+        "rssMb": 118.9921875,
+        "errors": 0,
+        "cpuUsPerReq": 16.17857319329968
+      },
+      "expressRs": {
+        "rps": 421926.66928684857,
+        "p99Ms": 0.728743,
+        "rssMb": 77.3515625,
+        "errors": 0,
+        "cpuUsPerReq": 17.201429157148713
+      },
+      "fulmine": {
+        "rps": 178705.12393376994,
+        "p99Ms": 0.997123,
+        "rssMb": 81.21484375,
+        "errors": 0,
+        "cpuUsPerReq": 5.593388614657475
+      },
+      "go": {
+        "rps": 215996.2504700302,
+        "p99Ms": 2.252932,
+        "rssMb": 22.51171875,
+        "errors": 0,
+        "cpuUsPerReq": 39.5403417914343
+      },
+      "vsExpress": 6.727403975525852,
+      "vsFulmine": 2.361021665183026,
+      "vsGo": 1.9533981185723939,
+      "pass": true
+    },
+    {
+      "key": "validate-shape",
+      "name": "validate-shape",
+      "express": {
+        "rps": 45380.71561785067,
+        "p99Ms": 2.915488,
+        "rssMb": 120.984375,
+        "errors": 0,
+        "cpuUsPerReq": 22.75515846005071
+      },
+      "expressRs": {
+        "rps": 343935.6295003109,
+        "p99Ms": 0.807961,
+        "rssMb": 77.0859375,
+        "errors": 0,
+        "cpuUsPerReq": 21.85383676702514
+      },
+      "fulmine": {
+        "rps": 130660.32829670461,
+        "p99Ms": 0.919763,
+        "rssMb": 81.078125,
+        "errors": 0,
+        "cpuUsPerReq": 7.693143008340101
+      },
+      "go": {
+        "rps": 173382.76774821698,
+        "p99Ms": 3.1703360000000003,
+        "rssMb": 23.9375,
+        "errors": 0,
+        "cpuUsPerReq": 49.77134702363583
+      },
+      "vsExpress": 7.578893916010055,
+      "vsFulmine": 2.6322881167059284,
+      "vsGo": 1.9836782741856298,
+      "pass": true
+    },
+    {
+      "key": "json-post@1c",
+      "name": "json-post@1c",
+      "express": {
+        "rps": 44249.936573443185,
+        "p99Ms": 4.4090489999999996,
+        "rssMb": 129.609375,
+        "errors": 0,
+        "cpuUsPerReq": 22.500288030795573
+      },
+      "expressRs": {
+        "rps": 204942.34226705952,
+        "p99Ms": 0.948756,
+        "rssMb": 76.91015625,
+        "errors": 0,
+        "cpuUsPerReq": 4.853324722543474
+      },
+      "fulmine": {
+        "rps": 121843.78430049552,
+        "p99Ms": 1.58599,
+        "rssMb": 77.28125,
+        "errors": 0,
+        "cpuUsPerReq": 8.156372596885644
+      },
+      "go": {
+        "rps": 88773.58030246863,
+        "p99Ms": 2.409623,
+        "rssMb": 14.9921875,
+        "errors": 0,
+        "cpuUsPerReq": 11.214826992151874
+      },
+      "vsExpress": 4.631472000573593,
+      "vsFulmine": 1.6820090039359197,
+      "vsGo": 2.3085961112391953,
+      "pass": false
+    },
+    {
+      "key": "json-post@4c",
+      "name": "json-post@4c",
+      "express": {
+        "rps": 44873.16320310119,
+        "p99Ms": 4.208815,
+        "rssMb": 122.9609375,
+        "errors": 0,
+        "cpuUsPerReq": 22.81136736771523
+      },
+      "expressRs": {
+        "rps": 200243.73901637492,
+        "p99Ms": 1.402975,
+        "rssMb": 88.27734375,
+        "errors": 0,
+        "cpuUsPerReq": 15.251955787389743
+      },
+      "fulmine": {
+        "rps": 120125.06968973865,
+        "p99Ms": 1.6072250000000001,
+        "rssMb": 82.44921875,
+        "errors": 0,
+        "cpuUsPerReq": 8.422216008202506
+      },
+      "go": {
+        "rps": 217326.3776317015,
+        "p99Ms": 2.7969280000000003,
+        "rssMb": 17.51953125,
+        "errors": 0,
+        "cpuUsPerReq": 16.83318953067596
+      },
+      "vsExpress": 4.462438676543669,
+      "vsFulmine": 1.666960439927888,
+      "vsGo": 0.9213963863867636,
+      "pass": false
+    }
+  ],
+  "equalCoreHello": {
+    "cores": 4,
+    "workers": 4,
+    "fulmineCluster": {
+      "rps": 280431.69242770993,
+      "p99Ms": 8.151237,
+      "rssMb": 375.03125,
+      "errors": 0,
+      "cpuUsPerReq": 7.726463940496609
+    },
+    "expressRs": {
+      "rps": 273759.8180402126,
+      "p99Ms": 8.151521,
+      "rssMb": 158.00390625,
+      "errors": 0,
+      "cpuUsPerReq": 8.770847644207992
+    },
+    "go": {
+      "rps": 260241.0760715861,
+      "p99Ms": 3.3686559999999997,
+      "rssMb": 17.33203125,
+      "errors": 0,
+      "cpuUsPerReq": 12.259492988196323
+    },
+    "goRpsPerGib": 15375397.03531888,
+    "fulmineRpsPerGib": 765701.6663170735,
+    "expressRsRpsPerGib": 1774196.9823811094,
+    "pass": false
+  },
+  "equalCoreValidate": {
+    "cores": 4,
+    "workers": 4,
+    "fulmineCluster": {
+      "rps": 241705.72636532687,
+      "p99Ms": 8.170518999999999,
+      "rssMb": 378.32421875,
+      "errors": 0,
+      "cpuUsPerReq": 10.940326879449414
+    },
+    "expressRs": {
+      "rps": 264674.472832139,
+      "p99Ms": 8.162298,
+      "rssMb": 156.00390625,
+      "errors": 0,
+      "cpuUsPerReq": 8.616365659989832
+    },
+    "go": {
+      "rps": 231313.43096070262,
+      "p99Ms": 2.913055,
+      "rssMb": 17.7578125,
+      "errors": 0,
+      "cpuUsPerReq": 14.42216360884921
+    },
+    "goRpsPerGib": 13338633.53404365,
+    "fulmineRpsPerGib": 654218.3966330987,
+    "expressRsRpsPerGib": 1737306.8834942095,
+    "pass": false
+  },
+  "equalCore": {
+    "cores": 4,
+    "workers": 4,
+    "fulmineCluster": {
+      "rps": 234939.07675141233,
+      "p99Ms": 8.176074999999999,
+      "rssMb": 374.41015625,
+      "errors": 0,
+      "cpuUsPerReq": 12.520215152138682
+    },
+    "expressRs": {
+      "rps": 264850.23519801616,
+      "p99Ms": 8.162695,
+      "rssMb": 157.58203125,
+      "errors": 0,
+      "cpuUsPerReq": 7.453996281300843
+    },
+    "go": {
+      "rps": 209273.57490699022,
+      "p99Ms": 2.8333749999999998,
+      "rssMb": 17.72265625,
+      "errors": 0,
+      "cpuUsPerReq": 17.467561777707722
+    },
+    "goRpsPerGib": 12091649.111839993,
+    "fulmineRpsPerGib": 642550.9847355969,
+    "expressRsRpsPerGib": 1721050.5454933876,
+    "pass": false
+  }
+}

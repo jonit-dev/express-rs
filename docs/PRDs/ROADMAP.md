@@ -38,7 +38,7 @@ flowchart TD
 | 1 | [RX-54](PRD-RX-54-compiled-native-middleware-pipeline.md) | On Ryzen and Intel, isolate reply encoding from dispatch against Phase 3. Follow the PRD's matched-load, saturation and release checks. Require both stock throughput targets, worker memory parity and regression limits. Update the dashboard. |
 | 2 | [RX-20](PRD-RX-20-lean-request-objects.md) → [RX-15](PRD-RX-15-json-post-throughput-native-prematch.md) → [RX-21](PRD-RX-21-libuv-lane-spike-and-core.md) → [RX-23](PRD-RX-23-offload-pool-batched-return.md) → [RX-35](PRD-RX-35-batched-reply-abi.md) | Reconcile the carried gates below against the qualified revision. Reuse equivalent evidence. Run only missing checks. |
 | 3 | [RX-57](done/PRD-RX-57-packed-install-matrix.md) → [RX-05](PRD-RX-05-packaging-ci-launch.md) | Seven clean installs from packed artifacts on a PR. Only after João authorizes release, run the tagged matrix and verify registry packages per RX-05. |
-| 4 | [RX-25](PRD-RX-25-route-lowering-oxc-native-ir.md) → [RX-30](PRD-RX-30-native-json-body-validation.md) → conditional [RX-26](PRD-RX-26-cranelift-route-jit.md) | Resume the merged lowering work at Phase 2. Prove differential parity and fallback, then record the Phase 3 Go comparison. Validate the opt-in API against Ajv. Start JIT only on a recorded GO. |
+| 4 | [RX-25](done/PRD-RX-25-route-lowering-oxc-native-ir.md) → [RX-30](done/PRD-RX-30-native-json-body-validation.md) → conditional [RX-26](PRD-RX-26-cranelift-route-jit.md) | Resume the merged lowering work at Phase 2. Prove differential parity and fallback, then record the Phase 3 Go comparison. Validate the opt-in API against Ajv. Start JIT only on a recorded GO. |
 | 5 | [RX-18](PRD-RX-18-websockets.md) → [RX-24](done/PRD-RX-24-stream-ram-beat-go.md) | Verify stock WebSocket echo on both transports and the native import separately from [RX-33](PRD-RX-33-native-websocket-routes.md). Then measure 100,000 idle WebSockets against Go. Reuse the completed SSE evidence. |
 
 **Carried gates.** RX-20 and RX-15 own hello, JSON POST, matched-load p99,
@@ -57,9 +57,11 @@ to `done/` with their finishing commit and refresh links.
 **Scheduling decisions · 2026-12-13.** This is the recommended execution
 order. The index below records the original dependencies and estimates.
 RX-57 uses existing RX-05 preparation and precedes its tagged run.
-RX-30 is independent of JIT. Skip RX-26 unless RX-25 shows interpreter
-dispatch at least 15% of handler CPU on compute/branching routes or
-higher CPU per request than Go. A no-go proceeds directly to RX-18.
+RX-26 is unlocked: RX-25 Phase 3 measured interpreter dispatch at 31% of
+handler CPU on `validate-shape`, above the 15% bar (2026-12-14). The other
+clause (higher CPU per request than Go) is false, and the ceiling is
+recorded in RX-26: the handler path is 2.6 µs of a 21.9 µs request, so the
+JIT can win at most ~3.7% of request CPU. RX-30 is independent of JIT.
 
 **State after the RX-57 session · 2026-12-13.** RX-57 is done and its PR
 run is green: seven builds, seven packed installs, publish skipped. The
@@ -88,6 +90,21 @@ with V8, which owns body-parser's 400/413). `req.body` fields and `res.type` clo
 Framework item found while gating RX-25, closed 2026-12-13: a handler that set `transfer-encoding` itself sent no
 valid reply. The cause was the JSON-route fast path taking `res.set` chains its `res` stand-in cannot run; see the RX-25
 Phase 2 gate follow-ups.
+
+**RX-25 Phase 3 · 2026-12-14 (done, GO for RX-26).** The Go baseline and the equal-core rows are measured on the Intel
+i7-1360P (result `bench/results/20261214-090106-workloads-e99eef66.json`): express-rs spends 1.10–2.30x less CPU per
+request than Go `net/http` on every row (hello 24.8 vs 39.0 µs, hello-pure 17.2 vs 39.5, validate-shape 21.9 vs 49.8,
+json-post@1c 4.9 vs 11.2) while serving 1.21–2.31x its RPS on all but json-post@4c (0.92x RPS, still 1.10x less CPU).
+The RX-26 profile times the IR against the whole lowered handler path in one release build: 490 ns of 1,596 ns on the
+Ryzen desktop and 811 of 2,612 ns on the laptop, so interpreter dispatch is **31% of handler CPU** → **GO** (the 15%
+bar), with the ~3.7% request-CPU ceiling recorded in RX-26 so the JIT is scoped to what it can actually win. Release
+`.node` 5,892,056 B (main `07f71e5`) → 5,949,408 B (+57,352, +0.97%). Method note: `perf` cannot sample the laptop
+(`perf_event_paranoid = 3`, no passwordless sudo) and neither host has valgrind, so the share is timed in a release
+build, not sampled; a microbenchmark runs warmer than the server, so 31% is a lower bound.
+
+**RX-30 Phase 3 · 2026-12-14 (done).** Against Ajv on the same route: **2.235x** RPS free and **2.271x** pinned to one
+server core, p99 2.00 → 0.65 ms and 1.96 → 0.61 ms (5 rounds of 5 s, 100 connections, interleaved). `bench/gate.sh`
+green at 5.49x express, 0 errors, RSS +1.5%. Release `.node` 5,949,408 → 6,020,064 B (+70,656, +1.19%).
 
 **RX-30 Phase 2 · 2026-12-14 (done).** `express.validate({ body })` is in: `src/native/validate.rs` compiles the keyword
 subset (one authority, so an unsupported keyword or prototype name throws at setup) and checks the buffered body in the
@@ -142,12 +159,12 @@ measurement.
 | RX-22 | [libuv lane: parity and cutover](PRD-RX-22-libuv-lane-parity-and-cutover.md) (Layer 2) | Agent | 2–3 days | RX-21, RX-23, RX-09 | Integration + compat suites green on the lane; default for plain HTTP |
 | RX-23 | [Offload pool with batched return](PRD-RX-23-offload-pool-batched-return.md) (Layer 3) | Agent | 1–2 days | RX-21, RX-15 | Native middleware on the lane; CORS + gzip + JSON ≥1.5x fulmine |
 | RX-24 | [100k idle streams in less RAM than Go](done/PRD-RX-24-stream-ram-beat-go.md) | Agent | 1–2 days | RX-16, RX-22 (RX-18 for WebSockets) | ✅ DONE 2026-12-13 (SSE 3.5× lower than Go; WebSocket row is a recorded miss at 1.15× Go with its owner and next step) |
-| RX-25 | [Selective route lowering: oxc + native IR](PRD-RX-25-route-lowering-oxc-native-ir.md) (Wave 7 — [Beat Go Epic](EPIC-beat-go-js-routes.md)) | Agent | 3–5 days | RX-13, RX-15, RX-22 | Differential parity + 0 V8 calls on Tier 0b; Go CPU/req profile |
-| RX-26 | [Cranelift route JIT backend](PRD-RX-26-cranelift-route-jit.md) (Wave 7, conditional) | Agent | 4–7 days | RX-25 (go decision) | Beat Go `net/http` CPU/req; W^X graceful fallback; multi-arch CI |
+| RX-25 | [Selective route lowering: oxc + native IR](done/PRD-RX-25-route-lowering-oxc-native-ir.md) (Wave 7 — [Beat Go Epic](EPIC-beat-go-js-routes.md)) | Agent | 3–5 days | RX-13, RX-15, RX-22 | ✅ DONE 2026-12-14: differential parity + 0 V8 calls on Tier 0b; Go CPU/req profile recorded (1.10–2.30x below Go) |
+| RX-26 | [Cranelift route JIT backend](PRD-RX-26-cranelift-route-jit.md) (Wave 7, conditional) | Agent | 4–7 days | RX-25 (**GO** 2026-12-14: IR dispatch 31% of handler CPU) | Beat RX-25 IR on handler-path CPU; W^X graceful fallback; multi-arch CI |
 | RX-27 | [Flat binary ABI between Rust and V8](PRD-RX-27-flat-binary-abi.md) (Wave 7) | Agent | 2–3 days | RX-20, RX-22, RX-23 | ≥10% V8-route RPS gain (or floor); Rule 2 lazy FFI + isolation |
 | RX-28 | [Opt-in multi-isolate V8 worker pool](PRD-RX-28-multi-isolate-worker-pool.md) (Wave 7) | Agent | 2–3 days | RX-09, RX-22, RX-23 | Multi-core workers share 1 Tokio pool; cross-worker drain |
 | RX-29 | [ETag and freshness off the V8 thread](PRD-RX-29-etag-freshness-off-v8.md) (Wave 7) | Agent | 4–8 h | RX-20, RX-22, RX-23 | Profile go/no-go at 5% V8 CPU; byte-identical ETag/304 vs Express; ≥5% RPS or floor — ✅ DONE 2026-12-11 (merged; hello 0.76x → 0.93x of fulmine, api 1.79x → 1.95x) |
-| RX-30 | [Opt-in native JSON body validation](PRD-RX-30-native-json-body-validation.md) (Wave 7) | Agent | 1–2 days | RX-03, RX-19, RX-23 | Invalid body → 400 with 0 JS calls; Ajv parity corpus; ≥20% RPS vs Ajv or floor |
+| RX-30 | [Opt-in native JSON body validation](done/PRD-RX-30-native-json-body-validation.md) (Wave 7) | Agent | 1–2 days | RX-03, RX-19, RX-23 | ✅ DONE 2026-12-14: 400 with 0 JS calls; Ajv parity 238/238; **2.24x** RPS vs the Ajv route |
 | RX-33 | [Native WebSocket routes (`app.ws`)](PRD-RX-33-native-websocket-routes.md) | Agent | 1–2 days | RX-18, RX-22, RX-23 | `express-ws` API on Rust framing; echo ≥ `fulmine.js` msg/s and ≥3x Express, or floor recorded |
 | RX-34 | [Compiled route call: a short stack view for large route tables](PRD-RX-34-compiled-route-call.md) | Agent | 1 day | RX-15 | routes-1000: router walk -10 us per request, Express semantics unchanged (parity tests on both targets) — ✅ DONE 2026-12-11 (merged; routes-1000 0.61x → 1.15x of fulmine) |
 | RX-35 | [Batched reply ABI: one napi call per batch](PRD-RX-35-batched-reply-abi.md) (Wave 7 — the reply half of RX-27) | Agent | 1–2 days | RX-23, RX-27, RX-29 | `reply` < 1.0 us per response (2.0 to 3.6 today, 16% of api and 22% of json-post@4c); api and json-post@4c ≥ 2.00x fulmine |

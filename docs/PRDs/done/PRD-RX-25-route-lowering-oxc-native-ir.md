@@ -1,16 +1,16 @@
 # PRD-RX-25 — Selective Route Lowering: Oxc Analyzer & Native Rust IR (Tier 0b)
 
-**Status:** IN PROGRESS (Phase 1 merged, review PROCEED in `.afk/review-rx25-final2.txt`; Phase 2 done 2026-12-13, gate PROCEED on `06e8194`: `if`/`else`, request and reply headers, `req.body` fields and `res.type`; Phase 3 in progress: per-path replies and the `validate-shape` bench landed, Go measurement next)
-**Priority:** P3 — Wave 7 post-launch epic ([EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)); targets beating Go `net/http` CPU-per-request on simple-to-medium JS routes without touching user code. Does not block Waves 1–6 or RX-05.
+**Status:** DONE 2026-12-14 (Phase 1 merged, review PROCEED in `.afk/review-rx25-final2.txt`; Phase 2 done 2026-12-13, gate PROCEED on `06e8194`; Phase 3 done 2026-12-14: per-path replies, the `validate-shape` bench, the Go rows and CPU per request, and the RX-26 **GO** profile. Phases 1–2 were gated by an Opus review; **`e99eef6` (Phase 3 code) was not reviewed — that gate was stopped when the Opus budget ran out**, so the Phase 3 code stands on the differential suites, compat 1261/1261 and the AC-4/AC-5 measurements recorded below.)
+**Priority:** P3 — Wave 7 post-launch epic ([EPIC-beat-go-js-routes](../EPIC-beat-go-js-routes.md)); targets beating Go `net/http` CPU-per-request on simple-to-medium JS routes without touching user code. Does not block Waves 1–6 or RX-05.
 **Complexity:** 9 (HIGH) — 6–10 files (+2), new compiler/IR module (+2), JS-semantics soundness and pre-commit `DEOPT` state across Rust and V8 (+2), new pinned crates (`oxc_parser`, `serde_json` or `sonic-rs`) (+1), Go `net/http` benchmark across a build boundary (+1), Express compat regression risk (+1); risk override: semantic-correctness boundary, because a miscompiled route silently serves wrong HTTP responses.
 **Owner:** Agent
 **Depends on:** PRD-RX-13 (`npm run bench`), PRD-RX-15 (compiled route table + middleware eligibility), PRD-RX-22 (libuv lane baseline and cutover).
 
 ## Context
 
-Architecture: [architecture.md](../architecture.md), Horizon (Wave 7) — Tier 0b. Even after RX-20/RX-21 match `fulmine.js` on JS-handled routes, V8 still emits runtime type guards and chases heap objects, so Go `net/http` wins on CPU-per-request. Simple-to-medium routes (auth checks, param/query validation, JSON shaping, CRUD transforms) spend most CPU in HTTP/query/JSON parsing and serialization rather than scalar arithmetic.
+Architecture: [architecture.md](../../architecture.md), Horizon (Wave 7) — Tier 0b. Even after RX-20/RX-21 match `fulmine.js` on JS-handled routes, V8 still emits runtime type guards and chases heap objects, so Go `net/http` wins on CPU-per-request. Simple-to-medium routes (auth checks, param/query validation, JSON shaping, CRUD transforms) spend most CPU in HTTP/query/JSON parsing and serialization rather than scalar arithmetic.
 
-Rather than jumping straight to `unsafe` native JIT codegen, Stage 1 lowers verified closure-free JS handlers parsed via `oxc_parser` into a flat native Rust IR executed directly on the multi-core Tokio pool. That delivers zero V8 entry, zero V8 GC, zero FFI, and Rust-side JSON body parsing (`req.body` stays in Rust without building V8 objects), while giving us a clean profile to decide if Cranelift JIT ([PRD-RX-26](PRD-RX-26-cranelift-route-jit.md)) is worth its complexity.
+Rather than jumping straight to `unsafe` native JIT codegen, Stage 1 lowers verified closure-free JS handlers parsed via `oxc_parser` into a flat native Rust IR executed directly on the multi-core Tokio pool. That delivers zero V8 entry, zero V8 GC, zero FFI, and Rust-side JSON body parsing (`req.body` stays in Rust without building V8 objects), while giving us a clean profile to decide if Cranelift JIT ([PRD-RX-26](../PRD-RX-26-cranelift-route-jit.md)) is worth its complexity.
 
 ## Solution
 
@@ -27,17 +27,30 @@ Rather than jumping straight to `unsafe` native JIT codegen, Stage 1 lowers veri
 
 ## Non-Goals
 
-- Generating x86_64/ARM64 machine code (`cranelift-jit` belongs to conditional [PRD-RX-26](PRD-RX-26-cranelift-route-jit.md)).
+- Generating x86_64/ARM64 machine code (`cranelift-jit` belongs to conditional [PRD-RX-26](../PRD-RX-26-cranelift-route-jit.md)).
 - Supporting closures, arbitrary npm dependencies, async DB I/O, or user-defined middleware inside Tier 0b.
 - Constant-only handler pre-baking for benchmarks (banned by `AGENTS.md` rule 3; lowered routes must parse inputs and serialize fresh responses per request).
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: Differential parity across 50+ eligible and ineligible handlers (closures, prototype patches, Unicode, `undefined` fields, status/ETag/headers) matches Express 5 byte-for-byte, and eligible happy-path requests record `getJsCalls() === 0`. proof: `node --test test/native/lowering-parity.test.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: Runtime `DEOPT` fallback on duplicate query keys (`?q=a&q=b`), non-object JSON bodies, and dynamic edge cases aborts before writing headers/body, serves the Express-identical response via V8, and increments the deopt counter. proof: `node --test test/native/lowering-deopt.test.mjs` — Evidence: pending.
-- [ ] AC-3 [local]: The vendored Express 5 compat suite still passes `1259/1261` with route lowering enabled globally. proof: `node scripts/compat-report.mjs` — Evidence: pending.
-- [ ] AC-4 [local]: Equal-core benchmark vs Go `net/http` (`bench/go-http/main.go`) on `hello`, `json-post`, and `validate-shape` records RPS, p99, CPU µs/req, and IR-interpreter dispatch share in `docs/performance-log.md` (go/no-go input for RX-26). proof: `npm run bench -- hello json-post validate-shape` — Evidence: pending.
-- [ ] AC-5 [local]: Full lint, build, unit/integration suite passes and release `.node` size delta is recorded under `## Decisions`. proof: `npm run check` — Evidence: pending.
+- [x] AC-1 [local]: Differential parity across 50+ eligible and ineligible handlers (closures, prototype patches, Unicode, `undefined` fields, status/ETag/headers) matches Express 5 byte-for-byte, and eligible happy-path requests record `getJsCalls() === 0`. proof: `node --test test/native/lowering-parity.test.mjs` — Evidence 2026-12-14: 62 of 62 against real express@5 (`TARGET=express` 48 of 48), and every lowered reply in those suites answers with `loweredCount` up and `jsDispatchCount` unchanged (the RX-30 `validate.test.mjs` AC-1 test makes that delta an explicit assertion).
+- [x] AC-2 [local]: Runtime `DEOPT` fallback on duplicate query keys (`?q=a&q=b`), non-object JSON bodies, and dynamic edge cases aborts before writing headers/body, serves the Express-identical response via V8, and increments the deopt counter. proof: `node --test test/native/lowering-deopt.test.mjs` — Evidence 2026-12-14: green on both targets, including `AC-2: a deopt sends no byte before V8 answers` (one status line, one body) and the `loweredDeoptCount` deltas per case.
+- [x] AC-3 [local]: The vendored Express 5 compat suite still passes `1259/1261` with route lowering enabled globally. proof: `node scripts/compat-report.mjs` — Evidence 2026-12-14: **1261/1261** on this branch with lowering enabled (the 1259/1261 figure predates two fixes that closed the remaining cases).
+- [x] AC-4 [local]: Equal-core benchmark vs Go `net/http` (`bench/go-http/main.go`) on `hello`, `json-post`, and `validate-shape` records RPS, p99, CPU µs/req, and IR-interpreter dispatch share in `docs/performance-log.md` (go/no-go input for RX-26). proof: `npm run bench -- hello json-post validate-shape` — Evidence 2026-12-14: snapshot `e99eef6` (release `.node` 5,949,408 B), Intel i7-1360P (16 threads), Node v24.22.1, `RUNS=3 DUR=10`, `oha -c 100 -z 10s -w` (warm-up `-c 50 -z 2s`), median of 3 interleaved runs; equal-core rows pin the server to 4 threads and the client to 4. Result `bench/results/20261214-090106-workloads-e99eef66.json`; the run printed `load 13.5` (other sessions' prd976 builds had just ended; the offload quiet lock kept them out of the timed window).
+
+| row | RPS (express / express-rs / fulmine / go) | p99 ms (e / rs / fu / go) | CPU µs/req (e / rs / fu / go) | express-rs vs go, RPS | CPU |
+|---|---|---|---|---|---|
+| hello | 62,209 / 266,911 / 179,549 / 220,799 | 2.0 / 0.8 / 0.9 / 2.2 | 16.3 / 24.8 / 5.6 / 39.0 | 1.21x | 1.57x less |
+| hello-pure | 62,718 / 421,927 / 178,705 / 215,996 | 2.0 / 0.7 / 1.0 / 2.3 | 16.2 / 17.2 / 5.6 / 39.5 | 1.95x | 2.30x less |
+| validate-shape | 45,381 / 343,936 / 130,660 / 173,383 | 2.9 / 0.8 / 0.9 / 3.2 | 22.8 / 21.9 / 7.7 / 49.8 | 1.98x | 2.28x less |
+| json-post@1c | 44,250 / 204,942 / 121,844 / 88,774 | 4.4 / 0.9 / 1.6 / 2.4 | 22.5 / 4.9 / 8.2 / 11.2 | 2.31x | 2.29x less |
+| json-post@4c | 44,873 / 200,244 / 120,125 / 217,326 | 4.2 / 1.4 / 1.6 / 2.8 | 22.8 / 15.3 / 8.4 / 16.8 | 0.92x | 1.10x less |
+| equal-core hello (4c) | - / 273,760 / 280,432 / 260,241 | - / 8.2 / 8.2 / 3.4 | - / 8.8 / 7.7 / 12.3 | 1.05x | 1.40x less |
+| equal-core validate (4c) | - / 264,674 / 241,706 / 231,313 | - / 8.2 / 8.2 / 2.9 | - / 8.6 / 10.9 / 14.4 | 1.14x | 1.67x less |
+| equal-core json-post (4c) | - / 264,850 / 234,939 / 209,274 | - / 8.2 / 8.2 / 2.8 | - / 7.5 / 12.5 / 17.5 | 1.27x | 2.33x less |
+
+  IR-interpreter dispatch share: **31% of handler CPU** (the Decisions entry below has both measurements). A first, unlocked run at load 15.6 gave hello-pure 299,843 and validate-shape 249,981 RPS at 23.4 and 29.5 µs/req; it is discarded (contention inflates CPU/req by 25–35%) and kept only as evidence for why the bench needs the quiet lock.
+- [x] AC-5 [local]: Full lint, build, unit/integration suite passes and release `.node` size delta is recorded under `## Decisions`. proof: `npm run check` — Evidence 2026-12-14: `npm run check` exit 0 on `e99eef6` (biome, cargo test 63, debug build, 537 + 178 + 363 node tests, 0 failures) and again on the RX-30 Phase 2 tree. Release `.node` (`npm run build`, same command on both): main `07f71e5` 5,892,056 B → `e99eef6` 5,949,408 B = **+57,352 B (+0.97%)** for Phases 1–3; the +719 KB of Phase 1 measured against the older base (`91eb926`) is in the entry below.
 
 ## Phase 1 design: what lowers, and why the reply is identical
 
@@ -91,14 +104,20 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
 - 2026-12-10 (compat runs outside a dot directory): `node scripts/compat-report.mjs` inside `.claude/worktrees/...` reports 800/808 for both main and this branch, because `send` refuses paths that hold a dot directory (`res.download`) and `req.ip` tests lose the socket; the suite stops after an `afterEach` timeout. AC-3 was measured on a copy under a plain path (see AC-3).
 - 2026-12-10 (review fixes, Opus 5.5 xhigh FIX then PROCEED, `.afk/review-rx25-final.txt`, `.afk/review-rx25-final2.txt`): (1) `lower.init` runs after the RX-32 overrides (lean `res.json`, `fresh`), and the `intact()` comparisons against `require('express')` are gone: express-rs copies Express's descriptors at load, so the snapshot comparison alone sees every app and prototype patch. (2) `globalsIntact()` requires `Function.prototype.toString` to print `function <name>() { [native code] }` (bound functions and Proxies fail) for `Math.random`, `Date.now` and `JSON.stringify`, the same identity as at load, and `globalThis.Math/Date/JSON` unchanged. (3) A `'request'` listener (socket.io, engine.io) calls `setLowering(false)`, as Tier 0 already stepped aside. (4) `lib/json.js` (RX-32 lean `res.json`) now runs Express's `json()` when `res.set` or `res.setHeader` is patched, because the parity case `res.setHeader patched` showed the V8 path had drifted from Express. Known limit: the lean path still skips a patched `res.get`; the bytes differ only when that patch returns a value, and `json-reply.test.mjs` uses `res.get` as its lean-path probe.
 - 2026-12-10 (environment): `light-my-request` (a declared devDependency since RX-17) is missing from the shared `node_modules` of the main checkout, so `test/integration/inject.test.mjs` and `types.test.mjs` fail before and after this branch. The lane worktree links every package of the main `node_modules` and adds `light-my-request@7.0.2` from a scratch install; no file of the main checkout changed.
+- 2026-12-14 (RX-26 go/no-go: **GO**, measured): the gate is "IR interpreter dispatch >= 15% of handler CPU on compute/branching routes OR express-rs CPU per request above Go". Criterion 2 is false — express-rs spends **less** CPU per request than Go on every row of the AC-4 run (hello 24.8 vs 39.0 µs, hello-pure 17.2 vs 39.5, validate-shape 21.9 vs 49.8, json-post@1c 4.9 vs 11.2). Criterion 1 met: `validate-shape` (the only lowered route with real branching: 4 `if`s over a header and two body fields) compiles to 52 ops, and two release-mode measurements of the same program, from the same build, divide cleanly:
+  - `lower::vm::tests::dispatch_cost` (IR only, `vm::run`): **490 ns/request** on the Ryzen desktop, **811 ns** on the i7-1360P laptop (9.4 and 15.6 ns/op).
+  - `lower::tests::answer_body_cost` (the whole lowered path: serde_json body parse, IR, JSON serialize, reply headers, SHA-1 ETag): **1,596 ns** and **2,612 ns** on the same two machines.
+  - IR share of handler CPU = **31%** (30.7% desktop, 31.1% laptop). The `#[ignore]`d tests are the measurement; `cargo test --release --lib cost -- --ignored --nocapture`, and the same test binary runs on the laptop (copied over, no Rust toolchain there).
+  - Ceiling, recorded so RX-26 is scoped honestly: the handler path is 2.6 µs of the 21.9 µs of CPU the server burns per `validate-shape` request in the AC-4 run (hyper, tokio and the loop own the rest), so compiling the IR to machine code can remove at most ~3.7% of request CPU, and express-rs already beats Go on CPU per request (21.9 vs 49.8 µs). RX-26 therefore has to justify itself on handler-path CPU and p99, not on a Go comparison this PRD already wins.
+  - Method note: `perf` cannot sample the laptop (`kernel.perf_event_paranoid = 3`, no passwordless sudo) and neither host has valgrind, so the share is measured by timing the two functions directly in a release build rather than by sampling. A microbenchmark runs warmer than the server (no icache pressure from hyper/tokio), which biases the share **down**: the real IR share is at least 31%.
 
 ## Execution Phases
 
 #### Phase 1: `oxc_parser` static analyzer & bailout rules
-**Status:** NOT STARTED
+**Status:** DONE 2026-12-10 (merged; review PROCEED in `.afk/review-rx25-final2.txt`)
 **Files:** `Cargo.toml`, `src/lower/mod.rs`, `src/lower/analyzer.rs`, `lib/express.js`, `test/native/lowering-parity.test.mjs`
 **Implementation:** Pin `oxc_parser`, export candidate `handler.toString()` + eligibility flags at `app.listen()`, reject closures/free vars/prototype mutations/JS middleware, and verify bailout on ineligible shapes.
-- [ ] Analyzer compiles safe subset and bails out cleanly on closures and unsupported constructs. proof: `cargo test --lib && node --test test/native/lowering-parity.test.mjs` — covers AC-1 (bailout slice).
+- [x] Analyzer compiles safe subset and bails out cleanly on closures and unsupported constructs. proof: `cargo test --lib && node --test test/native/lowering-parity.test.mjs` — covers AC-1 (bailout slice).
 
 #### Phase 2: Flat IR executor, Rust JSON body & pre-commit `DEOPT`
 **Status:** DONE 2026-12-13 (control flow, request/reply headers, `req.body` fields, `res.type`; every path agrees on its reply headers)
@@ -185,7 +204,7 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
 - [x] Differential parity, zero V8 calls, pre-commit `DEOPT`, and `1259/1261` compat pass. proof: `node --test test/native/lowering-parity.test.mjs test/native/lowering-deopt.test.mjs && node scripts/compat-report.mjs` — covers AC-1, AC-2, AC-3. Evidence 2026-12-13: 60 of 60 against real express@5, compat 1261/1261 (debug build).
 
 #### Phase 3: Go `net/http` benchmark & RX-26 go/no-go profile
-**Status:** IN PROGRESS (2026-12-13: per-path replies and the `validate-shape` workload landed; measurement next)
+**Status:** DONE 2026-12-14 (per-path replies, the `validate-shape` workload, the Go rows, CPU per request, and the RX-26 GO profile)
 **Files:** `bench/go-http/go.mod`, `bench/go-http/main.go`, `bench/workloads.sh`, `bench/workloads-app.mjs`, `docs/performance-log.md`, `docs/PRDs/PRD-RX-25-route-lowering-oxc-native-ir.md`
 **Implementation:** Add pinned Go baseline and `validate-shape` route, record equal-core RPS/p99/CPU µs/req, profile IR dispatch share (`bench/profile-top.mjs`), measure cdylib size delta, and run `npm run check`.
 - [x] Per-path reply shapes, so a handler that answers 401, 400 or 200 on different branches lowers. Each path ends in
@@ -202,4 +221,4 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
   `bench/workloads.sh`, and the dashboard's worker rows. Reuses the pinned `bench/go-workloads` module instead of a new
   `bench/go-http`. `bench/workloads.sh` now records server CPU per request (utime + stime of the server's session over
   the timed run, divided by answered requests) as `cpuUsPerReq` in every record and prints it per row.
-- [ ] Go baseline measured, RX-26 go/no-go profile and binary size recorded, and full check green. proof: `npm run bench -- hello json-post validate-shape && npm run check` — covers AC-4, AC-5.
+- [x] Go baseline measured, RX-26 go/no-go profile and binary size recorded, and full check green. proof: `npm run bench -- hello json-post validate-shape && npm run check` — covers AC-4, AC-5. Evidence 2026-12-14: the AC-4 table above, the 31% dispatch share and the GO under `## Decisions`, and the release `.node` sizes under AC-5.

@@ -610,6 +610,52 @@ mod tests {
     );
   }
 
+  // RX-25 AC-4 (RX-26 go/no-go input): what one request costs in the lowered path — body parse, IR, JSON, headers,
+  // ETag — measured in the same release build as `lower::vm::tests::dispatch_cost`, so the two divide.
+  // `cargo test --release --lib answer_body -- --ignored --nocapture`
+  #[test]
+  #[ignore]
+  fn answer_body_cost() {
+    const APP: &str = r#"(req, res) => {
+      if (req.get('authorization') !== 'Bearer bench') return res.status(401).json({ error: 'unauthorized' })
+      const name = req.body.name
+      const qty = req.body.qty
+      if (name === undefined) return res.status(400).json({ error: 'name is required' })
+      if (qty === undefined) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      if (qty < 1) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      if (qty > 100) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      return res.json({ ok: true, name: `item-${name}`, qty: qty, at: Date.now() })
+    }"#;
+    let json = LayerSpec {
+      path: None,
+      methods: vec![],
+      source: None,
+      body: Some(true),
+      json: Some(true),
+      validate: None,
+    };
+    let t = table(vec![json, layer("/validate", &["post"], Some(APP))]);
+    assert_eq!(t.len(), 1, "the bench route lowers");
+    let buffered = br#"{"name":"widget","qty":3}"#;
+    let request = hyper::Request::builder()
+      .method("POST")
+      .uri("/validate")
+      .header("content-type", "application/json")
+      .header("authorization", "Bearer bench")
+      .header("content-length", buffered.len())
+      .body(())
+      .unwrap();
+    let (parts, ()) = request.into_parts();
+    assert!(t.answer_body(&parts, buffered, true).is_some());
+    const N: u32 = 1_000_000;
+    let start = std::time::Instant::now();
+    let hits = (0..N)
+      .filter(|_| t.answer_body(&parts, buffered, true).is_some())
+      .count();
+    let ns = start.elapsed().as_nanos() as f64 / f64::from(N);
+    println!("lowered handler: {ns:.1} ns per request, {hits} answers");
+  }
+
   #[test]
   fn paths_match_like_express() {
     let t = table(vec![layer("/users/:id", &["get"], Some(H))]);

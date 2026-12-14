@@ -9,8 +9,7 @@
 #   Equal-core rows (RX-28): fulmine `cluster: N` and express-rs `{ workers: N }` on the same N cores. Every other row
 #   runs every target as one process (no cluster, no workers).
 # Env: CONNS (100), DUR (10), RUNS (3), PORT, CORES (4, the json-post@Nc and equal-core size),
-#      N and HOLD (sse-10k: 10000 streams, 60 s), SERVER_CPUS / OHA_CPUS (taskset lists for pinned rows),
-#      LANE (auto by default — uses lib/lane.js pickLane; LANE=uv or LANE=tokio forces a lane),
+#      N and HOLD (sse-10k: 10000 streams, 60 s), SERVER_CPUS / OHA_CPUS (taskset lists for pinned rows),#      LANE (auto by default — uses lib/lane.js pickLane; LANE=uv or LANE=tokio forces a lane),
 #      RECORD (1 by default; 0 prints the table without writing bench/results/*.json).
 # The suite benchmarks a snapshot of lib/ + the release .node copied to a temp dir before it starts, so a
 # rebuild in the working tree cannot change the numbers. Run `npm run build` first; this script never builds.
@@ -53,8 +52,13 @@ cp ./*.node "$SNAP"/
 if [ -n "$(find "$SNAP" -maxdepth 1 -name '*.node' -size +20M)" ]; then echo "the .node is a debug build, rebuild with npm run build" >&2; exit 1; fi
 export EXPRESS_RS_DIR=$SNAP
 
-# Compile Go baseline once before timing starts.
-(cd bench/go-workloads && go build -o "$OUT/go-workloads" .)
+# Compile Go baseline once before timing starts. A measurement host without the Go toolchain uses the prebuilt
+# binary beside the sources (built from them with the version in go.mod); pass GO_BIN to force one.
+if [ -n "${GO_BIN:-}" ] || command -v go >/dev/null; then
+  (cd bench/go-workloads && ${GO_BIN:-go} build -o "$OUT/go-workloads" .)
+else
+  cp bench/go-workloads/go-workloads "$OUT/go-workloads"
+fi
 
 # Pinned rows: the server gets the first thread of the first N cores, oha gets the next cores.
 CORE_CPUS=($(lscpu -p=CPU,CORE | grep -v '^#' | awk -F, '!seen[$2]++ {print $1}'))

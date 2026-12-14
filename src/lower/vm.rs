@@ -436,4 +436,48 @@ mod tests {
     assert_eq!(q("a=1&&b=2", ""), Some(Value::Undefined));
     assert_eq!(q("=x", ""), Some(Value::Str("x".into())));
   }
+
+  // RX-25 AC-4 (RX-26 go/no-go input): what one request's IR costs, for the bench's `validate-shape` handler — the
+  // most branch-heavy lowered route. Not a gate: a measurement.
+  // `cargo test --release --lib dispatch_cost -- --ignored --nocapture`
+  #[test]
+  #[ignore]
+  fn dispatch_cost() {
+    const APP: &str = r#"(req, res) => {
+      if (req.get('authorization') !== 'Bearer bench') return res.status(401).json({ error: 'unauthorized' })
+      const name = req.body.name
+      const qty = req.body.qty
+      if (name === undefined) return res.status(400).json({ error: 'name is required' })
+      if (qty === undefined) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      if (qty < 1) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      if (qty > 100) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      return res.json({ ok: true, name: `item-${name}`, qty: qty, at: Date.now() })
+    }"#;
+    let program = crate::lower::analyzer::lower_with(APP, &[], true).expect("the bench handler lowers");
+    let mut headers = hyper::HeaderMap::new();
+    headers.insert(
+      hyper::header::AUTHORIZATION,
+      hyper::header::HeaderValue::from_static("Bearer bench"),
+    );
+    let parsed: serde_json::Value = serde_json::from_str(r#"{"name":"widget","qty":3}"#).unwrap();
+    let input = Input {
+      params: &[],
+      query: None,
+      headers: &headers,
+      body: parsed.as_object(),
+    };
+    assert!(run(&program, &input).is_some());
+    const N: u32 = 2_000_000;
+    let start = std::time::Instant::now();
+    let hits: u64 = (0..N)
+      .map(|_| run(&program, &input).map_or(0, |(_, r)| u64::from(r) + 1))
+      .sum();
+    let ns = start.elapsed().as_nanos() as f64 / f64::from(N);
+    println!(
+      "IR dispatch: {} ops, {} replies, {ns:.1} ns per request ({:.2} ns/op), {hits} replies seen",
+      program.ops.len(),
+      program.replies.len(),
+      ns / program.ops.len() as f64,
+    );
+  }
 }
