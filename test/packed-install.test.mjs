@@ -55,11 +55,17 @@ function build({
   binary = () => null,
   skip = null,
   fields = (abi) => platformFields(abi),
+  rootExtra = {},
 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'packed-install-'))
   const artifacts = path.join(dir, 'artifacts')
   fs.mkdirSync(artifacts)
-  const manifest = { ...pkg, optionalDependencies: deps, files: ['lib', 'index.js', 'index.d.ts', 'types'] }
+  const manifest = {
+    ...pkg,
+    optionalDependencies: deps,
+    files: ['lib', 'index.js', 'index.d.ts', 'types'],
+    ...rootExtra,
+  }
   const entries = {
     'package/package.json': Buffer.from(JSON.stringify(manifest)),
     'package/index.js': Buffer.from('x'),
@@ -122,6 +128,8 @@ test('a platform package labelled for the wrong libc or cpu fails', (t) => {
   t.after(() => fs.rmSync(wrongLibc.dir, { recursive: true, force: true }))
   assert.equal(wrongLibc.status, 1)
   assert.match(wrongLibc.output, /FAIL express-rs-linux-x64-gnu: libc \["musl"\] != \["glibc"\]/)
+  // A `libc` on a platform that has none is a label npm would honour just as wrongly.
+  assert.match(wrongLibc.output, /FAIL express-rs-darwin-arm64: libc \["musl"\] on a platform that has none/)
   const noLibc = failureFor({
     fields: (abi) => {
       const { libc, ...rest } = platformFields(abi)
@@ -135,6 +143,14 @@ test('a platform package labelled for the wrong libc or cpu fails', (t) => {
   t.after(() => fs.rmSync(wrongCpu.dir, { recursive: true, force: true }))
   assert.equal(wrongCpu.status, 1)
   assert.match(wrongCpu.output, /FAIL express-rs-darwin-x64: cpu \["arm64"\] != \["x64"\]/)
+})
+
+test('a root package that declares a platform field fails', (t) => {
+  // The root must install everywhere; a stray `os` would hide it from most machines.
+  const run = failures({ rootExtra: { os: ['linux'] } })
+  t.after(() => fs.rmSync(run.dir, { recursive: true, force: true }))
+  assert.equal(run.status, 1)
+  assert.match(run.output, /FAIL root package.json: unexpected os/)
 })
 
 test('a wrong pinned version and an extra package both fail', (t) => {
