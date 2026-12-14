@@ -294,8 +294,10 @@ async function servers(setup) {
 // One route x every id x every query: same reply as Express; lowered routes skip JS on happy inputs.
 // Request headers a route needs to see; both servers get the same ones.
 const reqHeaders = {
-  header: { 'x-ward': 'w1' },
-  headerdot: { 'x-ward': 'w1', 'x-absent-2': 'kept' },
+  // The `header` shape reads req.headers['x-a']; the f-header/f-headerdot forms read x-absent.
+  header: { 'x-a': 'w1' },
+  'f-header': { 'x-absent': 'seen' },
+  'f-headerdot': { 'x-absent': 'seen' },
   refold: { referer: 'http://r/' },
 }
 

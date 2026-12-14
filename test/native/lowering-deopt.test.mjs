@@ -42,7 +42,11 @@ function raw(base, path, headers) {
 const headerCases = [
   ['plain value', { 'x-a': 'v1' }, '{"v":"v1"}', false],
   ['repeated header', { 'x-a': ['a', 'b'] }, '{"v":"a, b"}', true],
-  ['non-ASCII bytes', { 'x-a': Buffer.from('\u00e9', 'utf8') }, null, true],
+  // Node writes header bytes as latin1, so re-encode: the wire must carry the valid UTF-8 bytes c3 a9,
+  // which is exactly the value a UTF-8 decoder would accept and Node would not.
+  ['non-ASCII bytes', { 'x-a': Buffer.from('\u00e9', 'utf8').toString('latin1') }, null, true],
+  // The primary is falsy, so req.get falls through to referer; the headers map keeps its own empty value.
+  ['empty referrer falls back to referer', { referrer: '', referer: 'http://r/' }, '{"f":"http://r/","r":""}', false],
   // `req.get` folds referer/referrer; the `req.headers` map does not, and neither does Node.
   ['referer folds for req.get only', { referer: 'http://r/' }, '{"f":"http://r/"}', false],
   ['empty referer', { referer: '' }, '{"f":""}', false],

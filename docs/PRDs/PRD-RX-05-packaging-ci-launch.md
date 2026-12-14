@@ -75,3 +75,11 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 **Implementation:** one command, one table; README order: swap line, install, use, native vs real Express, compatibility, platforms, benchmarks, limitations.
 - [x] Bench reproduces in ≤60 s. proof: `npm run bench` — covers AC-3. Evidence: 41.116 s (see AC-3).
 - [x] README samples run. proof: `node scripts/check-readme.mjs` — covers AC-4. Evidence: see AC-4.
+
+
+## Follow-ups
+
+- A handler that sets `transfer-encoding` itself gets no reply at all on express-rs (the reply writer emits
+  `content-length` beside it, so the connection closes unframed); Express answers `200` chunked. Found while
+  gating RX-25, present on the V8 path, so it is a drop-in break for anyone doing manual chunking. Repro in
+  RX-25's header rules section; decide whether the launch needs it fixed or documented.
