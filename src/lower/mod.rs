@@ -102,16 +102,11 @@ struct Trie {
   route: Option<usize>,
 }
 
-/// The request may carry a body: the parser would run and could answer before the route. `content-length: 0`
-/// and no transfer coding is the only shape that is certainly empty.
+/// True when body-parser would run: `type-is`'s `hasBody`, i.e. any `transfer-encoding` or any `content-length`,
+/// `0` included (a zero length still goes through the charset and encoding checks, which can answer 415 or 400).
 fn may_carry_body(parts: &hyper::http::request::Parts) -> bool {
   let h = &parts.headers;
-  if h.contains_key(header::TRANSFER_ENCODING) {
-    return true;
-  }
-  h.get(header::CONTENT_LENGTH)
-    .and_then(|v| v.to_str().ok())
-    .is_some_and(|v| v.trim() != "0")
+  h.contains_key(header::TRANSFER_ENCODING) || h.contains_key(header::CONTENT_LENGTH)
 }
 
 /// The only verbs a lowered route may use: methods whose request Express reads no body for unless a parser asks.
@@ -281,6 +276,7 @@ impl Lowered {
     let (idx, raw) = trie.find(parts.uri.path(), self.sensitive)?;
     // A body the parser could reject has to reach V8, which owns body-parser's 400/413.
     if self.routes[idx].program.after_body && may_carry_body(parts) {
+      LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed);
       return None;
     }
     let reply = self.run(idx, &raw, parts);

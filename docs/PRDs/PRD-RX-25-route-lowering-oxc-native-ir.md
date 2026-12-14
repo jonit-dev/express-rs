@@ -111,10 +111,12 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
 
 - [x] `express.json()` no longer blocks lowering. The native body layer is tagged in the layer spec
   (`body: true`) and treated as transparent for routing, but every later route is marked `after_body`: it only
-  answers a request that certainly carries no body (`content-length` absent or `0`, no `transfer-encoding`),
-  because the parser owns its own 400/413 and a lowered answer would skip them. Measured before/after: a GET on a
+  answers a request body-parser would not run on, i.e. neither `content-length` nor `transfer-encoding` present
+  (`type-is` `hasBody` — a zero length still runs the charset and encoding checks), because the parser owns its
+  own 400/413/415 and a lowered answer would skip them. Measured before/after: a GET on a
   route mounted after `app.use(express.json())` went from `loweredHits 0` to `1`, and a POST with a body still
-  reaches V8 (`{"a":1}` → Express's 404, malformed → body-parser's 400). Evidence 2026-12-13: unit test
+  reaches V8 (`{"a":1}` → Express's 404, malformed → body-parser's 400, `content-length: 0` with
+  `charset=latin1` → body-parser's 415). Evidence 2026-12-13: unit test
   `a_body_layer_is_transparent_but_marks_the_routes_after_it`, integration test in
   `test/native/lowering-deopt.test.mjs`, `npm run check` exit 0. This matters because until now any app with
   `express.json()` mounted lowered **nothing** — the first middleware broke the lowering walk.

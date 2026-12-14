@@ -128,12 +128,25 @@ test('AC-2: express.json() no longer blocks lowering, but a body always goes to 
     // a GET-only route, a malformed one gets body-parser's own 400.
     const post = (body) =>
       fetch(`${s.base}/p/7`, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
-    const before = stats()[2]
+    const before = stats()
     assert.equal((await post('{"a":1}')).status, 404)
     const malformed = await post('{"a":')
     assert.equal(malformed.status, 400)
     assert.match(malformed.headers.get('content-type') ?? '', /^text\/html/)
-    if (native) assert.equal(stats()[2] - before, 2, 'both body requests reached V8')
+    if (native) assert.equal(stats()[2] - before[2], 2, 'both body requests reached V8')
+    // `content-length: 0` still counts as a body for body-parser (type-is hasBody), and its charset check
+    // answers 415 before the route runs, so this must not be lowered either.
+    const latin1 = await raw(s.base, '/p/7', {
+      'content-length': '0',
+      'content-type': 'application/json; charset=latin1',
+    })
+    assert.equal(latin1.status, 415)
+    if (native) {
+      const [hits, deopts, js] = stats()
+      assert.equal(hits - before[0], 0, 'no further lowered hit')
+      assert.equal(deopts - before[1], 1, 'the zero-length body deopted')
+      assert.equal(js - before[2], 3, 'V8 answered it')
+    }
   } finally {
     await s.close()
   }

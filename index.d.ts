@@ -344,6 +344,8 @@ export interface LayerSpec {
   methods: Array<string>
   /** `handler.toString()` when the route has exactly one plain function handler. */
   source?: string
+  /** True for the native `express.json()` layer mounted at '/': it sets `req.body` for every later layer. */
+  body?: boolean | undefined
 }
 
 /** busboy's option names, resolved by JS (defaults, `Infinity`). `Infinity` means no limit. */
