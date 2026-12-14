@@ -1,6 +1,6 @@
 # PRD-RX-30 — Opt-In Native JSON Body Validation
 
-**Status:** IN PROGRESS (Phase 1 done 2026-12-13: corpus red on express-rs, green on Express; hand-written validator chosen)
+**Status:** IN PROGRESS (Phase 1 done 2026-12-13: corpus red on express-rs, green on Express; hand-written validator chosen. Phase 2 done 2026-12-14: `express.validate({ body })` in Rust and JS, corpus 238/238 on both paths; Phase 3 measurement pending)
 **Priority:** P3 — Wave 7 ([EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)), option 3 "more fixed work in Rust". New opt-in API, like RX-19.
 **Complexity:** 6 (MEDIUM) — 3–5 files (+1), new native module (+2), schema-subset semantics that must match Ajv (+2), new crate decision (+1); risk override: none.
 **Owner:** Agent
@@ -25,9 +25,9 @@ Most Express APIs validate JSON bodies with an npm validator (Ajv, zod, joi) on 
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: An invalid body gets 400 with 0 JS calls (`jsDispatchCount` delta 0) on both lanes. proof: `node --test test/native/validate.test.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: Accept/reject decisions match Ajv 2020 for a fixed corpus of ≥200 schema/body pairs over every supported keyword. proof: `node --test test/native/validate-parity.test.mjs` — Evidence: pending.
-- [ ] AC-3 [local]: An unsupported keyword throws at `validate()` with its name. proof: `node --test test/native/validate.test.mjs` — Evidence: pending.
+- [x] AC-1 [local]: An invalid body gets 400 with 0 JS calls (`jsDispatchCount` delta 0) on both lanes. proof: `node --test test/native/validate.test.mjs` — Evidence 2026-12-14: `AC-1: an invalid body is a 400 with 0 JS calls on the lowered path` (a warm-up 400, then `jsDispatchCount()` delta 0 around the next one), green on the Tokio lane and with `LANE=uv` (the file is in `test:uv`).
+- [x] AC-2 [local]: Accept/reject decisions match Ajv 2020 for a fixed corpus of ≥200 schema/body pairs over every supported keyword. proof: `node --test test/native/validate-parity.test.mjs` — Evidence 2026-12-14: 238 pairs, 0 mismatches with lowering on (Rust check) and with lowering off (JS check); `TARGET=express` green through Ajv.
+- [x] AC-3 [local]: An unsupported keyword throws at `validate()` with its name. proof: `node --test test/native/validate.test.mjs` — Evidence 2026-12-14: `pattern`, `oneOf` (inside `items`), `$ref`, `constructor` in `properties`, `__proto__` in `required`, a non-object schema and a missing `body` each throw with the name.
 - [ ] AC-4 [local]: Compat 1259/1261, full check, cdylib growth recorded. proof: `node scripts/compat-report.mjs && npm run check && ls -l *.node` — Evidence: pending.
 - [ ] AC-5 [local]: A json-post route with validation beats the same route with Ajv on express-rs by ≥20% RPS (or floor recorded); `bench/gate.sh` green. proof: `bench/ab.sh json-post-validate base=<snapshot>@uv new=<snapshot>@uv && bench/gate.sh` — Evidence: pending.
 
@@ -58,6 +58,23 @@ Most Express APIs validate JSON bodies with an npm validator (Ajv, zod, joi) on 
   `listen()`, and the `answer_body` phase (after the body is buffered, before any JS) answers an invalid body with 400.
   `express.json()` must accept only objects and arrays at the top level (`strict`), so the corpus tests scalar keywords
   nested as `{"v": …}`.
+- 2026-12-14 (two evaluators, one compiler): `lib/validate.js` walks the schema in JS for every request the lowered path
+  does not answer (another middleware before the route, lowering off, no body parser, the libuv lane passing the body
+  on). The schema itself has one authority: `src/native/validate.rs` compiles it, called from `validate()` through the
+  `validateSchema` export, so an unsupported keyword or prototype name throws at setup and the JS walker can assume the
+  subset. The two evaluators are pinned together by running the whole 238-pair corpus twice (lowered and with
+  `Symbol.for('express-rs.noLower')`), and by a test that the two answer byte-identical 400 bodies. Reason for a JS
+  walker instead of one FFI call: serde_json cannot represent a number that overflows to `Infinity` (`1e400`), and Ajv
+  rejects `Infinity` for `type: number`/`integer` while JS `typeof` calls it a number, so the decision needs the JS value
+  in exactly the case Rust cannot parse the body.
+- 2026-12-14 (Ajv semantics the subset copies, found by the corpus going red): `minLength`/`maxLength` count Unicode
+  code points, not UTF-16 units (`"😀"` is one character; `lib/validate.js` uses `[...value].length`, Rust
+  `chars().count()`); `type: number`/`integer` exclude `±Infinity` (Ajv emits `isFinite(data)`); `enum`/`const` compare
+  numbers as `f64`, so `1 === 1.0` and an integer past 2^53 is the double it rounds to.
+- 2026-12-14 (known limits, recorded not hidden): a body that is a JSON array at the top level stays with V8 (the
+  lowered `req.body` phase holds a serde_json object), as does any body serde_json rejects but `JSON.parse` accepts
+  (only out-of-range numbers, e.g. `1e400`); both then take the JS walker, so the decision is still Ajv's. A schema is
+  handed to Rust as JSON text, so a non-JSON value inside it (a function, `undefined`) is dropped before both checks.
 
 ## Execution Phases
 
@@ -67,9 +84,9 @@ Most Express APIs validate JSON bodies with an npm validator (Ajv, zod, joi) on 
 - [x] Corpus written against Ajv (red on express-rs). Crate decision recorded with size numbers. proof: `node --test test/native/validate-parity.test.mjs` — covers AC-2 (red). Evidence 2026-12-13: 238 pairs over 37 schemas covering every supported keyword (nested and, for objects and arrays, as the whole body); `TARGET=express` passes (Ajv middleware), express-rs fails with `express.validate is not implemented`.
 
 #### Phase 2: Rust validator and factory
-**Status:** NOT STARTED
-**Files:** `src/native/validate.rs`, `src/native/mod.rs`, `lib/native.js`, `test/native/validate.test.mjs`
-- [ ] 400 with 0 JS calls, parity green, unsupported keyword throws. proof: `node --test test/native/validate.test.mjs test/native/validate-parity.test.mjs` — covers AC-1, AC-2, AC-3.
+**Status:** DONE 2026-12-14
+**Files:** `src/native/validate.rs`, `src/native/mod.rs`, `src/lower/mod.rs`, `src/lower/ir.rs`, `lib/validate.js`, `lib/native.js`, `lib/lower.js`, `lib/express.js`, `test/native/validate.test.mjs`, `test/native/validate-parity.test.mjs`
+- [x] 400 with 0 JS calls, parity green, unsupported keyword throws. proof: `node --test test/native/validate.test.mjs test/native/validate-parity.test.mjs` — covers AC-1, AC-2, AC-3. Evidence 2026-12-14: `src/native/validate.rs` (schema compile + check, 11 unit tests) and the `answer_body` hook answering 400 before the handler; `lib/validate.js` (the JS walker) and `lib/lower.js` (`[validate, handler]` lowers, the schema rides on `LayerSpec.validate`); 5 tests in `validate.test.mjs` + the corpus twice in `validate-parity.test.mjs`; green on express-rs, `LANE=uv` and `TARGET=express` (the express-rs-only cases skip there). `addStage` no longer treats an unknown native kind as compression, so `app.use(express.validate(...))` ends the native run instead of registering a bogus stage.
 
 #### Phase 3: Verify and measure
 **Status:** NOT STARTED

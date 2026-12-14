@@ -58,6 +58,8 @@ pub struct LayerSpec {
   pub body: Option<bool>,
   /// True when that parser is the JSON one, without which a `req.body` read is not sound.
   pub json: Option<bool>,
+  /// RX-30: the `express.validate({ body })` schema of this route, as JSON text, when its first layer is one.
+  pub validate: Option<String>,
 }
 
 #[napi(object)]
@@ -96,6 +98,8 @@ pub struct Lowered {
 
 struct Route {
   program: Program,
+  /// RX-30: a body schema the request has to pass before the program runs.
+  schema: Option<serde_json::Value>,
 }
 
 #[derive(Default)]
@@ -252,8 +256,20 @@ impl Lowered {
     let Ok(mut program) = analyzer::lower_with(source, &names, json) else {
       return;
     };
+    let schema = match (&layer.validate, json) {
+      // Without the JSON parser before the route, Express's `req.body` is not the parsed body: keep it in V8.
+      (Some(_), false) => return,
+      (Some(text), true) => match crate::native::validate::compile(text) {
+        Ok(schema) => Some(schema),
+        Err(_) => return, // `lib/native.js` already threw at validate(): stay in V8 rather than guess
+      },
+      (None, _) => None,
+    };
+    if schema.is_some() {
+      program.needs_body = true; // the body is what gets checked: answer only once it is buffered
+    }
     program.after_body = after_body;
-    self.routes.push(Route { program });
+    self.routes.push(Route { program, schema });
     let idx = self.routes.len() - 1;
     let pos = match self.tries.iter().position(|(m, _)| *m == method) {
       Some(p) => p,
@@ -308,11 +324,22 @@ impl Lowered {
     if !self.routes[idx].program.needs_body || !json_utf8(parts) {
       return None;
     }
-    let Ok(serde_json::Value::Object(body)) = serde_json::from_slice(buffered) else {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(buffered) else {
       LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed);
       return None;
     };
-    let reply = self.run(idx, &raw, parts, Some(&body));
+    let Some(body) = value.as_object() else {
+      LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed);
+      return None;
+    };
+    // RX-30: an invalid body is answered here, before any JS runs; a valid one falls through to the handler.
+    if let Some(schema) = &self.routes[idx].schema {
+      if let Some(failure) = crate::native::validate::check(schema, &value) {
+        LOWERED_HITS.fetch_add(1, Ordering::Relaxed);
+        return Some(self.respond(&BAD_REQUEST, failure.body(), powered_by));
+      }
+    }
+    let reply = self.run(idx, &raw, parts, Some(body));
     match &reply {
       Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
       None => LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed),
@@ -383,6 +410,14 @@ impl Lowered {
     res
   }
 }
+
+/// The reply `express.validate` answers: an invalid body, before any handler runs.
+static BAD_REQUEST: Reply = Reply {
+  status: 400,
+  json: true,
+  headers: Vec::new(),
+  content_type: None,
+};
 
 /// A request whose reply Express computes from the path and query alone: an origin-form target made of bytes that
 /// `parseurl` leaves as they are, no body, no conditional headers (`req.fresh` would turn the reply into a 304).
@@ -500,6 +535,7 @@ mod tests {
       source: source.map(Into::into),
       body: None,
       json: None,
+      validate: None,
     }
   }
 
@@ -541,6 +577,7 @@ mod tests {
       source: None,
       body: None,
       json: None,
+      validate: None,
     };
     let t = table(vec![
       layer("/a/:id", &["get"], Some(H)),
@@ -558,6 +595,7 @@ mod tests {
       source: None,
       body: Some(true),
       json: Some(true),
+      validate: None,
     };
     let t = table(vec![
       layer("/a/:id", &["get"], Some(H)),

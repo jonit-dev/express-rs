@@ -89,6 +89,14 @@ Framework item found while gating RX-25, closed 2026-12-13: a handler that set `
 valid reply. The cause was the JSON-route fast path taking `res.set` chains its `res` stand-in cannot run; see the RX-25
 Phase 2 gate follow-ups.
 
+**RX-30 Phase 2 · 2026-12-14 (done).** `express.validate({ body })` is in: `src/native/validate.rs` compiles the keyword
+subset (one authority, so an unsupported keyword or prototype name throws at setup) and checks the buffered body in the
+RX-25 `answer_body` phase, answering 400 before any JS runs; `lib/validate.js` walks the same schema when the route
+stays in V8, and `lib/lower.js` lowers `[validate(schema), handler]` with the schema on the layer spec. The 238-pair Ajv
+corpus runs twice (lowered and with lowering off) and the two paths answer byte-identical 400 bodies. Two Ajv rules the
+corpus taught the subset: lengths count code points, and `type: number` excludes `Infinity`. Phase 3 (Ajv-vs-native A/B
+and gate) needs a quiet laptop window.
+
 **RX-24 · 2026-12-13.** Closed. The `MODE=ws` harness and `bench/go-ws`
 (`gorilla/websocket`, pinned) held 100,000 idle WebSockets on both targets for
 60 s. SSE keeps its win (3.5× lower than Go, 4.6× on `LANE=uv`); the WebSocket

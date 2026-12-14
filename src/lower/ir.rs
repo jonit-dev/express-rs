@@ -99,7 +99,8 @@ pub struct Program {
   pub ops: Vec<Op>,
   pub locals: u8,
   pub replies: Vec<Reply>,
-  /// True when the handler reads `req.body`: answered only after the body is buffered, never on the early path.
+  /// True when the answer needs the buffered body: the handler reads `req.body`, or a schema checks it. Such a
+  /// route is answered only after the body is buffered, never on the early path.
   pub needs_body: bool,
   /// True when `express.json()` runs before this route: the parser may answer 400/413 itself, so the lowered
   /// path only answers requests that cannot carry a body.

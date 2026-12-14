@@ -207,11 +207,14 @@ A native layer only runs in Rust while it sits in front of every JS layer. After
 
 ## Opt-in native middleware
 
-Three express-rs-only factories. They do nothing until you call them. Real Express has no equivalent, so an app that uses them no longer runs on `express`.
+Four express-rs-only factories. They do nothing until you call them. Real Express has no equivalent, so an app that uses them no longer runs on `express`.
 
 - `express.rateLimit({ windowMs, limit, key })` counts requests per window and answers 429 with `express-rate-limit`'s `RateLimit-*` headers (draft-6). `key: 'ip'` (default) is checked in Rust with no JS call when the layer leads the stack and `trust proxy` is off. A `key` function runs in JS.
 - `express.cache({ ttlMs, vary })` stores 200 replies to `GET` and serves repeats from Rust with no JS call (when the layer leads the stack). It skips replies that say `no-store`, `no-cache` or `private`, set a cookie, or vary on a header not in `vary`. A request with `Authorization` or `Cookie` is not served from it (list `cookie` in `vary` to cache per cookie). Put it before the rate limit to serve hits from Rust; behind the limiter it stays in JS so every hit is counted.
 - `express.multipart({ dest })` parses `multipart/form-data` in Rust and writes each file to `dest` as it arrives, so memory stays flat for any upload size. `req.body` and `req.files` have multer's shape. `express.multipart({ onFile(file, stream) {} })` hands each file part to your function as a stream instead (for S3 and similar).
+- `express.validate({ body })` checks the JSON body against a JSON Schema 2020-12 subset (`type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`) and answers `400` with `{ errors: [{ instancePath, keyword, message }] }`. Mount it after `express.json()` and before the handler: Rust checks the body it already buffered and rejects it before any JS runs. Any other keyword throws at `express.validate()`, and a schema naming a prototype member (`constructor`, `toString`, `__proto__`) does too. Keep the same checks on real Express with Ajv, which decides identically; `test/native/validate-parity.test.mjs` pins 238 schema/body pairs to Ajv.
+
+`express.validate` needs `express.json()` in front of the route to see a body, and a schema with any other keyword throws where you call it, not per request. `test/native/validate-parity.test.mjs` pins 238 schema/body pairs to Ajv, which is what an app keeps using on real Express.
 
 State of the rate limit and the cache lives in the process. In a cluster, each process limits and caches on its own, like the default memory store of `express-rate-limit`.
 
@@ -224,6 +227,14 @@ app.use(express.rateLimit({ windowMs: 60_000, limit: 100 }))
 app.use(express.cache({ ttlMs: 5_000 }))
 app.get('/time', (req, res) => res.json({ now: Date.now() }))
 app.post('/upload', express.multipart({ dest: os.tmpdir() }), (req, res) => res.json(req.files.length))
+app.post(
+  '/orders',
+  express.json(),
+  express.validate({
+    body: { type: 'object', properties: { qty: { type: 'integer', minimum: 1 } }, required: ['qty'] },
+  }),
+  (req, res) => res.status(201).json({ qty: req.body.qty }),
+)
 
 const server = app.listen(0, async () => {
   const base = `http://127.0.0.1:${server.address().port}`

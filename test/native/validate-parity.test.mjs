@@ -9,6 +9,7 @@ import { express, isExpress, start } from '../integration/_target.mjs'
 const require = createRequire(import.meta.url)
 const Ajv2020 = require('ajv/dist/2020')
 const ajv = new Ajv2020({ strictTypes: false })
+const native = isExpress ? undefined : require('../../index.js')
 
 // [schema, JSON texts of the value under test]. Each value is tested nested as {"v": <value>}; object and array
 // values are also tested as the whole body.
@@ -105,20 +106,20 @@ function ajvValidate({ body }) {
   return (req, res, next) => (check(req.body) ? next() : res.status(400).json({ errors: check.errors }))
 }
 
-// Until RX-30 Phase 2 lands express.validate, the red run is reported as a todo so `npm test` stays usable.
-const todo = !isExpress && typeof express.validate !== 'function' && 'RX-30 Phase 2: express.validate'
-
-test('AC-2: accept/reject decisions match Ajv 2020 on the corpus', { todo }, async () => {
-  assert.ok(pairs.length >= 200, `corpus has ${pairs.length} pairs`)
+// The whole corpus against one app: the pairs whose answer differs from Ajv's.
+async function mismatches(lower) {
   const validate = isExpress ? ajvValidate : express.validate
   assert.equal(typeof validate, 'function', 'express.validate is not implemented')
   const app = express()
+  // RX-30 Phase 2: with lowering off every route answers through the JS check, which must decide the same.
+  if (!isExpress) app[Symbol.for('express-rs.noLower')] = !lower
   app.use(express.json())
   for (const path of new Set(pairs.map((p) => p.path))) {
     app.post(path, validate({ body: schemaFor(path) }), (req, res) => res.json({ ok: true }))
   }
   const s = await start(app)
   try {
+    const hits = native?.loweredCount()
     const wrong = []
     for (const { path, text } of pairs) {
       const want = ajv.validate(schemaFor(path), JSON.parse(text)) ? 200 : 400
@@ -130,8 +131,20 @@ test('AC-2: accept/reject decisions match Ajv 2020 on the corpus', { todo }, asy
       await r.arrayBuffer()
       if (r.status !== want) wrong.push(`${path} ${text}: got ${r.status}, Ajv ${want}`)
     }
-    assert.deepEqual(wrong, [])
+    // Each test runs one app in one process: the corpus proves the Rust check when it lowered, the JS one when not.
+    if (native) assert.equal(native.loweredCount() > hits, lower, `lowering ${lower ? 'on' : 'off'}`)
+    return wrong
   } finally {
     await s.close()
   }
+}
+
+test('AC-2: accept/reject decisions match Ajv 2020 on the corpus', async () => {
+  assert.ok(pairs.length >= 200, `corpus has ${pairs.length} pairs`)
+  assert.deepEqual(await mismatches(true), [])
+})
+
+// Express has no lowering to turn off: both targets would run Ajv twice.
+test('AC-2: the JS check decides the same when lowering is off', { skip: isExpress }, async () => {
+  assert.deepEqual(await mismatches(false), [])
 })

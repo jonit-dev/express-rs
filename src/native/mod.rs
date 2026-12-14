@@ -8,6 +8,7 @@ pub(crate) mod middleware;
 pub mod multipart;
 pub mod rate_limit;
 pub mod static_files;
+pub mod validate;
 
 /// One response stage, in Express order. A compression stage covers only the stages after it.
 pub enum Stage {
