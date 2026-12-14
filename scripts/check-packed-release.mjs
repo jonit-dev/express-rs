@@ -49,6 +49,7 @@ function expectedPlatforms(manifest) {
     const abi = parseTriple(target).platformArchABI
     platforms.set(abi, {
       package: `${manifest.name}-${abi}`,
+      abi,
       binary: `${manifest.napi.binaryName}.${abi}.node`,
     })
   }
@@ -90,6 +91,34 @@ function addonsIn(files) {
   return [...files.keys()].filter((file) => file.endsWith('.node'))
 }
 
+// The `os`/`cpu`/`libc` a platform package must declare, derived from its ABI triple. npm picks an optional
+// dependency by these fields, so a musl tarball claiming glibc installs on the wrong platform silently.
+export function platformFields(abi) {
+  const [os, cpu, tag] = abi.split('-')
+  const fields = { os: [os], cpu: [cpu] }
+  if (os === 'linux' && (tag === 'gnu' || tag === 'musl')) fields.libc = [tag === 'gnu' ? 'glibc' : tag]
+  return fields
+}
+
+function checkFields(name, entry, abi) {
+  const errors = []
+  const want = platformFields(abi)
+  for (const field of ['os', 'cpu', 'libc']) {
+    const got = entry.manifest[field]
+    // `@napi-rs/cli` writes `os` and `cpu` only; a `libc` it does not write must stay absent, and one that is
+    // there must still be the right one, so a hand-edited package cannot claim the wrong libc.
+    if (got === undefined && field === 'libc') continue
+    if (!want[field]) {
+      if (got !== undefined) errors.push(`${name}: ${field} ${JSON.stringify(got)} on a platform that has none`)
+      continue
+    }
+    if (JSON.stringify(got) !== JSON.stringify(want[field])) {
+      errors.push(`${name}: ${field} ${JSON.stringify(got)} != ${JSON.stringify(want[field])}`)
+    }
+  }
+  return errors
+}
+
 function checkPlatform(platform, entry, version, artifactsDir) {
   const errors = []
   const { package: name, binary } = platform
@@ -97,6 +126,7 @@ function checkPlatform(platform, entry, version, artifactsDir) {
   if (entry.manifest.version !== version) {
     errors.push(`${name}: version ${entry.manifest.version} != ${version}`)
   }
+  errors.push(...checkFields(name, entry, platform.abi))
   const addons = addonsIn(entry.files)
   if (!entry.files.has(expected)) {
     errors.push(`${name}: missing ${expected} (addons: ${addons.join(', ') || 'none'})`)
@@ -124,6 +154,10 @@ export function checkRelease(packDir, { artifactsDir } = {}) {
   }
   const packed = packages.get(manifest.name)
   errors.push(...checkOptionalDependencies(packed.manifest, platforms, manifest.version))
+  // The root package must install everywhere: a stray platform field would hide it from most machines.
+  for (const field of ['os', 'cpu', 'libc']) {
+    if (packed.manifest[field] !== undefined) errors.push(`root package.json: unexpected ${field}`)
+  }
   for (const [abi, platform] of platforms) {
     const entry = packages.get(platform.package)
     if (!entry) errors.push(`missing ${platform.package} tarball (${abi})`)

@@ -9,6 +9,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
 import { parseTriple } from '@napi-rs/cli'
+import { platformFields } from '../scripts/check-packed-release.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
@@ -48,7 +49,13 @@ function defaultDeps() {
 }
 
 // One knobs object per failure keeps each test to the mutation it asserts.
-function build({ deps = defaultDeps(), looseAddon = false, binary = () => null, skip = null } = {}) {
+function build({
+  deps = defaultDeps(),
+  looseAddon = false,
+  binary = () => null,
+  skip = null,
+  fields = (abi) => platformFields(abi),
+} = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'packed-install-'))
   const artifacts = path.join(dir, 'artifacts')
   fs.mkdirSync(artifacts)
@@ -63,7 +70,7 @@ function build({ deps = defaultDeps(), looseAddon = false, binary = () => null, 
     if (abi === skip) continue
     const bytes = Buffer.from(`addon ${abi}`)
     fs.writeFileSync(path.join(artifacts, binding(abi)), bytes)
-    const platform = { name: `${pkg.name}-${abi}`, version: pkg.version, main: binding(abi) }
+    const platform = { name: `${pkg.name}-${abi}`, version: pkg.version, main: binding(abi), ...fields(abi) }
     const packed = {
       'package/package.json': Buffer.from(JSON.stringify(platform)),
       [`package/${binding(abi)}`]: binary(abi) ?? bytes,
@@ -77,6 +84,8 @@ function failures(options) {
   const { dir, artifacts } = build(options)
   return { dir, ...failuresIn(dir, artifacts) }
 }
+
+const failureFor = failures
 
 function failuresIn(dir, artifacts) {
   const run = spawnSync(
@@ -104,6 +113,18 @@ test('a missing optional dependency fails', (t) => {
   t.after(() => fs.rmSync(run.dir, { recursive: true, force: true }))
   assert.equal(run.status, 1)
   assert.match(run.output, /FAIL root optionalDependencies: missing express-rs-win32-x64-msvc/)
+})
+
+test('a platform package labelled for the wrong libc or cpu fails', (t) => {
+  // A musl tarball that claims glibc installs on the wrong machines, so the fields are checked structurally.
+  const wrongLibc = failureFor({ fields: (abi) => ({ ...platformFields(abi), libc: ['musl'] }) })
+  t.after(() => fs.rmSync(wrongLibc.dir, { recursive: true, force: true }))
+  assert.equal(wrongLibc.status, 1)
+  assert.match(wrongLibc.output, /FAIL express-rs-linux-x64-gnu: libc \["musl"\] != \["glibc"\]/)
+  const wrongCpu = failureFor({ fields: (abi) => ({ ...platformFields(abi), cpu: ['arm64'] }) })
+  t.after(() => fs.rmSync(wrongCpu.dir, { recursive: true, force: true }))
+  assert.equal(wrongCpu.status, 1)
+  assert.match(wrongCpu.output, /FAIL express-rs-darwin-x64: cpu \["arm64"\] != \["x64"\]/)
 })
 
 test('a wrong pinned version and an extra package both fail', (t) => {
