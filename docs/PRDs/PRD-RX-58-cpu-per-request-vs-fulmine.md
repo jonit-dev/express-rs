@@ -84,6 +84,12 @@ there, so their RPS ratio says nothing (CPU per request still does).
 - 2026-12-14 (agent): tier 3 rows (hello, hello-pure, validate-shape, equal-core hello) keep their editorial tier, so
   they stay out of Fix next unless they fail the Express gate. They still show CPU per request and cores burned in the
   tier 3 list. Phase 3 works on them by profile, not by dashboard rank.
+- 2026-12-14 (agent): Phase 2 negative — uv at any core count rejected; keep `CROSSOVER = 1` (lib/lane.js unchanged).
+  The uv lane cuts CPU per request on every unpinned row (0.26x-0.68x of Tokio) but runs all HTTP on the V8 thread,
+  so RPS drops below fulmine on hello (0.90x) and realistic-stack (0.71x) and p99 rises above fulmine on the same
+  rows; the goal's gate requires RPS and p99 parity with fulmine. Evidence: the uv-vs-Tokio table under Phase 2
+  (`bench/results/20261214-192457-uv-lane-4b51a5c6.log` vs `bench/results/20261214-190051-workloads-4b51a5c6.json`).
+  AC-4 stays open (json-post@4c 14.2 vs 5.1 µs per request = 2.78x).
 
 ## Execution Phases
 
@@ -93,7 +99,54 @@ there, so their RPS ratio says nothing (CPU per request still does).
 - [x] Clean-tree baseline on the laptop. proof: result JSON — Evidence: AC-3.
 
 ### Phase 2 — stop the idle-core waste (json-post@4c)
-**Status:** TODO
+**Status:** NEGATIVE 2026-12-14 — the goal's gate (uv lower CPU per request on every row, RPS >= fulmine, p99 <=
+fulmine) fails; `CROSSOVER = 1` stays. No code, test or gate change.
+
+#### uv lane vs Tokio lane (2026-12-14, `4b51a5c6`)
+
+Same commit, same snapshot of `lib/` and the same release `.node` (6,020,064 B): i7-1360P (16 threads), Node v24.22.1,
+`oha -c 100 -z 10s -w` (warm-up `-c 50 -z 2s`), median of 3, interleaved targets, zero errors on every row.
+
+- Tokio lane: `bench/results/20261214-190051-workloads-4b51a5c6.json` (`LANE=auto`, load 9.1; unpinned rows run Tokio).
+- uv lane: `bench/results/20261214-192457-uv-lane-4b51a5c6.log` (`LANE=uv RECORD=0`, load 12.3).
+
+Cells: RPS / CPU µs per request / p99 ms. The equal-core rows (workers=4, `isolates = 4`) already picked uv in the
+Tokio run, so for them the two columns are the same lane run twice (control, within 2% RPS and 0-10% CPU per request).
+Fulmine is the interleaved fulmine of the uv run (`LANE=uv` makes only express-rs change lane).
+Gate = uv CPU per request lower than Tokio, uv RPS >= fulmine, uv p99 <= fulmine.
+
+| Row | Tokio lane | uv lane | uv/Tokio RPS | fulmine (uv run) | uv gate |
+|---|---|---|---|---|---|
+| hello | 293k / 22.9 / 0.76 | 169k / 5.9 / 1.1 | 0.58x | 188k / 5.3 / 1.0 | FAIL: RPS 0.90x, p99 1.1 > 1.0 |
+| hello-pure | 470k / 15.5 / 0.70 | 219k / 4.6 / 0.9 | 0.46x | 187k / 5.4 / 1.0 | pass |
+| validate-shape | 390k / 19.5 / 0.68 | 103k / 8.6 / 4.4 | 0.26x | 81k / 11.1 / 7.5 | pass |
+| realistic-stack | 46k / 45.6 / 4.67 | 33k / 31.2 / 3.6 | 0.72x | 46k / 22.0 / 2.4 | FAIL: RPS 0.71x, p99 3.6 > 2.4 (CPU 31.2 vs its 22.0) |
+| json-post@1c | 193k / 5.1 / 1.02 | 187k / 5.3 / 1.0 | 0.97x | 111k / 9.0 / 1.8 | pass (uv in both runs: the rule picks uv at 1 core) |
+| json-post@4c | 190k / 14.2 / 1.55 | 201k / 5.0 / 1.0 | 1.06x | 115k / 8.8 / 1.7 | pass |
+| equal-core hello | 287k / 7.9 / 8.14 | 287k / 8.1 / 8.1 | 1.00x | 288k / 7.3 / 8.1 | FAIL: RPS 0.99x (CPU 8.1 vs its 7.3) |
+| equal-core validate | 270k / 7.8 / 8.16 | 265k / 8.6 / 8.2 | 0.98x | 217k / 12.1 / 8.2 | pass |
+| equal-core stack | 97k / 40.9 / 2.25 | 97k / 40.0 / 2.8 | 1.00x | 130k / 30.7 / 1.7 | FAIL: RPS 0.74x, p99 2.8 > 1.7 (CPU 40.0 vs its 30.7) |
+| equal-core json-post | 271k / 7.1 / 8.16 | 266k / 7.1 / 8.2 | 0.98x | 238k / 12.2 / 8.2 | pass |
+
+Verdict: the CPU-per-request half of the gate holds — the uv lane is lower on every row where it differs from Tokio
+(hello 5.9 vs 22.9, hello-pure 4.6 vs 15.5, validate-shape 8.6 vs 19.5, realistic-stack 31.2 vs 45.6, json-post@4c
+5.0 vs 14.2 µs). The parity half does not: RPS falls below fulmine on hello (0.90x), realistic-stack (0.71x),
+equal-core hello (0.99x) and equal-core stack (0.74x), and p99 rises above fulmine on hello (1.1 vs 1.0),
+realistic-stack (3.6 vs 2.4) and equal-core stack (2.8 vs 1.7). Against the Tokio lane the uv lane loses 42% RPS on
+hello, 54% on hello-pure, 74% on validate-shape and 28% on realistic-stack; only json-post@4c gains (1.06x RPS,
+0.35x CPU per request).
+
+Why: the uv lane serves every request on the V8 thread, so CPU per request falls because one request stops being
+spread over several threads, not because less work is done. Its ceiling is one core: 169k on hello against the Tokio
+lane's 293k on 6.7 cores. Host load differed (12.3 vs 9.1), so the uv run's fulmine figures sit below the Baseline
+(e.g. validate-shape 81k vs 128k); the gate compares uv against the fulmine of its own interleaved run, and the
+equal-core control shows the lanes themselves reproduce within 2% RPS between the two runs.
+
+Next lever for AC-4, for the owner: the one row the uv lane wins outright (json-post@4c) is the row where one thread
+is enough; the equal-core rows show the uv lane at one isolate per core at 266k RPS / 7.1 µs per request on
+json-post with `{ workers: 4 }` (RX-28; p99 8.2 ms on every server there, so the client is the limit). A lane rule
+cannot separate the rows (hello and json-post@4c are both plain HTTP/1.1 without native offloads), so Phase 2 has no
+honest cutover.
 
 ### Phase 3 — close the hello and validate-shape gap
 **Status:** TODO

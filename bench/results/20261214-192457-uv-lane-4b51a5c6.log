@@ -1,0 +1,31 @@
+
+Targets in each cell: express / express-rs / fulmine / go.  Lane: uv.
+
+| Row | RPS | p99 (ms) | RSS (MiB) | express-rs vs express | express-rs vs fulmine | express-rs vs go | Goal | Result |
+|---|---|---|---|---|---|---|---|---|
+| hello | 59384 / 169052 / 187875 / 244067 | 2.1 / 1.1 / 1.0 / 2.0 | 117 / 77 / 81 / 24 | 2.85x | 0.90x | 0.69x | vs fulmine >=2.00x | FAIL |
+| equal-core hello (4c, express-rs workers=4 vs fulmine cluster=4; vs fulmine = RPS per GiB RSS) | - / 286560 / 288074 / 266264 | - / 8.1 / 8.1 / 3.3 | - / 163 / 384 / 18 | - | 2.34x (1795497 vs 768432) | 0.12x (1795497 vs 15220128) | RPS 0.99x >=2x, RPS/GiB >=1.00x vs fulmine | FAIL |
+| hello-pure | 58990 / 218609 / 186668 / 239713 | 2.1 / 0.9 / 1.0 / 2.0 | 118 / 74 / 82 / 24 | 3.71x | 1.17x | 0.91x | vs fulmine >=2.00x | FAIL |
+| validate-shape | 40070 / 102550 / 81071 / 37772 | 4.5 / 4.4 / 7.5 / 19.5 | 120 / 74 / 80 / 24 | 2.56x | 1.26x | 2.71x | vs fulmine >=2.00x | FAIL |
+| equal-core validate (4c, express-rs workers=4 vs fulmine cluster=4; vs fulmine = RPS per GiB RSS) | - / 265400 / 217062 / 231847 | - / 8.2 / 8.2 / 2.9 | - / 154 / 371 / 18 | - | 2.93x (1759651 vs 599664) | 0.13x (1759651 vs 13545225) | RPS 1.22x >=2x, RPS/GiB >=1.00x vs fulmine | FAIL |
+| realistic-stack | 26317 / 32631 / 45892 / 109243 | 4.4 / 3.6 / 2.4 / 5.6 | 123 / 121 / 109 / 22 | 1.24x | 0.71x | 0.30x | vs fulmine >=2.00x | FAIL |
+| equal-core realistic-stack (4c, express-rs workers=4 vs fulmine cluster=4; vs fulmine = RPS per GiB RSS) | - / 96824 / 130040 / 128186 | - / 2.8 / 1.7 / 3.0 | - / 271 / 405 / 18 | - | 1.11x (365787 vs 328640) | 0.05x (365787 vs 7393453) | RPS 0.74x >=2x, RPS/GiB >=1.00x vs fulmine | FAIL |
+| json-post@1c | 40159 / 187386 / 110856 / 80434 | 4.8 / 1.0 / 1.8 / 2.6 | 115 / 77 / 78 / 17 | 4.67x | 1.69x | 2.33x | vs express >=5x, vs fulmine >=2.00x, p99 <=0.5x express | FAIL |
+| json-post@4c | 41147 / 200531 / 114781 / 248931 | 4.6 / 1.0 / 1.7 / 2.5 | 107 / 77 / 82 / 18 | 4.87x | 1.75x | 0.81x | vs express >=5x, vs fulmine >=2.00x, p99 <=0.5x express | FAIL |
+| equal-core json-post (4c, express-rs workers=4 vs fulmine cluster=4; vs fulmine = RPS per GiB RSS) | - / 265577 / 238372 / 214634 | - / 8.2 / 8.2 / 2.8 | - / 156 / 374 / 18 | - | 2.67x (1738615 vs 652192) | 0.14x (1738615 vs 12448034) | RPS 1.11x >=2x, RPS/GiB >=1.00x vs fulmine | FAIL |
+
+Server CPU µs/req (express / express-rs / fulmine / go):
+- hello: 17.2 / 5.9 / 5.3 / 35.1
+- equal-core-hello: - / 8.1 / 7.3 / 11.7
+- hello-pure: 17.3 / 4.6 / 5.4 / 36.0
+- validate-shape: 25.7 / 8.6 / 11.1 / 65.0
+- equal-core-validate: - / 8.6 / 12.1 / 14.4
+- realistic-stack: 38.7 / 31.2 / 22.0 / 85.1
+- equal-core-realistic-stack: - / 40.0 / 30.7 / 29.9
+- json-post@1c: 24.7 / 5.3 / 9.0 / 12.4
+- json-post@4c: 24.9 / 5.0 / 8.8 / 13.9
+- equal-core: - / 7.1 / 12.2 / 16.8
+
+CPU: 13th Gen Intel(R) Core(TM) i7-1360P (16 threads), load 12.3, Node v24.22.1. oha -c 100 -z 10s -w (warm-up -c 50 -z 2s), median of 3 runs, interleaved targets; RSS summed over the server's process group after the timed run; snapshot /tmp/tmp.7351TgaMMb/snap.
+Pinned rows (json-post, equal-core): express-rs runs { workers: N } only in the equal-core rows; server on the first threads of the first N cores via taskset, oha on other cores. Pass/fail is a report, not a build gate.
+EXIT=0
