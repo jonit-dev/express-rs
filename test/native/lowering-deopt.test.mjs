@@ -1,6 +1,7 @@
 // RX-25 AC-2: an input the IR does not model hands the untouched request to V8 before any byte is sent; the reply
 // is Express's, and the deopt counter grows. Every case also runs on real express@5 (TARGET=express).
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { express, isExpress, start } from '../integration/_target.mjs'
@@ -17,8 +18,35 @@ function makeApp() {
     if (req.query.n < 5) return res.json({ low: true, id: req.params.id })
     return res.json({ low: false, id: req.params.id })
   })
+  // Header reads lower, but a repeated header or non-ASCII bytes decode differently here than in Node.
+  app.get('/h/:id', (req, res) => res.json({ v: req.get('x-a'), f: req.get('referrer'), r: req.headers.referrer }))
   return app
 }
+
+// Raw requests: fetch cannot send a repeated header or arbitrary bytes.
+function raw(base, path, headers) {
+  const { hostname, port } = new URL(base)
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname, port, method: 'GET', path, agent: false, timeout: 5000, headers }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('timeout', () => req.destroy(new Error(`no answer: ${path}`)))
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+// [case, request headers, expected body, deopts to V8?]
+const headerCases = [
+  ['plain value', { 'x-a': 'v1' }, '{"v":"v1"}', false],
+  ['repeated header', { 'x-a': ['a', 'b'] }, '{"v":"a, b"}', true],
+  ['non-ASCII bytes', { 'x-a': Buffer.from('\u00e9', 'utf8') }, null, true],
+  // `req.get` folds referer/referrer; the `req.headers` map does not, and neither does Node.
+  ['referer folds for req.get only', { referer: 'http://r/' }, '{"f":"http://r/"}', false],
+  ['empty referer', { referer: '' }, '{"f":""}', false],
+]
 
 // [path, expected status, expected body, deopts to V8?]
 const cases = [
@@ -46,6 +74,26 @@ for (const [path, status, body, deopt] of cases) {
       assert.equal(r.status, status)
       if (body !== null) assert.equal(await r.text(), body)
       else await r.text()
+      if (native) {
+        assert.equal(deopts1 - deopts0, deopt ? 1 : 0, 'deopt counter')
+        assert.equal(hits1 - hits0, deopt ? 0 : 1, 'lowered counter')
+        assert.equal(js1 - js0, deopt ? 1 : 0, 'JS calls')
+      }
+    } finally {
+      await s.close()
+    }
+  })
+}
+
+for (const [label, headers, body, deopt] of headerCases) {
+  test(`AC-2: request header, ${label}${deopt ? ' (deopt to V8)' : ' (lowered)'}`, async () => {
+    const s = await start(makeApp())
+    try {
+      const [hits0, deopts0, js0] = stats()
+      const r = await raw(s.base, '/h/1', headers)
+      const [hits1, deopts1, js1] = stats()
+      assert.equal(r.status, 200)
+      if (body !== null) assert.equal(r.body, body)
       if (native) {
         assert.equal(deopts1 - deopts0, deopt ? 1 : 0, 'deopt counter')
         assert.equal(hits1 - hits0, deopt ? 0 : 1, 'lowered counter')

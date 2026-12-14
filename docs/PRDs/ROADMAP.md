@@ -83,6 +83,11 @@ path that reaches the end without a value deopts to V8, and every path must agre
 reply's status and kind, and request headers (`req.get`, `req.headers.x`) are readable.
 Reply headers (`res.set`) land too; `res.type` and `req.body` are the rest of Phase 2.
 
+Open framework item found while gating RX-25 (not a lowering bug): a handler that sets
+`transfer-encoding` itself sends no reply at all — the reply writer emits `content-length` beside it, so the
+response is never framed (Express answers `200` chunked). Reproduce with
+`app.get('/x', (req, res) => res.set('transfer-encoding', 'chunked').json({}))` on express-rs and on Express.
+
 **RX-24 · 2026-12-13.** Closed. The `MODE=ws` harness and `bench/go-ws`
 (`gorilla/websocket`, pinned) held 100,000 idle WebSockets on both targets for
 60 s. SSE keeps its win (3.5× lower than Go, 4.6× on `LANE=uv`); the WebSocket

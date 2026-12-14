@@ -29,6 +29,8 @@ pub enum Op {
   Header {
     name: HeaderName,
     fallback: Option<HeaderName>,
+    /// Treat an empty value as absent: Express's `referrer || referer` skips a falsy one.
+    empty_is_miss: bool,
   },
   /// Push `Date.now()`.
   DateNow,

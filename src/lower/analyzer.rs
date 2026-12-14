@@ -252,7 +252,8 @@ impl<'r> Compiler<'r> {
       return Err("reply is not on res");
     }
     let status = status.unwrap_or(200);
-    for (name, value) in setters {
+    // Collected from the reply inward, so replay them in call order: the last `res.set` on a name wins.
+    for (name, value) in setters.into_iter().rev() {
       self.add_header(name, value)?;
     }
     let [arg] = &call.arguments[..] else {
@@ -270,14 +271,14 @@ impl<'r> Compiler<'r> {
   }
 
   /// `req.headers.<name>` and `req.get('<name>')`, both case-insensitive as Node's lowercased header names are.
-  fn header(&mut self, name: &str) -> Res {
+  fn header(&mut self, name: &str, fold: bool) -> Res {
     let lower = name.to_ascii_lowercase();
     // Node hands `set-cookie` to JS as an array, and the VM has no header arrays.
     if lower == "set-cookie" {
       return Err("set-cookie is an array");
     }
-    // Express reads `headers.referrer || headers.referer` for either spelling.
-    let (primary, fallback) = if lower == "referer" || lower == "referrer" {
+    // Express reads `headers.referrer || headers.referer` for either spelling, but only in `req.get`.
+    let (primary, fallback) = if fold && (lower == "referer" || lower == "referrer") {
       ("referrer", Some("referer"))
     } else {
       (lower.as_str(), None)
@@ -286,18 +287,31 @@ impl<'r> Compiler<'r> {
     self.ops.push(Op::Header {
       name: parse(primary)?,
       fallback: fallback.map(parse).transpose()?,
+      // A miss on the primary means falsy in `||`, so an empty value falls through.
+      empty_is_miss: fold,
     });
     Ok(())
   }
 
   fn add_header(&mut self, name: &str, value: &str) -> Res {
     let lower = name.to_ascii_lowercase();
-    // The reply writer computes these, and `res.set` on them also has mime/charset rules the IR does not model.
+    // The reply writer computes these four, and `res.set` on them also has mime/charset rules the IR does not
+    // model. The rest are framing and hop-by-hop names hyper owns: a `transfer-encoding` next to the computed
+    // `content-length` leaves the reply unframed, and the connection would send no bytes at all.
     if matches!(
       lower.as_str(),
-      "content-type" | "content-length" | "etag" | "x-powered-by"
+      "content-type"
+        | "content-length"
+        | "etag"
+        | "x-powered-by"
+        | "transfer-encoding"
+        | "connection"
+        | "keep-alive"
+        | "upgrade"
+        | "te"
+        | "trailer"
     ) {
-      return Err("reply header is computed by the framework");
+      return Err("reply header is owned by the framework");
     }
     HeaderName::from_bytes(lower.as_bytes()).map_err(|_| "header name is not valid")?;
     if HeaderValue::from_str(value).is_err() {
@@ -448,7 +462,8 @@ impl<'r> Compiler<'r> {
         return Err("req.get takes one string literal");
       };
       let name = plain(name.lone_surrogates, name.value.as_str()).ok_or("string with a lone surrogate")?;
-      return self.header(name);
+      // `req.get` is where Express folds `referrer || referer`; `req.headers.x` reads the map as-is.
+      return self.header(name, true);
     }
     if !c.arguments.is_empty() {
       return Err("unsupported call");
@@ -479,7 +494,7 @@ impl<'r> Compiler<'r> {
           .push(Op::Param(u8::try_from(i).map_err(|_| "too many route params")?));
       }
       "query" => self.ops.push(Op::Query(name.into())),
-      "headers" => self.header(name)?,
+      "headers" => self.header(name, false)?,
       _ => return Err("unsupported member access"),
     }
     Ok(())
@@ -595,6 +610,8 @@ mod tests {
     for bad in [
       "(req, res) => res.set('Content-Type', 'text/plain').json({})",
       "(req, res) => res.set('content-length', '1').json({})",
+      "(req, res) => res.set('transfer-encoding', 'chunked').json({})",
+      "(req, res) => res.set('Connection', 'keep-alive').json({})",
       "(req, res) => res.set(name, 'b').json({})",
     ] {
       assert!(lower(bad, &[]).is_err(), "{bad}");

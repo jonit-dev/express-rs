@@ -52,6 +52,8 @@ const shapes = [
   ['setheader', "res.set('x-a', 'b').json({})", true], // RX-25 Phase 2: reply headers ride the Program
   ['setstatus', "res.set('x-a', 'b').status(201).json({ ok: true })", true],
   ['setbanned', "res.set('Content-Type', 'text/plain').json({})", false],
+  ['setdup', "res.set('x-a', '1').set('x-a', '2').json({})", true], // last call wins, as in Express
+  ['refold', "res.json({ f: req.get('referrer'), r: req.headers.referrer })", true],
   ['badparam', 'res.json({ x: req.params.other })', false],
   ['jsonp', 'res.jsonp({ a: 1 })', false],
 ]
@@ -290,14 +292,22 @@ async function servers(setup) {
 }
 
 // One route x every id x every query: same reply as Express; lowered routes skip JS on happy inputs.
+// Request headers a route needs to see; both servers get the same ones.
+const reqHeaders = {
+  header: { 'x-ward': 'w1' },
+  headerdot: { 'x-ward': 'w1', 'x-absent-2': 'kept' },
+  refold: { referer: 'http://r/' },
+}
+
 async function checkRoute(s, route, counts) {
+  const extra = reqHeaders[route] ?? {}
   for (const id of ids) {
     for (const q of queries) {
       const path = `/${route}/${id}${q}`
       const before = jsCalls()
-      const got = await call(s.rs.base, 'GET', path)
+      const got = await call(s.rs.base, 'GET', path, extra)
       const viaJs = jsCalls() - before
-      const want = await call(s.ex.base, 'GET', path)
+      const want = await call(s.ex.base, 'GET', path, extra)
       assert.deepEqual(normal(got, route), normal(want, route), path)
       counts.checked++
       if (isExpress) continue
