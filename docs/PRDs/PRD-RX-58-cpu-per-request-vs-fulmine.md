@@ -144,6 +144,17 @@ because Phase 2 made no lane or engine change.
 **Status:** NEGATIVE 2026-12-14 — the goal's gate (uv lower CPU per request on every row, RPS >= fulmine, p99 <=
 fulmine) fails; `CROSSOVER = 1` stays. No code, test or gate change.
 
+Goal steps (RX-58 Phase 2, 2026-12-14):
+
+- [x] Step 1: uv-vs-Tokio table below, citing `bench/results/20261214-190051-workloads-4b51a5c6.json` and
+  `bench/results/20261214-192457-uv-lane-4b51a5c6.log`.
+- [x] Step 2: gate fails → negative result recorded (below and in Decisions); `lib/`, tests and gates unchanged.
+- [x] Step 3: full baseline re-run at `df785483`, `bench/results/20261214-204021-workloads-df785483.json` (dirty:
+  false, zero errors; json-post@4c 14.1 vs @1c 5.0 µs per request = 2.80x — verify FAIL, expected after the step 2
+  no); table under "Baseline re-run after Phase 2".
+- [x] Step 4: realistic-stack and api profiles under Phase 3; each cost has a percentage and a file:function; no engine
+  code changed.
+
 #### uv lane vs Tokio lane (2026-12-14, `4b51a5c6`)
 
 Same commit, same snapshot of `lib/` and the same release `.node` (6,020,064 B): i7-1360P (16 threads), Node v24.22.1,
