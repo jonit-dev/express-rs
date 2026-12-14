@@ -1,6 +1,6 @@
 # PRD-RX-30 — Opt-In Native JSON Body Validation
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS (Phase 1 done 2026-12-13: corpus red on express-rs, green on Express; hand-written validator chosen)
 **Priority:** P3 — Wave 7 ([EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)), option 3 "more fixed work in Rust". New opt-in API, like RX-19.
 **Complexity:** 6 (MEDIUM) — 3–5 files (+1), new native module (+2), schema-subset semantics that must match Ajv (+2), new crate decision (+1); risk override: none.
 **Owner:** Agent
@@ -40,13 +40,31 @@ Most Express APIs validate JSON bodies with an npm validator (Ajv, zod, joi) on 
 ## Decisions
 
 - 2026-12-10: Opt-in factory, not auto-detection of npm validators. Reason: a zod or joi schema is a JS closure that Rust cannot read.
+- 2026-12-13 (crate decision): hand-write the subset on the pinned `serde_json` (`=1.0.157`), no new crate. Measured with
+  two scratch cdylibs (release, `lto = true`, `codegen-units = 1`, `strip`), one parsing with `serde_json` alone and one
+  also validating with `jsonschema` 0.33 (`default-features = false`): 311,552 → 3,435,616 bytes, +3,124,064 bytes
+  (+3.0 MiB) and about 100 crates in the tree, against a +1 MiB budget. Clean build of the `jsonschema` probe: 51 s on the
+  loaded Ryzen desktop.
+- 2026-12-13 (Ajv pin and install): `ajv` 8.20.0 as an exact devDependency (lock updated with `npm install
+  --package-lock-only`; its five packages copied from a scratch install into the shared `node_modules`, as RX-18 did for
+  `ws`, so no other lane's packages are pruned). Reference instance: `new Ajv2020({ strictTypes: false })`; `strictTypes`
+  only logs warnings and does not change decisions.
+- 2026-12-13 (prototype names): Ajv reads prototype properties of the parsed body: `required: ['constructor']` passes on
+  `{}`, and `properties: { constructor: { type: 'string' } }` fails on `{}` (it sees `Object`). Rust holds only own JSON
+  keys, so `validate()` throws on a schema that names `__proto__`, `constructor`, `toString` and the other
+  `Object.prototype` members in `properties` or `required`, with the name, rather than answering differently.
+- 2026-12-13 (integration point): the validator runs in the RX-25 lowering route table. A route whose stack is
+  `[validate(schema), handler]`, mounted after the native `express.json()`, has its schema compiled in Rust at
+  `listen()`, and the `answer_body` phase (after the body is buffered, before any JS) answers an invalid body with 400.
+  `express.json()` must accept only objects and arrays at the top level (`strict`), so the corpus tests scalar keywords
+  nested as `{"v": …}`.
 
 ## Execution Phases
 
 #### Phase 1: Crate decision and parity corpus
-**Status:** NOT STARTED
+**Status:** DONE 2026-12-13
 **Files:** `test/native/validate-parity.test.mjs`, this PRD
-- [ ] Corpus written against Ajv (red on express-rs). Crate decision recorded with size numbers. proof: `node --test test/native/validate-parity.test.mjs` — covers AC-2 (red).
+- [x] Corpus written against Ajv (red on express-rs). Crate decision recorded with size numbers. proof: `node --test test/native/validate-parity.test.mjs` — covers AC-2 (red). Evidence 2026-12-13: 238 pairs over 37 schemas covering every supported keyword (nested and, for objects and arrays, as the whole body); `TARGET=express` passes (Ajv middleware), express-rs fails with `express.validate is not implemented`.
 
 #### Phase 2: Rust validator and factory
 **Status:** NOT STARTED
