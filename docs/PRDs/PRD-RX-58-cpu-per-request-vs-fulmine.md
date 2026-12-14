@@ -132,6 +132,9 @@ because Phase 2 made no lane or engine change.
   false, zero errors, load 7.7) reproduces the `4b51a5c6` Baseline within 3% on every row; `json-post@4c` 14.1 vs
   `@1c` 5.0 µs per request = 2.80x, so AC-4 stays open. The re-run was queued behind another session's quiet lock on
   the laptop and started when the machine was free.
+- 2026-12-14 (agent): exact per-thread CPU split recorded under Phase 2 (no sampling, `/proc/<pid>/task/*/stat`): the
+  Tokio lane's waste is its worker threads (12.74 of 16.43 µs per request at 4 cores; 8.15 of 11.60 at 1 core), not the
+  V8 thread (3.4-3.7). Closing AC-4 needs an engine cut in `src/`, which this goal forbids; left for a follow-up PRD.
 
 ## Execution Phases
 
@@ -194,6 +197,25 @@ spread over several threads, not because less work is done. Its ceiling is one c
 lane's 293k on 6.7 cores. Host load differed (12.3 vs 9.1), so the uv run's fulmine figures sit below the Baseline
 (e.g. validate-shape 81k vs 128k); the gate compares uv against the fulmine of its own interleaved run, and the
 equal-core control shows the lanes themselves reproduce within 2% RPS between the two runs.
+
+#### Where the json-post@4c waste sits (2026-12-14, exact per-thread CPU)
+
+Laptop (i7-1360P, load 2.5-4.7, Node v24.22.1), `bench/workloads-app.mjs json-post` as one process, `oha -c 100 -z
+10s -w` after a 2 s warm-up, oha on CPUs 8-11; exact CPU from `/proc/<pid>/task/*/stat` utime+stime before and after
+the timed run (no sampling), server on CPUs 0,2,4,6 (4-core row) or CPU 0 (pinned rows). One 10 s run each
+(+15% of the suite's CPU/req for the 4-core row, which is a median of 3).
+
+| Row (lane) | RPS | total µs/req (cores) | MainThread µs/req | tokio-rt-worker µs/req |
+|---|---|---|---|---|
+| 4c, auto (Tokio) | 191,281 | 16.43 (3.14) | 3.68 (0.70 core) | 12.74 (2.44 cores) |
+| 1c, uv | 198,744 | 5.00 (0.99) | 5.00 (0.99 core) | - |
+| 1c, Tokio (forced) | 85,890 | 11.60 (1.00) | 3.44 (0.30 core) | 8.15 (0.70 core) |
+
+Reading: the idle-core waste is on the Tokio worker threads — 12.74 µs per request at 4 cores (2.44 cores) and
+still 8.15 µs per request at 1 core, while the V8 thread does 3.4-3.7 µs per request on either count (the uv lane
+handles the whole request, socket I/O included, in 5.00 µs on one thread). Worker CPU has to fall from 12.74 to
+about 2 µs per request for json-post@4c to reach AC-4's 1.2x (3.68 + 2 ≤ 6.0 µs per request); that is engine work in
+`src/`, outside this goal.
 
 Next lever for AC-4, for the owner: the one row the uv lane wins outright (json-post@4c) is the row where one thread
 is enough; the equal-core rows show the uv lane at one isolate per core at 266k RPS / 7.1 µs per request on
