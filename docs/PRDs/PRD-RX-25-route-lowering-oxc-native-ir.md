@@ -109,6 +109,25 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
 - [x] Reply headers: `res.set('<name>', '<value>')` chained anywhere before the reply (`res.set(...).status(201).json(...)`, `res.status(201).set(...)`, in any order), recorded on `Program` and written before the computed ones. Names the reply writer owns reject the handler — the four computed ones and the framing/hop-by-hop set; see the header rules below for why. Evidence 2026-12-13: `reply_headers_ride_the_program` in `src/lower/analyzer.rs`; `setheader`, `setstatus` (status and setters in either order) and `setdup` (last call wins) lowered, `setbanned` and `setframing` still in V8; lowering suites 57 of 57, compat 1261/1261, `npm run check` exit 0.
 - [ ] `req.body` over the native `express.json()` layer, and `res.type` (needs the `mime.contentType` table). proof: the same two suites plus `node scripts/compat-report.mjs`.
 
+  **`req.body` design (scoped 2026-12-13, not started).** The lowered answer runs before any body is read
+  (`Native::answer_inline` is consulted ahead of `take_small_body`/`take_body` in both lanes), so a body read has
+  to be answered in a second phase, after the body is buffered:
+
+  1. Pinned `serde_json` (already in the local cargo cache at 1.0.157; new pin, record it under `## Decisions`).
+     `JSON.parse` in `express.json()` is strict about top-level shape (`strict: true`), which the parse must copy.
+  2. `Op::BodyField(Box<str>)` + `Program.needs_body`, compiled from `req.body.<name>` / `req.body['<name>']`.
+     A whole `req.body`, a nested value, or a non-primitive field deopts: the VM only holds primitives.
+  3. A `Lowered::answer_body(parts, buf, powered_by)` phase, hooked in `src/server.rs` after `take_small_body` and
+     in `src/uv/mod.rs` after `take_body`, guarded by a `Lowered::needs_body()` flag so apps with no body-reading
+     route pay nothing. `answer_inline` must skip body programs without counting a deopt.
+  4. Preconditions, each a deopt when it does not hold: the request carried a buffered body (`body.buffered`),
+     its content type is JSON, the parse succeeded, and the native `express.json()` layer runs *before* the route.
+     That last one needs a JS-side flag (`layerSpec.bodyBefore`, from the app stack ahead of the route's layer):
+     without the middleware Express throws `TypeError` on `req.body.x`, and answering `undefined` instead would be
+     a silent divergence.
+  5. Tests: POST parity cases through `express.json()` (string/number/bool/null/missing field, nested body deopt),
+     plus deopt cases for a non-JSON body, a malformed body and a json layer mounted after the route.
+
 ### Header rules the IR enforces (gate findings, 2026-12-13)
 
 - Reply names the framework owns reject the handler: `content-type`, `content-length`, `etag`, `x-powered-by` (computed by the reply writer, and Express rewrites `content-type` through `mime.contentType`) plus the framing/hop-by-hop set `transfer-encoding`, `connection`, `keep-alive`, `upgrade`, `te`, `trailer`. Writing `transfer-encoding` next to the computed `content-length` leaves the reply unframed.
