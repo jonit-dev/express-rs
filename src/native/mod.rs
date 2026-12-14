@@ -61,6 +61,17 @@ impl crate::server::Native {
       .or_else(|| self.lowered.answer(parts, self.powered_by))
   }
 
+  /// RX-25: a lowered route that reads `req.body`, answered once the JSON parser buffered the body.
+  pub(crate) fn answer_with_body(
+    &self,
+    parts: &hyper::http::request::Parts,
+    body: &crate::request::RequestBody,
+  ) -> Option<hyper::Response<http_body_util::Full<hyper::body::Bytes>>> {
+    self
+      .lowered
+      .answer_body(parts, body.buffered.as_deref()?, self.powered_by)
+  }
+
   pub(crate) fn add_rate_limit(
     &mut self,
     limiter: &rate_limit::RateLimiter,

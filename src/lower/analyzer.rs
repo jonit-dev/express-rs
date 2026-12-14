@@ -31,8 +31,15 @@ pub type Reject = &'static str;
 const END: u32 = u32::MAX;
 type Res<T = ()> = Result<T, Reject>;
 
-/// Compiles `src` (the text of `handler.toString()`), for a route whose pattern names `route_params`.
+/// Compiles `src` (the text of `handler.toString()`), for a route whose pattern names `route_params`. Test-only:
+/// the server always knows whether a body parser runs first.
+#[cfg(test)]
 pub fn lower(src: &str, route_params: &[&str]) -> Res<Program> {
+  lower_with(src, route_params, false)
+}
+
+/// `body`: a JSON body parser runs before this handler, so `req.body` reads are sound.
+pub fn lower_with(src: &str, route_params: &[&str], body: bool) -> Res<Program> {
   let allocator = Allocator::default();
   let text = format!("(\n{src}\n)");
   let options = ParseOptions {
@@ -49,6 +56,7 @@ pub fn lower(src: &str, route_params: &[&str]) -> Res<Program> {
     return Err("not a single function expression");
   };
   let mut c = Compiler::new(route_params);
+  c.body = body;
   match &stmt.expression {
     Expression::ArrowFunctionExpression(f) if !f.r#async => {
       c.bind_params(&f.params)?;
@@ -81,6 +89,10 @@ struct Compiler<'r> {
   /// The reply, once the final `res.json` / `res.send` call is compiled.
   reply: Option<(u16, bool)>,
   headers: Vec<(Box<str>, Box<str>)>,
+  /// Set when a `req.body` read compiles: the reply needs the buffered body, so it cannot answer early.
+  needs_body: bool,
+  /// A JSON body parser runs before this handler, so `req.body` reads are sound.
+  body: bool,
 }
 
 impl<'r> Compiler<'r> {
@@ -95,6 +107,8 @@ impl<'r> Compiler<'r> {
       ops: Vec::new(),
       reply: None,
       headers: Vec::new(),
+      needs_body: false,
+      body: false,
     }
   }
 
@@ -113,6 +127,7 @@ impl<'r> Compiler<'r> {
       locals: self.locals.len() as u8,
       status,
       json,
+      needs_body: self.needs_body,
       after_body: false,
       headers: self.headers,
     })
@@ -496,6 +511,13 @@ impl<'r> Compiler<'r> {
       }
       "query" => self.ops.push(Op::Query(name.into())),
       "headers" => self.header(name, false)?,
+      "body" => {
+        if !self.body {
+          return Err("req.body with no body parser before the route");
+        }
+        self.needs_body = true;
+        self.ops.push(Op::BodyField(name.into()));
+      }
       _ => return Err("unsupported member access"),
     }
     Ok(())
@@ -597,6 +619,7 @@ mod tests {
         params: &decoded,
         query,
         headers: &hyper::HeaderMap::new(),
+        body: None,
       },
     )
   }
@@ -620,6 +643,41 @@ mod tests {
   }
 
   #[test]
+  fn reads_body_fields_when_a_parser_runs_first() {
+    let src = "(req, res) => res.json({ n: req.body.n, s: req.body['s'], m: req.body.missing })";
+    // Without a parser before the route, `req.body` stays out of the IR.
+    assert!(lower(src, &[]).is_err());
+    let program = lower_with(src, &[], true).expect("body read lowers");
+    assert!(program.needs_body);
+    let body: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"n":7,"s":"x"}"#).expect("object");
+    let value = run(
+      &program,
+      &Input {
+        params: &[],
+        query: None,
+        headers: &hyper::HeaderMap::new(),
+        body: Some(&body),
+      },
+    )
+    .expect("reads the fields");
+    let mut out = Vec::new();
+    vm::json(&value, &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), r#"{"n":7,"s":"x"}"#);
+    // A nested value is not something the VM holds.
+    let nested: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"n":{"a":1}}"#).expect("object");
+    assert!(run(
+      &program,
+      &Input {
+        params: &[],
+        query: None,
+        headers: &hyper::HeaderMap::new(),
+        body: Some(&nested),
+      },
+    )
+    .is_none());
+  }
+
+  #[test]
   fn reads_request_headers() {
     let src = "(req, res) => res.json({ c: req.get('Connection'), m: req.get('x-absent') })";
     let program = lower(src, &["id"]).expect("header read lowers");
@@ -634,6 +692,7 @@ mod tests {
         params: &[],
         query: None,
         headers: &headers,
+        body: None,
       },
     )
     .expect("reads the header");
@@ -655,6 +714,7 @@ mod tests {
         params: &[Cow::Borrowed("7")],
         query: None,
         headers: &hyper::HeaderMap::new(),
+        body: None,
       },
     )
     .expect("seven replies");
@@ -664,6 +724,7 @@ mod tests {
         params: &[Cow::Borrowed("8")],
         query: None,
         headers: &hyper::HeaderMap::new(),
+        body: None,
       },
     )
     .expect("other replies");
@@ -681,6 +742,7 @@ mod tests {
         params: &[Cow::Borrowed("42")],
         query: None,
         headers: &hyper::HeaderMap::new(),
+        body: None,
       },
     )
     .expect("other replies");

@@ -12,6 +12,8 @@ pub struct Input<'a> {
   pub params: &'a [Cow<'a, str>],
   pub query: Option<&'a str>,
   pub headers: &'a HeaderMap,
+  /// The parsed JSON body, when the handler reads `req.body` and the parser ran.
+  pub body: Option<&'a serde_json::Map<String, serde_json::Value>>,
 }
 
 /// More pairs than this and `querystring.parse` may drop keys (maxKeys 1000): V8 decides.
@@ -47,6 +49,7 @@ fn step(op: &Op, input: &Input, stack: &mut Vec<Value>, locals: &mut [Value]) ->
       fallback,
       empty_is_miss,
     } => stack.push(header(input.headers, name, fallback.as_ref(), *empty_is_miss)?),
+    Op::BodyField(name) => stack.push(body_field(input.body, name)?),
     Op::DateNow => stack.push(Value::Num(now_ms())),
     Op::Random => stack.push(Value::Num(random())),
     Op::Load(i) => stack.push(locals.get(*i as usize)?.clone()),
@@ -97,6 +100,21 @@ fn step(op: &Op, input: &Input, stack: &mut Vec<Value>, locals: &mut [Value]) ->
     Op::Jump(target) => return Some(Flow::At(*target as usize)),
   }
   Some(Flow::Next)
+}
+
+/// A top-level field of the parsed body, `undefined` when it is missing. A body that is not an object, or a
+/// value the VM cannot hold (object, array, a float that would print differently), deopts.
+fn body_field(body: Option<&serde_json::Map<String, serde_json::Value>>, name: &str) -> Option<Value> {
+  let Some(value) = body?.get(name) else {
+    return Some(Value::Undefined);
+  };
+  Some(match value {
+    serde_json::Value::Null => Value::Null,
+    serde_json::Value::Bool(b) => Value::Bool(*b),
+    serde_json::Value::Number(n) => Value::Num(n.as_f64()?),
+    serde_json::Value::String(s) => Value::Str(s.clone()),
+    serde_json::Value::Array(_) | serde_json::Value::Object(_) => return None,
+  })
 }
 
 /// A header value, `undefined` when the request has none. A name the request repeats and bytes that are not

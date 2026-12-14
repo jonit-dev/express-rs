@@ -479,6 +479,9 @@ async fn handle(cx: Rc<Cx>, parts: Box<Parts>, body: Incoming) -> io::Result<Res
   } else {
     Box::pin(take_body(st, idle, server.timeouts.request(), body)).await?
   };
+  if let Some(res) = server.native.answer_with_body(&parts, &body) {
+    return Ok(left(res));
+  }
   if let Some(res) = server.json_reply(&parts, &body, *peer) {
     return Ok(left(res));
   }

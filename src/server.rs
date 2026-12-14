@@ -1257,6 +1257,9 @@ async fn handle(
   let Some(body) = take_small_body(&shared, &st, &parts, body).await? else {
     return Ok(left(plain(StatusCode::REQUEST_TIMEOUT, "Request Timeout")));
   };
+  if let Some(res) = shared.native.answer_with_body(&parts, &body) {
+    return Ok(left(res));
+  }
   let choice = shared.native.compressor().map(|_| Compressor::choose(&parts));
   let (is_h11, req_close, head_req) = StreamFlags::from_parts(&parts);
   let flags = StreamFlags::new(

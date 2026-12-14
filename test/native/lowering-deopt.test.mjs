@@ -152,6 +152,38 @@ test('AC-2: express.json() no longer blocks lowering, but a body always goes to 
   }
 })
 
+test('AC-2: a handler that reads req.body answers in Rust once the parser buffered it', async () => {
+  const app = express()
+  app.use(express.json())
+  app.post('/b/:id', (req, res) => res.json({ id: req.params.id, n: req.body.n }))
+  const s = await start(app)
+  const post = (body, type = 'application/json') =>
+    fetch(`${s.base}/b/7`, { method: 'POST', headers: { 'content-type': type }, body })
+  try {
+    const [hits0, , js0] = stats()
+    const got = await post('{"n":7}')
+    assert.equal(got.status, 200)
+    assert.equal(await got.text(), '{"id":"7","n":7}')
+    if (native) {
+      assert.equal(stats()[0] - hits0, 1, 'lowered with the body buffered')
+      assert.equal(stats()[2] - js0, 0, 'no JS call')
+    }
+    // A body the parser rejects is answered by V8, never by the IR.
+    const [hits1, , js1] = stats()
+    const malformed = await post('{"n":')
+    assert.equal(malformed.status, 400)
+    if (native) {
+      assert.equal(stats()[0] - hits1, 0, 'not lowered')
+      assert.equal(stats()[2] - js1, 1, 'V8 answered')
+    }
+    // body-parser skips a non-JSON type, so `req.body` is undefined and the handler throws: V8's 500, as Express.
+    const skipped = await post('n=7', 'text/plain')
+    assert.equal(skipped.status, 500)
+  } finally {
+    await s.close()
+  }
+})
+
 test('AC-2: a deopt sends no byte before V8 answers (one response, one status line)', { skip: isExpress }, async () => {
   const s = await start(makeApp())
   try {

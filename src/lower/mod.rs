@@ -89,6 +89,8 @@ pub struct Lowered {
   sensitive: bool,
   routes: Vec<Route>,
   tries: Vec<(Method, Trie)>,
+  /// Any route reads `req.body`: only then is the body buffered reply phase worth checking.
+  needs_body: bool,
 }
 
 struct Route {
@@ -228,6 +230,7 @@ impl Lowered {
       table.try_lower(layer, &earlier, body);
       earlier.push(prior);
     }
+    table.needs_body = table.routes.iter().any(|route| route.program.needs_body);
     table
   }
 
@@ -244,7 +247,7 @@ impl Lowered {
     if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
       return;
     }
-    let Ok(mut program) = analyzer::lower(source, &names) else {
+    let Ok(mut program) = analyzer::lower_with(source, &names, after_body) else {
       return;
     };
     program.after_body = after_body;
@@ -274,12 +277,16 @@ impl Lowered {
       return None;
     }
     let (idx, raw) = trie.find(parts.uri.path(), self.sensitive)?;
+    // A handler that reads `req.body` is answered in `answer_body`, once the body has been buffered.
+    if self.routes[idx].program.needs_body {
+      return None;
+    }
     // A body the parser could reject has to reach V8, which owns body-parser's 400/413.
     if self.routes[idx].program.after_body && may_carry_body(parts) {
       LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed);
       return None;
     }
-    let reply = self.run(idx, &raw, parts);
+    let reply = self.run(idx, &raw, parts, None);
     match &reply {
       Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
       None => LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed),
@@ -287,7 +294,36 @@ impl Lowered {
     Some(self.respond(&self.routes[idx].program.headers, reply?, powered_by))
   }
 
-  fn run(&self, idx: usize, raw: &[&str], parts: &Parts) -> Option<(u16, bool, Vec<u8>)> {
+  /// Answers a handler that reads `req.body`, after the JSON parser buffered the body. A body the parser rejects,
+  /// or one that is not a JSON object, stays with V8 so its 400 and its view of `req.body` stay exact.
+  pub fn answer_body(&self, parts: &Parts, buffered: &[u8], powered_by: bool) -> Option<Response<Full<Bytes>>> {
+    if !self.needs_body || !self.on.load(Ordering::Relaxed) || !plain_target(parts) {
+      return None;
+    }
+    let trie = &self.tries.iter().find(|(m, _)| *m == parts.method)?.1;
+    let (idx, raw) = trie.find(parts.uri.path(), self.sensitive)?;
+    if !self.routes[idx].program.needs_body {
+      return None;
+    }
+    let Ok(serde_json::Value::Object(body)) = serde_json::from_slice(buffered) else {
+      LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed);
+      return None;
+    };
+    let reply = self.run(idx, &raw, parts, Some(&body));
+    match &reply {
+      Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
+      None => LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed),
+    };
+    Some(self.respond(&self.routes[idx].program.headers, reply?, powered_by))
+  }
+
+  fn run(
+    &self,
+    idx: usize,
+    raw: &[&str],
+    parts: &Parts,
+    body: Option<&serde_json::Map<String, serde_json::Value>>,
+  ) -> Option<(u16, bool, Vec<u8>)> {
     let program = &self.routes[idx].program;
     // Express decodes every param before the handler runs, used or not: a bad escape is its 400.
     let params: Vec<Cow<str>> = raw.iter().map(|p| vm::decode(p)).collect::<Option<_>>()?;
@@ -301,6 +337,7 @@ impl Lowered {
         params: &params,
         query,
         headers: &parts.headers,
+        body,
       },
     )?;
     let mut body = Vec::with_capacity(128);
@@ -351,7 +388,9 @@ impl Lowered {
 
 /// A request whose reply Express computes from the path and query alone: an origin-form target made of bytes that
 /// `parseurl` leaves as they are, no body, no conditional headers (`req.fresh` would turn the reply into a 304).
-fn plain_request(parts: &Parts) -> bool {
+/// The request head the IR reads the way Express does: no conditional header (the lowered reply has no 304 path)
+/// and nothing that changes how the path or the method is read.
+fn plain_target(parts: &Parts) -> bool {
   let safe = |b: &u8| b.is_ascii_alphanumeric() || b"/._~-%:@,;=+!$&*()'".contains(b);
   let h = &parts.headers;
   (parts.uri.authority().is_none() || parts.version == hyper::Version::HTTP_2)
@@ -361,7 +400,11 @@ fn plain_request(parts: &Parts) -> bool {
     && !h.contains_key(header::IF_NONE_MATCH)
     && !h.contains_key(header::IF_MODIFIED_SINCE)
     && !h.contains_key(header::TRANSFER_ENCODING)
-    && h.get(header::CONTENT_LENGTH).is_none_or(|v| v == "0")
+}
+
+/// The early path also needs a request that certainly carries no body.
+fn plain_request(parts: &Parts) -> bool {
+  plain_target(parts) && parts.headers.get(header::CONTENT_LENGTH).is_none_or(|v| v == "0")
 }
 
 impl Trie {

@@ -121,7 +121,13 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
   `test/native/lowering-deopt.test.mjs`, `npm run check` exit 0. This matters because until now any app with
   `express.json()` mounted lowered **nothing** — the first middleware broke the lowering walk.
 
-  **`req.body` design (scoped 2026-12-13, not started).** The lowered answer runs before any body is read
+- [x] `req.body.<name>` / `req.body['<name>']` lowers when `express.json()` runs before the route. Evidence
+  2026-12-13: `reads_body_fields_when_a_parser_runs_first` (Rust) and the integration case in
+  `test/native/lowering-deopt.test.mjs` (valid body lowers with 0 JS calls; malformed body → body-parser's 400;
+  a non-JSON content type leaves `req.body` undefined and V8 answers the 500). Decision: pinned
+  `serde_json = "=1.0.157"` for the parse (already in the local cargo cache, no new transitive deps).
+
+  **Design notes kept from the scope below, now implemented:** The lowered answer runs before any body is read
   (`Native::answer_inline` is consulted ahead of `take_small_body`/`take_body` in both lanes), so a body read has
   to be answered in a second phase, after the body is buffered:
 

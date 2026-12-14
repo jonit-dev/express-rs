@@ -32,6 +32,9 @@ pub enum Op {
     /// Treat an empty value as absent: Express's `referrer || referer` skips a falsy one.
     empty_is_miss: bool,
   },
+  /// Push `req.body.<name>`: a top-level field of the parsed JSON body. Deopts when the body is not an object or
+  /// the value is not a primitive the VM holds.
+  BodyField(Box<str>),
   /// Push `Date.now()`.
   DateNow,
   /// Push `Math.random()`: a uniform double in [0, 1), fresh per call.
@@ -80,6 +83,8 @@ pub struct Program {
   pub locals: u8,
   pub status: u16,
   pub json: bool,
+  /// True when the handler reads `req.body`: answered only after the body is buffered, never on the early path.
+  pub needs_body: bool,
   /// True when `express.json()` runs before this route: the parser may answer 400/413 itself, so the lowered
   /// path only answers requests that cannot carry a body.
   pub after_body: bool,
