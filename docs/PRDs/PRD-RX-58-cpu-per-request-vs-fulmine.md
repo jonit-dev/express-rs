@@ -41,7 +41,7 @@ p99 and memory need parity (1.00x). Errors and compat stay gates. The dashboard 
 - [x] AC-1 [local]: "Fix next" ranks by the CPU-per-request gap to the 2x target, RPS second. proof: `cd dashboard && npm test` — Evidence: 2026-12-14, red first (4 of 14 fail), then 14/14 pass. On the live dashboard (`localhost:5174`), Fix next reads: 1. json-post@4c 0.55x (15.3 vs 8.4 µs/req), 2. json-post@1c 1.68x, 3. equal-core json-post 1.68x.
 - [x] AC-2 [local]: Each row shows the cores each side burned. proof: `cd dashboard && npm test` — Evidence: 2026-12-14, test "each row shows the cores each side burned" passes; live card: "cores burned: express-rs 3.1 · Express 1.0 · fulmine.js 1.0 · Go 3.7" on json-post@4c.
 - [x] AC-3 [laptop]: A clean-tree baseline run records every row's CPU per request. proof: `bench/workloads.sh` result JSON with `dirty: false` — Evidence: `bench/results/20261214-190051-workloads-4b51a5c6.json` (table under Baseline).
-- [ ] AC-4 [laptop]: json-post@4c CPU per request is no more than 1.2x the @1c figure. proof: `bench/workloads.sh json-post`.
+- [ ] AC-4 [laptop]: json-post@4c CPU per request is no more than 1.2x the @1c figure. proof: `bench/workloads.sh json-post` — Evidence: 2026-12-14 re-run `bench/results/20261214-204021-workloads-df785483.json`: 14.1 vs 5.0 µs per request = 2.80x, not met (no lane or engine change after the Phase 2 negative).
 - [ ] AC-5 [laptop]: Every tier 1-2 row reaches 1.5x, then 2x, fulmine CPU efficiency, with zero errors and p99 no worse than fulmine. proof: `bench/workloads.sh`.
 - [ ] AC-6 [local]: `bench/gate.sh` and `test/gc/loop-fairness.test.mjs` stay green; `npm run check` passes.
 
@@ -76,6 +76,37 @@ Reading: every unpinned row runs the Tokio lane and burns 2-7.6 cores. The pinne
 single-process row at target. Equal-core rows all show p99 near 8.15 ms on every server: the client is the limit
 there, so their RPS ratio says nothing (CPU per request still does).
 
+### Baseline re-run after Phase 2 (2026-12-14, `df785483`, clean tree)
+
+Goal step 3: the same rows re-run on the laptop with `RECORD=1`. i7-1360P (16 threads), Node v24.22.1, `oha -c 100 -z
+10s -w`, median of 3, interleaved, run load 7.7, release `.node` 6,020,064 B, lane auto, `dirty: false`, zero errors on
+every row. Result JSON: `bench/results/20261214-204021-workloads-df785483.json`.
+
+| Row | express-rs | fulmine | Ratio |
+|---|---|---|---|
+| hello | 290k / 23.0 / 6.7 / 0.77 | 190k / 5.3 / 1.0 / 0.62 | 0.23 |
+| routes-1000 | 121k / 26.7 / 3.2 / 2.21 | 129k / 7.7 / 1.0 / 0.86 | 0.29 |
+| hello-pure | 470k / 15.6 / 7.3 / 0.67 | 185k / 5.4 / 1.0 / 1.02 | 0.35 |
+| routes-pure | 498k / 14.6 / 7.3 / 0.65 | 126k / 8.0 / 1.0 / 0.95 | 0.55 |
+| validate-shape | 389k / 19.5 / 7.6 / 0.69 | 128k / 7.8 / 1.0 / 0.89 | 0.40 |
+| realistic-stack | 45k / 45.7 / 2.1 / 4.52 | 46k / 22.2 / 1.0 / 2.51 | 0.49 |
+| static-br | 371k / 20.2 / 7.5 / 0.71 | 25k / 39.7 / 1.0 / 5.66 | 1.96 |
+| static-gzip | 375k / 20.2 / 7.6 / 0.69 | 33k / 30.3 / 1.0 / 3.35 | 1.50 |
+| json-post@1c | 198k / 5.0 / 1.0 / 0.99 | 115k / 8.7 / 1.0 / 1.68 | 1.72 |
+| json-post@4c | 192k / 14.1 / 2.7 / 1.46 | 116k / 8.8 / 1.0 / 1.67 | 0.62 |
+| api | 78k / 82.6 / 6.4 / 2.50 | 33k / 30.2 / 1.0 / 3.23 | 0.37 |
+| dynamic-gzip | 9k / 341.0 / 3.2 / 17.50 | 4k / 271.7 / 1.0 / 32.72 | 0.80 |
+| dynamic-br | 9k / 415.6 / 3.8 / 15.28 | 4k / 265.8 / 1.0 / 34.45 | 0.64 |
+| equal-core hello | 288k / 7.9 / 2.3 / 8.14 | 287k / 7.3 / 2.1 / 8.15 | 0.92 |
+| equal-core validate | 270k / 8.0 / 2.2 / 8.16 | 249k / 10.4 / 2.6 / 8.17 | 1.30 |
+| equal-core stack | 95k / 39.7 / 3.8 / 4.76 | 133k / 30.0 / 4.0 / 1.54 | 0.76 |
+| equal-core json-post | 268k / 7.2 / 1.9 / 8.16 | 238k / 12.0 / 2.9 / 8.17 | 1.67 |
+
+Step 3 verify: json-post@4c **14.1 vs 5.0 µs per request = 2.80x** — FAIL against 1.2x; `dirty: false` and zero
+errors pass. The rows reproduce the `4b51a5c6` Baseline within 3% (23.0 vs 22.9, 15.6 vs 15.5, 19.5 vs 19.5, 5.0 vs
+5.1, 14.1 vs 14.2, 82.6 vs 83.0 µs/req; equal-core 7.9/8.0/39.7/7.2 vs 7.9/7.8/40.9/7.1), so the number is unchanged
+because Phase 2 made no lane or engine change.
+
 ## Decisions
 
 - 2026-12-14 (owner via `/goal`, agent proposal): replace the "2x fulmine RPS" target with "2x fulmine CPU efficiency
@@ -97,6 +128,10 @@ there, so their RPS ratio says nothing (CPU per request still does).
   14.1% `zlib_rs::deflate::init` memset of the fresh state; below the 0.05% floor with `accept-encoding: identity`) and
   `JSON.stringify` (19.8%, `lib/native.js:709 JsonReply.json`); realistic-stack is diffuse (`JSON.stringify` 22.4%,
   `lib/json.js:47 json`; stock JS middleware + V8 ICs 21.9%).
+- 2026-12-14 (agent): goal step 3 baseline re-run (`bench/results/20261214-204021-workloads-df785483.json`, dirty
+  false, zero errors, load 7.7) reproduces the `4b51a5c6` Baseline within 3% on every row; `json-post@4c` 14.1 vs
+  `@1c` 5.0 µs per request = 2.80x, so AC-4 stays open. The re-run was queued behind another session's quiet lock on
+  the laptop and started when the machine was free.
 
 ## Execution Phases
 
