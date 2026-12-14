@@ -293,6 +293,9 @@ impl<'r> Compiler<'r> {
     if lower == "set-cookie" {
       return Err("set-cookie is an array");
     }
+    if proto_name(&lower) {
+      return Err("req.get reads a prototype property");
+    }
     // Express reads `headers.referrer || headers.referer` for either spelling, but only in `req.get`.
     let (primary, fallback) = if fold && (lower == "referer" || lower == "referrer") {
       ("referrer", Some("referer"))
@@ -510,10 +513,20 @@ impl<'r> Compiler<'r> {
           .push(Op::Param(u8::try_from(i).map_err(|_| "too many route params")?));
       }
       "query" => self.ops.push(Op::Query(name.into())),
-      "headers" => self.header(name, false)?,
+      "headers" => {
+        // `req.headers` is a plain object keyed by the lower-cased names Node writes, so a mixed-case key is
+        // undefined in Express and a prototype name is a function.
+        if name != name.to_ascii_lowercase() || proto_name(name) {
+          return Err("req.headers key is not a header name");
+        }
+        self.header(name, false)?;
+      }
       "body" => {
         if !self.body {
-          return Err("req.body with no body parser before the route");
+          return Err("req.body with no JSON body parser before the route");
+        }
+        if proto_name(name) {
+          return Err("req.body reads a prototype property");
         }
         self.needs_body = true;
         self.ops.push(Op::BodyField(name.into()));
@@ -561,6 +574,26 @@ pub(super) fn reply_chain<'a, 'e>(object: &'e Expression<'a>) -> Res<Chain<'a, '
     current = inner;
   }
   Ok((current, status, setters))
+}
+
+/// Properties every JS object answers through its prototype: `req.body.constructor` is a function in Express,
+/// and the VM would answer undefined.
+fn proto_name(name: &str) -> bool {
+  matches!(
+    name,
+    "constructor"
+      | "__proto__"
+      | "toString"
+      | "toLocaleString"
+      | "valueOf"
+      | "hasOwnProperty"
+      | "isPrototypeOf"
+      | "propertyIsEnumerable"
+      | "__defineGetter__"
+      | "__defineSetter__"
+      | "__lookupGetter__"
+      | "__lookupSetter__"
+  )
 }
 
 /// Names the IR reads as globals: a binding with one of them would change what the handler means.

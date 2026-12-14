@@ -127,6 +127,12 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
   a non-JSON content type leaves `req.body` undefined and V8 answers the 500). Decision: pinned
   `serde_json = "=1.0.157"` for the parse (already in the local cargo cache, no new transitive deps).
 
+  Gate follow-ups applied (Opus 5.5 reject at `aa330da`): the late phase also requires the JSON parser and a
+  UTF-8 (or absent) charset, so a `charset=latin1` body gets body-parser's 415 and a `urlencoded`/`text` stage no
+  longer feeds the IR; `req.body.<proto-name>` and `req.headers.<proto-name>` keep the handler in V8, because
+  those are ordinary objects whose prototype answers `constructor`/`toString`; and `req.headers['X-A']` stays in
+  V8, since Node lower-cases every key and Express answers `undefined` for a mixed-case one.
+
   **Design notes kept from the scope below, now implemented:** The lowered answer runs before any body is read
   (`Native::answer_inline` is consulted ahead of `take_small_body`/`take_body` in both lanes), so a body read has
   to be answered in a second phase, after the body is buffered:

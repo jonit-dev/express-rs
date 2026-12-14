@@ -177,10 +177,44 @@ test('AC-2: a handler that reads req.body answers in Rust once the parser buffer
       assert.equal(stats()[2] - js1, 1, 'V8 answered')
     }
     // body-parser skips a non-JSON type, so `req.body` is undefined and the handler throws: V8's 500, as Express.
-    const skipped = await post('n=7', 'text/plain')
+    const [hits2] = stats()
+    const skipped = await post('{"n":7}', 'text/plain')
     assert.equal(skipped.status, 500)
+    if (native) assert.equal(stats()[0] - hits2, 0, 'a valid JSON body under another type is not lowered')
+    // A charset the parser refuses is body-parser's 415, so the request must not be lowered either.
+    const [hits3] = stats()
+    const latin1 = await post('{"n":7}', 'application/json; charset=latin1')
+    assert.equal(latin1.status, 415)
+    if (native) assert.equal(stats()[0] - hits3, 0, 'a non-UTF-8 charset is not lowered')
   } finally {
     await s.close()
+  }
+})
+
+test('AC-2: req.body and req.headers stay in V8 for prototype names and non-lowercase keys', async () => {
+  // `req.body` and `req.headers` are ordinary objects: their prototype answers names the IR would call undefined,
+  // and Node lower-cases every header key, so a mixed-case key is undefined in Express.
+  for (const handler of [
+    (req, res) => res.json({ c: req.body.constructor }),
+    (req, res) => res.json({ c: req.headers.constructor }),
+    (req, res) => res.json({ v: req.headers['X-A'] }),
+  ]) {
+    const app = express()
+    app.use(express.json())
+    app.post('/c/:id', handler)
+    const s = await start(app)
+    try {
+      const [hits0] = stats()
+      const r = await fetch(`${s.base}/c/1`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"a":1}',
+      })
+      await r.text()
+      if (native) assert.equal(stats()[0] - hits0, 0, `should stay in V8: ${handler}`)
+    } finally {
+      await s.close()
+    }
   }
 })
 

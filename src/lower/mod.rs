@@ -54,9 +54,10 @@ pub struct LayerSpec {
   pub methods: Vec<String>,
   /// `handler.toString()` when the route has exactly one plain function handler.
   pub source: Option<String>,
-  /// True for the native `express.json()` layer mounted at '/': it sets `req.body` for every later layer.
-  #[napi(ts_type = "boolean | undefined")]
+  /// True for a native body parser mounted at '/': it may answer 400/413/415 before a later layer runs.
   pub body: Option<bool>,
+  /// True when that parser is the JSON one, without which a `req.body` read is not sound.
+  pub json: Option<bool>,
 }
 
 #[napi(object)]
@@ -217,24 +218,25 @@ impl Lowered {
     }
     // ponytail: O(layers^2) overlap scan (about a millisecond at 1,000 routes); index by first segment if apps grow past 10,000.
     let mut earlier: Vec<Earlier> = Vec::new();
-    let mut body = false;
+    let (mut body, mut json) = (false, false);
     for layer in &spec.layers {
       if layer.body == Some(true) {
-        // The parser answers 400/413 on its own, so a later route may only answer a request with no body.
+        // The parser answers 400/413/415 on its own, so a later route may only answer a request with no body.
         body = true;
+        json |= layer.json == Some(true);
         continue;
       }
       let Some(prior) = Earlier::from(layer) else {
         break; // an opaque layer could answer or change any later request
       };
-      table.try_lower(layer, &earlier, body);
+      table.try_lower(layer, &earlier, body, json);
       earlier.push(prior);
     }
     table.needs_body = table.routes.iter().any(|route| route.program.needs_body);
     table
   }
 
-  fn try_lower(&mut self, layer: &LayerSpec, earlier: &[Earlier], after_body: bool) {
+  fn try_lower(&mut self, layer: &LayerSpec, earlier: &[Earlier], after_body: bool, json: bool) {
     let (Some(path), Some(source), [only]) = (&layer.path, &layer.source, &layer.methods[..]) else {
       return;
     };
@@ -247,7 +249,7 @@ impl Lowered {
     if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
       return;
     }
-    let Ok(mut program) = analyzer::lower_with(source, &names, after_body) else {
+    let Ok(mut program) = analyzer::lower_with(source, &names, json) else {
       return;
     };
     program.after_body = after_body;
@@ -302,7 +304,7 @@ impl Lowered {
     }
     let trie = &self.tries.iter().find(|(m, _)| *m == parts.method)?.1;
     let (idx, raw) = trie.find(parts.uri.path(), self.sensitive)?;
-    if !self.routes[idx].program.needs_body {
+    if !self.routes[idx].program.needs_body || !json_utf8(parts) {
       return None;
     }
     let Ok(serde_json::Value::Object(body)) = serde_json::from_slice(buffered) else {
@@ -388,6 +390,29 @@ impl Lowered {
 
 /// A request whose reply Express computes from the path and query alone: an origin-form target made of bytes that
 /// `parseurl` leaves as they are, no body, no conditional headers (`req.fresh` would turn the reply into a 304).
+/// The parser that buffered this body is the JSON one reading UTF-8: `application/json` with no charset or a
+/// UTF-8 one. Any other charset gets body-parser's 415, and another parser gives `req.body` a different view.
+fn json_utf8(parts: &Parts) -> bool {
+  let Some(ctype) = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) else {
+    return false;
+  };
+  let mut params = ctype.split(';');
+  if !params
+    .next()
+    .unwrap_or("")
+    .trim()
+    .eq_ignore_ascii_case("application/json")
+  {
+    return false;
+  }
+  params.all(|param| {
+    let mut pair = param.splitn(2, '=');
+    let key = pair.next().unwrap_or("").trim();
+    let value = pair.next().unwrap_or("").trim().trim_matches('"');
+    key.eq_ignore_ascii_case("charset") && value.eq_ignore_ascii_case("utf-8")
+  })
+}
+
 /// The request head the IR reads the way Express does: no conditional header (the lowered reply has no 304 path)
 /// and nothing that changes how the path or the method is read.
 fn plain_target(parts: &Parts) -> bool {
@@ -478,6 +503,7 @@ mod tests {
       methods: methods.iter().map(|m| (*m).into()).collect(),
       source: source.map(Into::into),
       body: None,
+      json: None,
     }
   }
 
@@ -518,6 +544,7 @@ mod tests {
       methods: vec![],
       source: None,
       body: None,
+      json: None,
     };
     let t = table(vec![
       layer("/a/:id", &["get"], Some(H)),
@@ -534,6 +561,7 @@ mod tests {
       methods: vec![],
       source: None,
       body: Some(true),
+      json: Some(true),
     };
     let t = table(vec![
       layer("/a/:id", &["get"], Some(H)),
