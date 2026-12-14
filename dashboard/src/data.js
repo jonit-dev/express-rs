@@ -73,6 +73,7 @@ export const isLoaded = (run) => run.load != null && run.threads != null && run.
 export const fmtInt = (n) => (n == null ? 'n/r' : Math.round(n).toLocaleString('en-US'))
 export const fmtMs = (n) => (n == null ? 'n/r' : `${n.toFixed(1)} ms`)
 export const fmtX = (n) => (n == null ? 'n/r' : `${n.toFixed(2)}x`)
+export const fmtUs = (n) => (n == null ? 'n/r' : `${n.toFixed(1)} µs`)
 export const fmtMb = (n) => (n == null ? 'n/r' : `${Math.round(n).toLocaleString('en-US')} MiB`)
 export const shortCpu = (cpu) =>
   cpu ? cpu.replace(/^AMD |^\d+th Gen |Intel\(R\) |\(TM\)| \d+-Core Processor/g, '') : 'cpu n/r'
@@ -85,6 +86,7 @@ const METRICS = {
   p99: { title: 'p99 latency', short: 'p99', hint: 'lower is better', high: false, fmt: fmtMs },
   rss: { title: 'Resident memory (RSS)', short: 'RSS', hint: 'lower is better', high: false, fmt: fmtMb },
   gib: { title: 'RPS per GiB RSS', short: 'RPS/GiB', hint: 'higher is better', high: true, fmt: fmtInt },
+  cpu: { title: 'CPU per request', short: 'CPU/req', hint: 'lower is better', high: false, fmt: fmtUs },
 }
 export const METRIC_KEYS = Object.keys(METRICS)
 export const metricOf = (id) => METRICS[id]
@@ -106,7 +108,7 @@ const make = (metric, rows) => ({ metric, ...METRICS[metric], rows: rankRows(row
 
 export function workloadCriteria(w) {
   const present = TARGETS.filter((t) => w[t.key] != null)
-  const pick = { rps: (s) => s.rps, p99: (s) => s.p99Ms, rss: rssOf }
+  const pick = { cpu: (s) => s.cpuUsPerReq, rps: (s) => s.rps, p99: (s) => s.p99Ms, rss: rssOf }
   return Object.entries(pick)
     .filter(([, f]) => present.some((t) => f(w[t.key]) != null))
     .map(([m, f]) =>
@@ -142,6 +144,10 @@ export function equalCoreCriteria(eq) {
   ].filter((r) => r.s != null)
   const col = (f) => rows.map((r) => ({ ...r, value: f(r) ?? null }))
   return [
+    make(
+      'cpu',
+      col((r) => r.s.cpuUsPerReq),
+    ),
     make(
       'rps',
       col((r) => r.s.rps),

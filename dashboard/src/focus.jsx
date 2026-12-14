@@ -1,5 +1,5 @@
-import { fmtX, hostOf, isLoaded } from './data.js'
-import { buildFocus, fulmineTarget, gapText, PEERS } from './focus.js'
+import { fmtX, hostOf, isLoaded, metricOf } from './data.js'
+import { buildFocus, coresText, cpuGapText, fulmineTarget, gapText, PEERS } from './focus.js'
 import { Check, Cross, Status } from './parts.jsx'
 import { NOT_MEASURED, TIERS } from './relevance.js'
 
@@ -50,6 +50,7 @@ function Standing({ r }) {
   const raw = ['express', 'expressRs', 'fulmine', 'go'].map((s) => `${s}: ${r.mm.fmt(r.vals[s])}`).join(' · ')
   return (
     <div className="fstand" title={raw}>
+      {r.vsCpu && <Metric metric="cpu" mm={metricOf('cpu')} vals={r.cpuVals} vs={r.vsCpu} />}
       <Metric metric={r.rel.metric} mm={r.mm} vals={r.vals} vs={r.vs} />
       {r.vsAlso && <Metric metric={r.rel.also} mm={r.alsoMm} vals={r.alsoVals} vs={r.vsAlso} />}
     </div>
@@ -135,15 +136,19 @@ function Tier({ tier, rows }) {
 function fixLine(r) {
   if (r.belowExpress) return `${fmtX(r.rpsVsExpress)} of Express RPS: below the 1.00x gate`
   if (r.gate) return `${r.gate.text} · ${r.gate.note}`
+  const cpu = r.vsCpu?.fulmine < fulmineTarget('cpu') ? cpuGapText(r, 'fulmine') : null
+  const main = !(r.vs?.fulmine >= fulmineTarget(r.rel.metric)) ? gapText(r, 'fulmine') : null
   const also = r.vsAlso?.fulmine < fulmineTarget(r.rel.also) ? gapText(r, 'fulmine', true) : null
-  return [gapText(r, 'fulmine'), also].filter(Boolean).join(' · ')
+  return [cpu, main, also].filter(Boolean).join(' · ')
 }
 
 function FixNext({ items, more }) {
   return (
     <article className="card fixcard">
       <h3>Fix next</h3>
-      <p className="hint">Target 2× Fulmine RPS and parity on other metrics. Gate failures go first.</p>
+      <p className="hint">
+        Target: half of fulmine's CPU per request (2× efficiency), parity on other metrics. Gate failures go first.
+      </p>
       {items.length === 0 ? (
         <Status level="ok">No recorded tier 1–2 comparison misses its target</Status>
       ) : (
@@ -156,6 +161,7 @@ function FixNext({ items, more }) {
                   <b>{r.label}</b> <span className="tiertag">tier {r.rel.tier}</span>
                 </p>
                 <p className="gap">{fixLine(r)}</p>
+                {coresText(r) && <p className="fnote">{coresText(r)}</p>}
                 {r.vs?.go != null && r.vs.go < 1 && <p className="fnote">Go stretch: {gapText(r, 'go')}</p>}
               </div>
             </li>
@@ -237,7 +243,10 @@ function HowToRead() {
         <li>
           Weights and tiers are an editorial judgment, not a measurement. Edit <code>dashboard/src/relevance.js</code>.
         </li>
-        <li>Checks require 2× Fulmine RPS and parity elsewhere. Lower RSS and p99 score higher.</li>
+        <li>
+          Checks require half of fulmine's CPU per request and parity elsewhere. Lower CPU, RSS and p99 score higher.
+        </li>
+        <li>Cores burned = RPS × CPU per request: an unpinned row can win RPS by burning more cores.</li>
         <li>Fix next ranks by weight × fractional shortfall from target. Gate failures come first.</li>
         <li>Tier 3 rows are synthetic. They never lead a headline. Rows with no data show "not recorded yet".</li>
       </ul>

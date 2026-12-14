@@ -81,7 +81,7 @@ test('realistic-stack shows RPS first and ranks by the worse of RPS and p99 gap'
   const r = f.fix.find((x) => x.key === 'realistic-stack')
   assert.equal(focus.gapText(r, 'fulmine'), '0.67x of fulmine.js RPS')
   assert.match(focus.gapText(r, 'fulmine', true), /^\+1\.0 ms p99 vs fulmine\.js$/)
-  assert.ok(Math.abs(r.priority - 10 * (1 - 0.67 / 2)) < 1e-9)
+  assert.ok(Math.abs(r.priority - 10 * (1 - 0.67)) < 1e-9) // RX-58: RPS needs parity, not 2x
   assert.deepEqual(
     f.synthWins.map((x) => x.key),
     ['static-br'],
@@ -152,7 +152,7 @@ test('mixed workers keep throughput per GiB distinct from single-process RSS and
   assert.equal(row('errors').gate.text, '3 errors')
 })
 
-test('2x raw throughput is required even when worker memory efficiency leads', () => {
+test('RPS parity is required even when worker memory efficiency leads', () => {
   function result(rps, efficiency = 2) {
     const expressRs = side(rps)
     const fulmine = side(100)
@@ -170,10 +170,10 @@ test('2x raw throughput is required even when worker memory efficiency leads', (
     })
   }
   for (const key of ['realistic-stack', 'equal-core-realistic-stack']) {
-    assert.ok(result(199).fix.some((r) => r.key === key))
-    assert.ok(result(200).winning.some((r) => r.key === key))
+    assert.ok(result(99).fix.some((r) => r.key === key))
+    assert.ok(result(100).winning.some((r) => r.key === key))
   }
-  assert.ok(result(200, 0.99).fix.some((r) => r.key === 'equal-core-realistic-stack'))
+  assert.ok(result(100, 0.99).fix.some((r) => r.key === 'equal-core-realistic-stack'))
 })
 
 test('opt-in workers cannot satisfy the drop-in gate', () => {
@@ -196,4 +196,41 @@ test('opt-in workers cannot satisfy the drop-in gate', () => {
   assert.equal(raw('equal-core-realistic-stack'), 0.9)
   assert.equal(raw('equal-core-stack-opt-in'), 2.2)
   assert.equal(raw('equal-core-stack-snapshot'), 2.3)
+})
+
+// RX-58: CPU per request is the primary target (express-rs at half of fulmine's CPU), RPS only needs parity.
+const cpuSide = (rps, cpuUsPerReq) => ({ ...side(rps), cpuUsPerReq })
+const cpuRow = (rs, fu) =>
+  focus.buildFocus({ run: { workloads: [{ key: 'json-post@1c', expressRs: rs, fulmine: fu }] } })
+
+test('CPU per request below 2x fulmine efficiency goes to Fix next even when RPS leads', () => {
+  const f = cpuRow(cpuSide(400, 24.8), cpuSide(100, 5.6))
+  assert.equal(f.fix[0].key, 'json-post@1c')
+  assert.equal(focus.cpuGapText(f.fix[0], 'fulmine'), '0.23x of fulmine.js CPU efficiency (24.8 vs 5.6 µs/req)')
+})
+
+test('2x fulmine CPU efficiency with RPS parity wins without 2x RPS', () => {
+  const f = cpuRow(cpuSide(100, 2.5), cpuSide(100, 5))
+  assert.ok(f.winning.some((r) => r.key === 'json-post@1c'))
+  assert.ok(cpuRow(cpuSide(100, 2.6), cpuSide(100, 5)).fix.some((r) => r.key === 'json-post@1c'))
+})
+
+test('each row shows the cores each side burned, equal-core rows too', () => {
+  const r = cpuRow(cpuSide(266911, 24.8), cpuSide(179549, 5.6)).fix[0]
+  assert.equal(focus.coresText(r), 'cores burned: express-rs 6.6 · fulmine.js 1.0')
+  const eq = focus
+    .buildFocus({
+      run: {
+        equalCore: {
+          cores: 4,
+          expressRs: cpuSide(264850, 7.45),
+          fulmineCluster: cpuSide(234939, 12.5),
+          expressRsRpsPerGib: 2,
+          fulmineRpsPerGib: 1,
+        },
+      },
+    })
+    .rows.find((x) => x.key === 'equal-core')
+  assert.equal(eq.vsCpu.fulmine.toFixed(2), '1.68')
+  assert.equal(focus.coresText(eq), 'cores burned: express-rs 2.0 · fulmine.js 2.9')
 })
