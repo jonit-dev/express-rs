@@ -344,6 +344,12 @@ export interface LayerSpec {
   methods: Array<string>
   /** `handler.toString()` when the route has exactly one plain function handler. */
   source?: string
+  /** True for a native body parser mounted at '/': it may answer 400/413/415 before a later layer runs. */
+  body?: boolean
+  /** True when that parser is the JSON one, without which a `req.body` read is not sound. */
+  json?: boolean
+  /** RX-30: the `express.validate({ body })` schema of this route, as JSON text, when its first layer is one. */
+  validate?: string
 }
 
 /** busboy's option names, resolved by JS (defaults, `Infinity`). `Infinity` means no limit. */
@@ -434,6 +440,9 @@ export interface TlsSpec {
   minVersion?: string
   maxVersion?: string
 }
+
+/** `compile` for the setup call from JS: throws when the schema is outside the subset. */
+export declare function validateSchema(schema: string): void
 
 /** Starts a WebSocket hub for one server; `handler` receives the event buffer. */
 export declare function wsInit(handler: (batch: Buffer) => void): WsQueue

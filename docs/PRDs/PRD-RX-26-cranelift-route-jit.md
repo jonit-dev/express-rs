@@ -1,6 +1,6 @@
 # PRD-RX-26 — Cranelift JIT Backend for Lowered Routes (Tier 0b-JIT)
 
-**Status:** NOT STARTED
+**Status:** UNBLOCKED 2026-12-14 — RX-25 Phase 3 recorded a **GO** (IR dispatch 31% of handler CPU on `validate-shape`; see PRD-RX-25 Decisions). Not started: Phase 1 is the first cut.
 **Priority:** P3 — conditional Wave 7 backend ([EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)); starts ONLY if PRD-RX-25 Phase 3 shows IR interpreter dispatch ≥15% of handler CPU on compute/branching routes OR RX-25 still trails Go `net/http` on CPU-per-request.
 **Complexity:** 10 (HIGH) — 6–10 files (+2), new JIT codegen backend (+2), `unsafe` executable W^X/`MAP_JIT` memory and JIT→Rust trampolines (+2), cross-arch x86_64/aarch64 + release binary size boundary (+2), pinned `cranelift-*` crates (+2); risk override: `unsafe` executable page management and C-ABI calling convention correctness across architectures.
 **Owner:** Agent
@@ -51,6 +51,8 @@ Compiling RX-25's **already-verified** flat IR (not raw JS AST) to x86_64 and aa
 ## Decisions
 
 - 2026-12-09 (epic): Conditional execution — do not unlock until RX-25 Phase 3 profile proves IR dispatch ≥15% of CPU or misses Go `net/http` CPU-per-request.
+- 2026-12-14 (gate result: **GO**): RX-25 Phase 3 measured the IR at 490 ns (Ryzen) / 811 ns (i7-1360P) per `validate-shape` request against 1,596 / 2,612 ns for the whole lowered handler path, so interpreter dispatch is **31%** of handler CPU, double the 15% bar. The other clause of the gate is false: express-rs spends less CPU per request than Go `net/http` on every row (json-post@1c 4.9 vs 11.2 µs, hello-pure 17.2 vs 39.5, validate-shape 21.9 vs 49.8, hello 24.8 vs 39.0). Both numbers are in PRD-RX-25 `## Decisions`.
+- 2026-12-14 (scope from the measurement, before any code): the handler path is 2.6 µs of the 21.9 µs of CPU the server burns per `validate-shape` request in the AC-4 run, so the JIT's whole upside is ~3.7% of request CPU and it cannot make express-rs beat Go "more" — it is already 1.10–2.30x cheaper per request than Go on every row. AC-4 is therefore read as: the JIT must beat RX-25 IR on **handler-path** CPU and p99 for compute/branching routes, with the stripped `.node` delta recorded, and the Go rows are reported for completeness, not as the win condition. If the Phase 1 spike cannot show that on `validate-shape`, stop there and record the negative result instead of finishing Phases 2–3.
 
 ## Execution Phases
 

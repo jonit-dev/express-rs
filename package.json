@@ -30,8 +30,8 @@
   "scripts": {
     "build": "napi build --platform --release",
     "build:debug": "napi build --platform",
-    "test:uv": "LANE=uv node --test test/integration/routing.test.mjs test/integration/middleware.test.mjs test/integration/errors.test.mjs test/integration/async-context.test.mjs test/native/rate-limit.test.mjs test/native/cache.test.mjs test/native/multipart.test.mjs test/native/multipart-limits.test.mjs test/integration/websocket.test.mjs test/integration/ws-native.test.mjs test/native/lowering-parity.test.mjs test/native/lowering-deopt.test.mjs test/integration/listen-args.test.mjs test/integration/method-token.test.mjs test/native/static-mtime.test.mjs",
-    "test": "node --test test/bridge.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs' && npm run test:uv && TARGET=express node --test 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'",
+    "test:uv": "LANE=uv node --test test/integration/routing.test.mjs test/integration/middleware.test.mjs test/integration/errors.test.mjs test/integration/async-context.test.mjs test/native/rate-limit.test.mjs test/native/cache.test.mjs test/native/multipart.test.mjs test/native/multipart-limits.test.mjs test/integration/websocket.test.mjs test/integration/ws-native.test.mjs test/native/lowering-parity.test.mjs test/native/lowering-deopt.test.mjs test/integration/listen-args.test.mjs test/integration/method-token.test.mjs test/native/static-mtime.test.mjs test/native/validate.test.mjs",
+    "test": "node --test test/bridge.test.mjs test/packed-install.test.mjs 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs' && npm run test:uv && TARGET=express node --test 'test/integration/*.test.mjs' 'test/native/*.test.mjs' 'test/gc/*.test.mjs'",
     "bench": "RUNS=1 DUR=4 RECORD=0 bash bench/workloads.sh hello api",
     "bench:full": "bash bench/workloads.sh",
     "check:readme": "node scripts/check-readme.mjs",
@@ -51,11 +51,13 @@
     "@types/node": "24.19.4",
     "@types/passport": "1.0.17",
     "after": "^0.8.2",
+    "ajv": "8.20.0",
     "connect-redis": "^8.0.1",
     "cookie-parser": "^1.4.7",
     "cookie-session": "^2.1.1",
     "ejs": "^3.1.10",
     "express-session": "^1.18.1",
+    "express-ws": "5.0.2",
     "fulmine.js": "5.34.4",
     "hbs": "^4.3.1",
     "helmet": "9.0.0",
@@ -70,7 +72,6 @@
     "supertest": "^6.3.4",
     "typescript": "7.0.2",
     "vhost": "^3.0.2",
-    "express-ws": "5.0.2",
     "ws": "8.23.2"
   },
   "dependencies": {

@@ -1,0 +1,48 @@
+{
+  "suite": "bridge-gate",
+  "date": "2026-12-14",
+  "recordedAt": "2026-12-14T04:22:24.672Z",
+  "commit": "aa330da",
+  "dirty": false,
+  "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+  "threads": 24,
+  "load": 12,
+  "node": "v24.22.1",
+  "source": "bench/gate.sh",
+  "oha": {
+    "connections": 500,
+    "durationSec": 30,
+    "runs": 3,
+    "flags": "-c 500 -z 30s",
+    "aggregate": "median"
+  },
+  "workloads": [
+    {
+      "key": "bridge",
+      "name": "Bare bridge GET /users/:id",
+      "express": {
+        "rps": 22901.082621124748,
+        "p99Ms": null,
+        "errors": 0,
+        "runsRps": [22453, 22901, 23317],
+        "rssMb": {
+          "early": 159.3046875,
+          "late": 159.30859375
+        }
+      },
+      "expressRs": {
+        "rps": 147754.26239516644,
+        "p99Ms": null,
+        "errors": 0,
+        "runsRps": [137157, 147754, 151389],
+        "rssMb": {
+          "early": 93.33203125,
+          "late": 93.128515625
+        }
+      },
+      "vsExpress": 6.451846178611348,
+      "rssDrift": -0.002180554974260183,
+      "pass": true
+    }
+  ]
+}

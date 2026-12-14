@@ -116,6 +116,47 @@ const routes = {
       res.status(201).json({ id: ++hits, user: user.name, total: items.reduce((a, b) => a + b, 0) })
     })
   },
+  // RX-25 AC-4: an auth header and two JSON fields -> 401/400 or a shaped 200 with a fresh timestamp. Closure-free,
+  // so express-rs route lowering can answer it without V8.
+  'validate-shape'() {
+    app.use(express.json())
+    app.post('/validate', (req, res) => {
+      if (req.get('authorization') !== 'Bearer bench') return res.status(401).json({ error: 'unauthorized' })
+      const name = req.body.name
+      const qty = req.body.qty
+      if (name === undefined) return res.status(400).json({ error: 'name is required' })
+      if (qty === undefined) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      if (qty < 1) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      if (qty > 100) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      return res.json({ ok: true, name: `item-${name}`, qty: qty, at: Date.now() })
+    })
+  },
+  // RX-30 AC-5: the same POST route with Ajv in front (a snapshot without `express.validate`) and with the native
+  // validator. The handler is closure-free, so on the native path the whole route (check and reply) runs in Rust;
+  // with Ajv in front the route stays in V8, which is what a user deploys today.
+  'json-post-validate'() {
+    app.use(express.json())
+    const body = {
+      type: 'object',
+      properties: {
+        name: { type: 'string', minLength: 1, maxLength: 64 },
+        qty: { type: 'integer', minimum: 1, maximum: 100 },
+        tags: { type: 'array', items: { type: 'string' }, maxItems: 4 },
+      },
+      required: ['name', 'qty'],
+      additionalProperties: false,
+    }
+    let validate
+    if (express.validate) {
+      validate = express.validate({ body })
+    } else {
+      const check = new (require('ajv/dist/2020'))({ strictTypes: false }).compile(body)
+      validate = (req, res, next) => (check(req.body) ? next() : res.status(400).json({ errors: check.errors }))
+    }
+    app.post('/orders-v', validate, (req, res) =>
+      res.status(201).json({ ok: true, name: req.body.name, qty: req.body.qty, at: Date.now() }),
+    )
+  },
   // Legacy RX-03 names, kept for the performance-loop profile recipe.
   static() {
     app.use(express.static(publicDir))

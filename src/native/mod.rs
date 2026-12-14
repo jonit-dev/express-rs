@@ -8,6 +8,7 @@ pub(crate) mod middleware;
 pub mod multipart;
 pub mod rate_limit;
 pub mod static_files;
+pub mod validate;
 
 /// One response stage, in Express order. A compression stage covers only the stages after it.
 pub enum Stage {
@@ -59,6 +60,17 @@ impl crate::server::Native {
       .iter()
       .find_map(|s| s.answer(parts, ip, self.powered_by))
       .or_else(|| self.lowered.answer(parts, self.powered_by))
+  }
+
+  /// RX-25: a lowered route that reads `req.body`, answered once the JSON parser buffered the body.
+  pub(crate) fn answer_with_body(
+    &self,
+    parts: &hyper::http::request::Parts,
+    body: &crate::request::RequestBody,
+  ) -> Option<hyper::Response<http_body_util::Full<hyper::body::Bytes>>> {
+    self
+      .lowered
+      .answer_body(parts, body.buffered.as_deref()?, self.powered_by)
   }
 
   pub(crate) fn add_rate_limit(

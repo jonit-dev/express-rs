@@ -92,7 +92,7 @@ Status 2026-12-12: the `stack-snapshot` opt-in passes the first criterion on Int
 2026-12-11 — Public names are proposals for implementation review. Preserve
 the installed packages' behavior for cases outside the supported subset.
 Do not add a package pin without a dated decision. Keep validation under
-[RX-30](../PRD-RX-30-native-json-body-validation.md). No response cache,
+[RX-30](PRD-RX-30-native-json-body-validation.md). No response cache,
 silent log dropping, automatic npm replacement or change to worker defaults.
 
 2026-12-11 — Continue the opt-in experiment on the open RX-54 draft

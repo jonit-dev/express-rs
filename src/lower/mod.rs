@@ -21,13 +21,14 @@ use std::{
 use http_body_util::Full;
 use hyper::{
   body::Bytes,
+  header::HeaderName,
   header::{self, HeaderValue},
   http::request::Parts,
   Method, Response, StatusCode,
 };
 use napi_derive::napi;
 
-use self::ir::{Program, Value};
+use self::ir::{Program, Reply, Value};
 
 /// Requests a lowered route answered (test and benchmark probe).
 pub(crate) static LOWERED_HITS: AtomicU64 = AtomicU64::new(0);
@@ -53,6 +54,12 @@ pub struct LayerSpec {
   pub methods: Vec<String>,
   /// `handler.toString()` when the route has exactly one plain function handler.
   pub source: Option<String>,
+  /// True for a native body parser mounted at '/': it may answer 400/413/415 before a later layer runs.
+  pub body: Option<bool>,
+  /// True when that parser is the JSON one, without which a `req.body` read is not sound.
+  pub json: Option<bool>,
+  /// RX-30: the `express.validate({ body })` schema of this route, as JSON text, when its first layer is one.
+  pub validate: Option<String>,
 }
 
 #[napi(object)]
@@ -85,10 +92,14 @@ pub struct Lowered {
   sensitive: bool,
   routes: Vec<Route>,
   tries: Vec<(Method, Trie)>,
+  /// Any route reads `req.body`: only then is the body buffered reply phase worth checking.
+  needs_body: bool,
 }
 
 struct Route {
   program: Program,
+  /// RX-30: a body schema the request has to pass before the program runs.
+  schema: Option<serde_json::Value>,
 }
 
 #[derive(Default)]
@@ -96,6 +107,13 @@ struct Trie {
   lit: HashMap<Box<str>, Trie>,
   param: Option<Box<Trie>>,
   route: Option<usize>,
+}
+
+/// True when body-parser would run: `type-is`'s `hasBody`, i.e. any `transfer-encoding` or any `content-length`,
+/// `0` included (a zero length still goes through the charset and encoding checks, which can answer 415 or 400).
+fn may_carry_body(parts: &hyper::http::request::Parts) -> bool {
+  let h = &parts.headers;
+  h.contains_key(header::TRANSFER_ENCODING) || h.contains_key(header::CONTENT_LENGTH)
 }
 
 /// The only verbs a lowered route may use: methods whose request Express reads no body for unless a parser asks.
@@ -204,17 +222,25 @@ impl Lowered {
     }
     // ponytail: O(layers^2) overlap scan (about a millisecond at 1,000 routes); index by first segment if apps grow past 10,000.
     let mut earlier: Vec<Earlier> = Vec::new();
+    let (mut body, mut json) = (false, false);
     for layer in &spec.layers {
+      if layer.body == Some(true) {
+        // The parser answers 400/413/415 on its own, so a later route may only answer a request with no body.
+        body = true;
+        json |= layer.json == Some(true);
+        continue;
+      }
       let Some(prior) = Earlier::from(layer) else {
         break; // an opaque layer could answer or change any later request
       };
-      table.try_lower(layer, &earlier);
+      table.try_lower(layer, &earlier, body, json);
       earlier.push(prior);
     }
+    table.needs_body = table.routes.iter().any(|route| route.program.needs_body);
     table
   }
 
-  fn try_lower(&mut self, layer: &LayerSpec, earlier: &[Earlier]) {
+  fn try_lower(&mut self, layer: &LayerSpec, earlier: &[Earlier], after_body: bool, json: bool) {
     let (Some(path), Some(source), [only]) = (&layer.path, &layer.source, &layer.methods[..]) else {
       return;
     };
@@ -227,10 +253,23 @@ impl Lowered {
     if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
       return;
     }
-    let Ok(program) = analyzer::lower(source, &names) else {
+    let Ok(mut program) = analyzer::lower_with(source, &names, json) else {
       return;
     };
-    self.routes.push(Route { program });
+    let schema = match (&layer.validate, json) {
+      // Without the JSON parser before the route, Express's `req.body` is not the parsed body: keep it in V8.
+      (Some(_), false) => return,
+      (Some(text), true) => match crate::native::validate::compile(text) {
+        Ok(schema) => Some(schema),
+        Err(_) => return, // `lib/native.js` already threw at validate(): stay in V8 rather than guess
+      },
+      (None, _) => None,
+    };
+    if schema.is_some() {
+      program.needs_body = true; // the body is what gets checked: answer only once it is buffered
+    }
+    program.after_body = after_body;
+    self.routes.push(Route { program, schema });
     let idx = self.routes.len() - 1;
     let pos = match self.tries.iter().position(|(m, _)| *m == method) {
       Some(p) => p,
@@ -256,15 +295,66 @@ impl Lowered {
       return None;
     }
     let (idx, raw) = trie.find(parts.uri.path(), self.sensitive)?;
-    let reply = self.run(idx, &raw, parts);
+    // A handler that reads `req.body` is answered in `answer_body`, once the body has been buffered.
+    if self.routes[idx].program.needs_body {
+      return None;
+    }
+    // A body the parser could reject has to reach V8, which owns body-parser's 400/413.
+    if self.routes[idx].program.after_body && may_carry_body(parts) {
+      LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed);
+      return None;
+    }
+    let reply = self.run(idx, &raw, parts, None);
     match &reply {
       Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
       None => LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed),
     };
-    Some(self.respond(reply?, powered_by))
+    let (reply, body) = reply?;
+    Some(self.respond(reply, body, powered_by))
   }
 
-  fn run(&self, idx: usize, raw: &[&str], parts: &Parts) -> Option<(u16, bool, Vec<u8>)> {
+  /// Answers a handler that reads `req.body`, after the JSON parser buffered the body. A body the parser rejects,
+  /// or one that is not a JSON object, stays with V8 so its 400 and its view of `req.body` stay exact.
+  pub fn answer_body(&self, parts: &Parts, buffered: &[u8], powered_by: bool) -> Option<Response<Full<Bytes>>> {
+    if !self.needs_body || !self.on.load(Ordering::Relaxed) || !plain_target(parts) {
+      return None;
+    }
+    let trie = &self.tries.iter().find(|(m, _)| *m == parts.method)?.1;
+    let (idx, raw) = trie.find(parts.uri.path(), self.sensitive)?;
+    if !self.routes[idx].program.needs_body || !json_utf8(parts) {
+      return None;
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(buffered) else {
+      LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed);
+      return None;
+    };
+    let Some(body) = value.as_object() else {
+      LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed);
+      return None;
+    };
+    // RX-30: an invalid body is answered here, before any JS runs; a valid one falls through to the handler.
+    if let Some(schema) = &self.routes[idx].schema {
+      if let Some(failure) = crate::native::validate::check(schema, &value) {
+        LOWERED_HITS.fetch_add(1, Ordering::Relaxed);
+        return Some(self.respond(&BAD_REQUEST, failure.body(), powered_by));
+      }
+    }
+    let reply = self.run(idx, &raw, parts, Some(body));
+    match &reply {
+      Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
+      None => LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed),
+    };
+    let (reply, body) = reply?;
+    Some(self.respond(reply, body, powered_by))
+  }
+
+  fn run(
+    &self,
+    idx: usize,
+    raw: &[&str],
+    parts: &Parts,
+    body: Option<&serde_json::Map<String, serde_json::Value>>,
+  ) -> Option<(&Reply, Vec<u8>)> {
     let program = &self.routes[idx].program;
     // Express decodes every param before the handler runs, used or not: a bad escape is its 400.
     let params: Vec<Cow<str>> = raw.iter().map(|p| vm::decode(p)).collect::<Option<_>>()?;
@@ -272,32 +362,44 @@ impl Lowered {
     if query.is_some_and(|q| !q.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b'#')) {
       return None;
     }
-    let value = vm::run(program, &vm::Input { params: &params, query })?;
+    let (value, n) = vm::run(
+      program,
+      &vm::Input {
+        params: &params,
+        query,
+        headers: &parts.headers,
+        body,
+      },
+    )?;
+    let reply = program.replies.get(n as usize)?;
     let mut body = Vec::with_capacity(128);
-    if program.json {
+    if reply.json {
       vm::json(&value, &mut body)?;
     } else {
       let Value::Str(s) = value else { return None };
       body.extend_from_slice(s.as_bytes());
     }
-    Some((program.status, program.json, body))
+    Some((reply, body))
   }
 
-  fn respond(&self, (status, json, body): (u16, bool, Vec<u8>), powered_by: bool) -> Response<Full<Bytes>> {
+  fn respond(&self, reply: &Reply, body: Vec<u8>, powered_by: bool) -> Response<Full<Bytes>> {
     let mut res = Response::new(Full::new(Bytes::new()));
-    *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+    *res.status_mut() = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::OK);
     let h = res.headers_mut();
+    for (name, value) in &reply.headers {
+      if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) {
+        h.insert(name, value);
+      }
+    }
     if powered_by {
       h.insert("x-powered-by", HeaderValue::from_static("Express"));
     }
-    h.insert(
-      header::CONTENT_TYPE,
-      HeaderValue::from_static(if json {
-        "application/json; charset=utf-8"
-      } else {
-        "text/html; charset=utf-8"
-      }),
-    );
+    let content_type = match &reply.content_type {
+      Some(t) => t.clone(),
+      None if reply.json => HeaderValue::from_static("application/json; charset=utf-8"),
+      None => HeaderValue::from_static("text/html; charset=utf-8"),
+    };
+    h.insert(header::CONTENT_TYPE, content_type);
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
     if let Some(tag) = self.etag.and_then(|e| etag(&body, e)) {
       if let Ok(v) = HeaderValue::from_str(&tag) {
@@ -309,9 +411,42 @@ impl Lowered {
   }
 }
 
+/// The reply `express.validate` answers: an invalid body, before any handler runs.
+static BAD_REQUEST: Reply = Reply {
+  status: 400,
+  json: true,
+  headers: Vec::new(),
+  content_type: None,
+};
+
 /// A request whose reply Express computes from the path and query alone: an origin-form target made of bytes that
 /// `parseurl` leaves as they are, no body, no conditional headers (`req.fresh` would turn the reply into a 304).
-fn plain_request(parts: &Parts) -> bool {
+/// The parser that buffered this body is the JSON one reading UTF-8: `application/json` with no charset or a
+/// UTF-8 one. Any other charset gets body-parser's 415, and another parser gives `req.body` a different view.
+fn json_utf8(parts: &Parts) -> bool {
+  let Some(ctype) = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) else {
+    return false;
+  };
+  let mut params = ctype.split(';');
+  if !params
+    .next()
+    .unwrap_or("")
+    .trim()
+    .eq_ignore_ascii_case("application/json")
+  {
+    return false;
+  }
+  params.all(|param| {
+    let mut pair = param.splitn(2, '=');
+    let key = pair.next().unwrap_or("").trim();
+    let value = pair.next().unwrap_or("").trim().trim_matches('"');
+    key.eq_ignore_ascii_case("charset") && value.eq_ignore_ascii_case("utf-8")
+  })
+}
+
+/// The request head the IR reads the way Express does: no conditional header (the lowered reply has no 304 path)
+/// and nothing that changes how the path or the method is read.
+fn plain_target(parts: &Parts) -> bool {
   let safe = |b: &u8| b.is_ascii_alphanumeric() || b"/._~-%:@,;=+!$&*()'".contains(b);
   let h = &parts.headers;
   (parts.uri.authority().is_none() || parts.version == hyper::Version::HTTP_2)
@@ -321,7 +456,11 @@ fn plain_request(parts: &Parts) -> bool {
     && !h.contains_key(header::IF_NONE_MATCH)
     && !h.contains_key(header::IF_MODIFIED_SINCE)
     && !h.contains_key(header::TRANSFER_ENCODING)
-    && h.get(header::CONTENT_LENGTH).is_none_or(|v| v == "0")
+}
+
+/// The early path also needs a request that certainly carries no body.
+fn plain_request(parts: &Parts) -> bool {
+  plain_target(parts) && parts.headers.get(header::CONTENT_LENGTH).is_none_or(|v| v == "0")
 }
 
 impl Trie {
@@ -394,6 +533,9 @@ mod tests {
       path: Some(path.into()),
       methods: methods.iter().map(|m| (*m).into()).collect(),
       source: source.map(Into::into),
+      body: None,
+      json: None,
+      validate: None,
     }
   }
 
@@ -433,6 +575,9 @@ mod tests {
       path: None,
       methods: vec![],
       source: None,
+      body: None,
+      json: None,
+      validate: None,
     };
     let t = table(vec![
       layer("/a/:id", &["get"], Some(H)),
@@ -440,6 +585,75 @@ mod tests {
       layer("/b/:id", &["get"], Some(H)),
     ]);
     assert_eq!(t.len(), 1);
+  }
+
+  #[test]
+  fn a_body_layer_is_transparent_but_marks_the_routes_after_it() {
+    let json = LayerSpec {
+      path: None,
+      methods: vec![],
+      source: None,
+      body: Some(true),
+      json: Some(true),
+      validate: None,
+    };
+    let t = table(vec![
+      layer("/a/:id", &["get"], Some(H)),
+      json,
+      layer("/b/:id", &["get"], Some(H)),
+    ]);
+    assert_eq!(t.len(), 2, "express.json() does not block a later route");
+    assert!(!t.routes[0].program.after_body);
+    assert!(
+      t.routes[1].program.after_body,
+      "the later route must defer a body to V8"
+    );
+  }
+
+  // RX-25 AC-4 (RX-26 go/no-go input): what one request costs in the lowered path — body parse, IR, JSON, headers,
+  // ETag — measured in the same release build as `lower::vm::tests::dispatch_cost`, so the two divide.
+  // `cargo test --release --lib answer_body -- --ignored --nocapture`
+  #[test]
+  #[ignore]
+  fn answer_body_cost() {
+    const APP: &str = r#"(req, res) => {
+      if (req.get('authorization') !== 'Bearer bench') return res.status(401).json({ error: 'unauthorized' })
+      const name = req.body.name
+      const qty = req.body.qty
+      if (name === undefined) return res.status(400).json({ error: 'name is required' })
+      if (qty === undefined) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      if (qty < 1) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      if (qty > 100) return res.status(400).json({ error: 'qty must be 1 to 100' })
+      return res.json({ ok: true, name: `item-${name}`, qty: qty, at: Date.now() })
+    }"#;
+    let json = LayerSpec {
+      path: None,
+      methods: vec![],
+      source: None,
+      body: Some(true),
+      json: Some(true),
+      validate: None,
+    };
+    let t = table(vec![json, layer("/validate", &["post"], Some(APP))]);
+    assert_eq!(t.len(), 1, "the bench route lowers");
+    let buffered = br#"{"name":"widget","qty":3}"#;
+    let request = hyper::Request::builder()
+      .method("POST")
+      .uri("/validate")
+      .header("content-type", "application/json")
+      .header("authorization", "Bearer bench")
+      .header("content-length", buffered.len())
+      .body(())
+      .unwrap();
+    let (parts, ()) = request.into_parts();
+    assert!(t.answer_body(&parts, buffered, true).is_some());
+    const N: u32 = 1_000_000;
+    let start = std::time::Instant::now();
+    let hits = (0..N)
+      .filter(|_| t.answer_body(&parts, buffered, true).is_some())
+      .count();
+    let ns = start.elapsed().as_nanos() as f64 / f64::from(N);
+    println!("lowered handler: {ns:.1} ns per request, {hits} answers");
   }
 
   #[test]

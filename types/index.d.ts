@@ -65,6 +65,29 @@ declare module 'express' {
 
   /** Parses multipart/form-data in Rust. Files go to `dest` or to `onFile`; `req.body` holds the text fields. */
   function multipart(options: MultipartOptions): RequestHandler
+
+  /** The JSON Schema 2020-12 keywords the Rust validator checks. Any other keyword throws at `validate()`. */
+  interface BodySchema {
+    type?: string | string[]
+    properties?: Record<string, BodySchema>
+    required?: string[]
+    additionalProperties?: boolean
+    items?: BodySchema
+    enum?: unknown[]
+    const?: unknown
+    minimum?: number
+    maximum?: number
+    minLength?: number
+    maxLength?: number
+    minItems?: number
+    maxItems?: number
+  }
+
+  /**
+   * Checks `req.body` against the schema and answers 400 with `{ errors: [{ instancePath, keyword, message }] }`.
+   * Mount it after `express.json()`; Rust then checks the body it buffered, before any JS runs.
+   */
+  function validate(options: { body: BodySchema }): RequestHandler
 }
 import type lmr = require('light-my-request')
 
@@ -116,10 +139,12 @@ declare namespace rs {
   export import rateLimit = e.rateLimit
   export import cache = e.cache
   export import multipart = e.multipart
+  export import validate = e.validate
   export import RateLimitOptions = e.RateLimitOptions
   export import CacheOptions = e.CacheOptions
   export import MultipartFile = e.MultipartFile
   export import MultipartOptions = e.MultipartOptions
+  export import BodySchema = e.BodySchema
 
   export type InjectOptions = lmr.InjectOptions
   export type InjectResponse = lmr.Response

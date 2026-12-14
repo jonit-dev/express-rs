@@ -83,7 +83,9 @@ impl Compiler<'_> {
     let [Argument::ObjectExpression(o)] = &call.arguments[..] else {
       return false;
     };
-    self.status_of(obj).is_ok()
+    // Only res.status may sit in front: the `JsonReply` stand-in for `res` (lib/native.js) has no set or type.
+    reply_chain(obj)
+      .is_ok_and(|(base, _, setters, mime)| setters.is_empty() && mime.is_none() && self.is_ident(base, &self.res))
       && o.properties.iter().all(|p| {
         matches!(p, ObjectPropertyKind::ObjectProperty(p) if !p.computed && !p.method
         && p.key.static_name().is_some_and(|k| k != "toJSON" && k != "__proto__")

@@ -207,11 +207,14 @@ A native layer only runs in Rust while it sits in front of every JS layer. After
 
 ## Opt-in native middleware
 
-Three express-rs-only factories. They do nothing until you call them. Real Express has no equivalent, so an app that uses them no longer runs on `express`.
+Four express-rs-only factories. They do nothing until you call them. Real Express has no equivalent, so an app that uses them no longer runs on `express`.
 
 - `express.rateLimit({ windowMs, limit, key })` counts requests per window and answers 429 with `express-rate-limit`'s `RateLimit-*` headers (draft-6). `key: 'ip'` (default) is checked in Rust with no JS call when the layer leads the stack and `trust proxy` is off. A `key` function runs in JS.
 - `express.cache({ ttlMs, vary })` stores 200 replies to `GET` and serves repeats from Rust with no JS call (when the layer leads the stack). It skips replies that say `no-store`, `no-cache` or `private`, set a cookie, or vary on a header not in `vary`. A request with `Authorization` or `Cookie` is not served from it (list `cookie` in `vary` to cache per cookie). Put it before the rate limit to serve hits from Rust; behind the limiter it stays in JS so every hit is counted.
 - `express.multipart({ dest })` parses `multipart/form-data` in Rust and writes each file to `dest` as it arrives, so memory stays flat for any upload size. `req.body` and `req.files` have multer's shape. `express.multipart({ onFile(file, stream) {} })` hands each file part to your function as a stream instead (for S3 and similar).
+- `express.validate({ body })` checks the JSON body against a JSON Schema 2020-12 subset (`type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`) and answers `400` with `{ errors: [{ instancePath, keyword, message }] }`. Mount it after `express.json()` and before the handler: Rust checks the body it already buffered and rejects it before any JS runs. Any other keyword throws at `express.validate()`, and a schema naming a prototype member (`constructor`, `toString`, `__proto__`) does too. Keep the same checks on real Express with Ajv, which decides identically; `test/native/validate-parity.test.mjs` pins 238 schema/body pairs to Ajv.
+
+`express.validate` needs `express.json()` in front of the route to see a body, and a schema with any other keyword throws where you call it, not per request. `test/native/validate-parity.test.mjs` pins 238 schema/body pairs to Ajv, which is what an app keeps using on real Express.
 
 State of the rate limit and the cache lives in the process. In a cluster, each process limits and caches on its own, like the default memory store of `express-rate-limit`.
 
@@ -224,6 +227,14 @@ app.use(express.rateLimit({ windowMs: 60_000, limit: 100 }))
 app.use(express.cache({ ttlMs: 5_000 }))
 app.get('/time', (req, res) => res.json({ now: Date.now() }))
 app.post('/upload', express.multipart({ dest: os.tmpdir() }), (req, res) => res.json(req.files.length))
+app.post(
+  '/orders',
+  express.json(),
+  express.validate({
+    body: { type: 'object', properties: { qty: { type: 'integer', minimum: 1 } }, required: ['qty'] },
+  }),
+  (req, res) => res.status(201).json({ qty: req.body.qty }),
+)
 
 const server = app.listen(0, async () => {
   const base = `http://127.0.0.1:${server.address().port}`
@@ -288,7 +299,9 @@ Other rows from the same run:
 - **Alpine install** (`node:22-alpine`, offline warm cache): express-rs `npm i` takes 1,146 ms and serves a request.
   `fulmine.js` needs `git` to install and cannot serve on musl.
 
-**100,000 held idle SSE streams, RSS** (own runs, not the run above: 15 s heartbeats, 60 s hold, `ulimit -n 1048576`, 4 loopback source addresses, AMD Ryzen 9 5900X 24 threads, Node v24.22.1, go1.26.3, release build, load 6–28): Go `net/http` 2,146 MiB, `express` 1,661 MiB, `fulmine.js` 432 MiB, express-rs 608–621 MiB on the default lane (Tokio on 24 threads) and 469–471 MiB with the `uv` lane forced (`LANE=uv`, a separate run). Go is measured at `87d19af`, express-rs at `87d19af` and again at `2f0a87f`. Method and per-stream numbers: [`PRD-RX-24`](docs/PRDs/PRD-RX-24-stream-ram-beat-go.md).
+**100,000 held idle SSE streams, RSS** (own runs, not the run above: 15 s heartbeats, 60 s hold, `ulimit -n 1048576`, 4 loopback source addresses, AMD Ryzen 9 5900X 24 threads, Node v24.22.1, go1.26.3, release build, load 6–28): Go `net/http` 2,146 MiB, `express` 1,661 MiB, `fulmine.js` 432 MiB, express-rs 608–621 MiB on the default lane (Tokio on 24 threads) and 469–471 MiB with the `uv` lane forced (`LANE=uv`, a separate run). Go is measured at `87d19af`, express-rs at `87d19af` and again at `2f0a87f`. Method and per-stream numbers: [`PRD-RX-24`](docs/PRDs/done/PRD-RX-24-stream-ram-beat-go.md).
+
+**100,000 held idle WebSocket connections, RSS** (same host and hold, `MODE=ws`): Go `net/http` + `gorilla/websocket` 1,052–1,710 MiB (Go's resident size moves between runs with GC timing; 1,710 in this one; the Go server runs 1 KiB socket buffers, half `gorilla/websocket`'s 4 KiB default, which makes Go look better here), express-rs `ws` 1,962 MiB on the default lane, and 854 MiB with the `uv` lane forced (`LANE=uv`, a separate run; Go held 1,248 MiB there). That is 1.15x Go's RAM on the default lane in the same run and **1.6x lower than Go** on `uv`, so the row is lane-dependent and is published with both numbers rather than as a win. The largest single item was a 64 KiB read buffer reserved per connection; it now starts at 8 KiB and grows to 64 KiB only when a read fills it (30,000 connections: 26.78 → 22.54 KiB per connection). Node's own `http` + `ws` holds the same 30,000-connection cell in 5.67 KiB per connection against express-rs 22.54, so on the default lane a drop-in replacement costs about 4x the memory of the server it replaces for idle WebSockets. SSE, above, is the streaming row express-rs wins. Method and per-stream numbers: [`PRD-RX-24`](docs/PRDs/done/PRD-RX-24-stream-ram-beat-go.md).
 
 Where it stands against `fulmine.js` (2026-12-11): **4.24x and 6.41x on closure-free routes that express-rs lowers to Rust**, **22.3x and 15.4x on static files**, 1.95x on CORS + gzip + JSON, 1.84x on JSON POST at 4 cores, 1.15x on a 1,000-route table, 1.05x on a realistic npm middleware stack and 0.93x on `hello`. On a route that runs your JS both servers run the same V8 code, so parity is that class's ceiling; a route express-rs can lower (no closures, one final `res.json`/`res.send`) never enters V8 and answers 4x to 6x faster than `fulmine.js` does. A second full run at load 19.8 (`bench/results/20261211-174753-workloads-f1955d9.json`) reproduced those ratios inside the harness spread (hello-pure 4.10x, routes-pure 5.29x, static-br 22.72x, api 1.96x, json-post@4c 1.65x, hello 1.07x).
 Order of work: [`docs/PRDs/ROADMAP.md`](docs/PRDs/ROADMAP.md).

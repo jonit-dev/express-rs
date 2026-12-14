@@ -865,4 +865,5 @@ module.exports.replyFlushCount = nativeBinding.replyFlushCount
 module.exports.replyFrameCount = nativeBinding.replyFrameCount
 module.exports.runtimeInitCount = nativeBinding.runtimeInitCount
 module.exports.takePanic = nativeBinding.takePanic
+module.exports.validateSchema = nativeBinding.validateSchema
 module.exports.wsInit = nativeBinding.wsInit

@@ -5,7 +5,7 @@ import { RELEVANCE, relevanceOf } from './relevance.js'
 
 const SIDES = ['express', 'expressRs', 'fulmine', 'go']
 export const PEERS = ['express', 'fulmine', 'go']
-const READ = { rps: (s) => s?.rps, p99: (s) => s?.p99Ms, rss: rssOf }
+const READ = { rps: (s) => s?.rps, p99: (s) => s?.p99Ms, rss: rssOf, cpu: (s) => s?.cpuUsPerReq }
 const FIX_MAX = 5
 // A gate failure (below Express, errors, failing compat) outranks every speed gap.
 const GATE_BOOST = 10
@@ -37,6 +37,8 @@ function workloadRows(runs) {
         rpsVsExpress: speedupVs(w, 'express'), // the owner gate is always RPS, whatever the row's primary metric
         vals: valsOf(rel.metric),
         alsoVals: rel.also ? valsOf(rel.also) : null,
+        cpuVals: valsOf('cpu'),
+        rpsVals: valsOf('rps'),
       }
     }),
   )
@@ -49,8 +51,11 @@ function equalCoreRow({ key, name, eq }, run) {
     fulmine: eq.fulmineRpsPerGib,
     go: eq.goRpsPerGib ?? null,
   }
-  const alsoVals = { express: null, expressRs: eq.expressRs?.rps, fulmine: eq.fulmineCluster?.rps, go: eq.go?.rps }
-  return { key, run, vals, alsoVals, label: `equal-core ${name} (${eq.cores} cores)` }
+  const sides = { express: null, expressRs: eq.expressRs, fulmine: eq.fulmineCluster, go: eq.go }
+  const pick = (f) => Object.fromEntries(Object.entries(sides).map(([s, v]) => [s, v ? (f(v) ?? null) : null]))
+  const alsoVals = pick((s) => s.rps)
+  const cpuVals = pick((s) => s.cpuUsPerReq)
+  return { key, run, vals, alsoVals, cpuVals, rpsVals: alsoVals, label: `equal-core ${name} (${eq.cores} cores)` }
 }
 
 function sseRow(run) {
@@ -128,11 +133,14 @@ function gcRow(run) {
   ]
 }
 
-export const fulmineTarget = (metric) => (metric === 'rps' ? 2 : 1)
+// RX-58: express-rs at half of fulmine's CPU per request; parity on every other metric.
+export const fulmineTarget = (metric) => (metric === 'cpu' ? 2 : 1)
 
 function shortfall(ratio, metric) {
   return ratio == null ? 0 : Math.max(0, 1 - ratio / fulmineTarget(metric))
 }
+
+const cpuRatios = (v) => (v?.expressRs != null ? Object.fromEntries(PEERS.map((p) => [p, ratioOf(v, p, false)])) : null)
 
 // ---- Finish one row: attach relevance, ratios and state.
 function finish(m) {
@@ -146,7 +154,12 @@ function finish(m) {
   const alsoMm = state === 'ratio' && rel.also ? metricOf(rel.also) : null
   const vsAlso = alsoMm && m.alsoVals ? ratios(m.alsoVals, alsoMm.high) : null
   const belowExpress = m.rpsVsExpress != null && m.rpsVsExpress < 1
-  const gap = Math.max(shortfall(vs?.fulmine, rel.metric), shortfall(vsAlso?.fulmine, rel.also))
+  const vsCpu = state === 'ratio' ? cpuRatios(m.cpuVals) : null
+  const gap = Math.max(
+    shortfall(vsCpu?.fulmine, 'cpu'),
+    shortfall(vs?.fulmine, rel.metric),
+    shortfall(vsAlso?.fulmine, rel.also),
+  )
   const belowTarget = gap > 0
   const badGate = m.gate?.level === 'bad' || belowExpress
   const priority = rel.weight * (badGate ? GATE_BOOST + gap : gap)
@@ -156,6 +169,7 @@ function finish(m) {
     mm,
     alsoMm,
     vsAlso,
+    vsCpu,
     state,
     vs,
     belowTarget,
@@ -183,6 +197,27 @@ export function gapText(r, base, also = false) {
   const d = a - b
   const num = metric === 'p99' ? Math.abs(d).toFixed(1) : Math.round(Math.abs(d))
   return `${d >= 0 ? '+' : '-'}${num} ${metric === 'p99' ? 'ms' : 'MiB'} ${mm.short} vs ${name}`
+}
+
+// "0.23x of fulmine.js CPU efficiency (24.8 vs 5.6 µs/req)": above 1 means express-rs needs less CPU per request.
+export function cpuGapText(r, base) {
+  const a = r.cpuVals?.expressRs
+  const b = r.cpuVals?.[base]
+  if (a == null || b == null) return null
+  return `${(b / a).toFixed(2)}x of ${BASELINE_LABELS[base]} CPU efficiency (${a.toFixed(1)} vs ${b.toFixed(1)} µs/req)`
+}
+
+// Cores each side burned over the run (RPS x CPU per request): an unpinned row cannot hide a core-count win.
+export function coresText(r) {
+  const cores = (s) => {
+    const rps = r.rpsVals?.[s]
+    const cpu = r.cpuVals?.[s]
+    return rps != null && cpu != null ? ((rps * cpu) / 1e6).toFixed(1) : null
+  }
+  const parts = [['expressRs', 'express-rs'], ...PEERS.map((p) => [p, BASELINE_LABELS[p]])]
+    .map(([s, name]) => [name, cores(s)])
+    .filter(([, c]) => c != null)
+  return parts.length > 1 ? `cores burned: ${parts.map(([n, c]) => `${n} ${c}`).join(' · ')}` : null
 }
 
 const byTierThenWeight = (a, b) =>

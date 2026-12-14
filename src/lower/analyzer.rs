@@ -2,31 +2,42 @@
 //! reproduce exactly; anything else is `Err(reason)` and the route stays on V8 with no runtime cost.
 //!
 //! Accepted handler shape: `(req, res) => ...` or `function (req, res) { ... }`, sync, two plain identifier
-//! params, `const` locals, and one final `res.json(E)` / `res.send(E)` (optionally `res.status(N).` first), either
-//! as the arrow body or as a `return` / expression statement. `E` is built from literals, template literals,
-//! `+`, array and object literals, `req.params.x`, `req.query.x`, locals, and `Date.now()`. Any other identifier
-//! (a closure variable, a global, `this`, `arguments`) is a free variable and rejects the handler.
+//! params, `const` locals at the top level, `if`/`else` over comparisons, and a `res.json(E)` / `res.send(E)`
+//! (optionally `res.status(N).` first) as the last statement of every path, either as the arrow body or as a
+//! `return` / expression statement. Every reply must carry the same status and the same `json`/`send` kind,
+//! because the reply shape lives on the `Program`. `E` is built from literals, template literals, `+`, array and
+//! object literals, `req.params.x`, `req.query.x`, locals, `Date.now()` and strict comparisons. Any other
+//! identifier (a closure variable, a global, `this`, `arguments`) is a free variable and rejects the handler.
 pub(crate) mod json;
 
+use hyper::header::{HeaderName, HeaderValue};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
   Argument, ArrayExpressionElement, ArrowFunctionBody, BinaryOperator, BindingPattern, CallExpression, Expression,
-  FormalParameters, FunctionBody, MemberExpression, ObjectPropertyKind, PropertyKey, Statement, UnaryOperator,
-  VariableDeclarationKind,
+  FormalParameters, FunctionBody, IfStatement, MemberExpression, ObjectPropertyKind, PropertyKey, Statement,
+  UnaryOperator, VariableDeclarationKind,
 };
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
 
 use super::{
-  ir::{Op, Program, Value},
+  ir::{Op, Program, Reply, Value},
   vm,
 };
 
 pub type Reject = &'static str;
+
 type Res<T = ()> = Result<T, Reject>;
 
-/// Compiles `src` (the text of `handler.toString()`), for a route whose pattern names `route_params`.
+/// Compiles `src` (the text of `handler.toString()`), for a route whose pattern names `route_params`. Test-only:
+/// the server always knows whether a body parser runs first.
+#[cfg(test)]
 pub fn lower(src: &str, route_params: &[&str]) -> Res<Program> {
+  lower_with(src, route_params, false)
+}
+
+/// `body`: a JSON body parser runs before this handler, so `req.body` reads are sound.
+pub fn lower_with(src: &str, route_params: &[&str], body: bool) -> Res<Program> {
   let allocator = Allocator::default();
   let text = format!("(\n{src}\n)");
   let options = ParseOptions {
@@ -43,6 +54,7 @@ pub fn lower(src: &str, route_params: &[&str]) -> Res<Program> {
     return Err("not a single function expression");
   };
   let mut c = Compiler::new(route_params);
+  c.body = body;
   match &stmt.expression {
     Expression::ArrowFunctionExpression(f) if !f.r#async => {
       c.bind_params(&f.params)?;
@@ -72,8 +84,12 @@ struct Compiler<'r> {
   res: String,
   locals: Vec<String>,
   ops: Vec<Op>,
-  /// The reply, once the final `res.json` / `res.send` call is compiled.
-  reply: Option<(u16, bool)>,
+  /// The reply shapes compiled so far; each `Op::Reply` names one by index.
+  replies: Vec<Reply>,
+  /// Set when a `req.body` read compiles: the reply needs the buffered body, so it cannot answer early.
+  needs_body: bool,
+  /// A JSON body parser runs before this handler, so `req.body` reads are sound.
+  body: bool,
 }
 
 impl<'r> Compiler<'r> {
@@ -86,17 +102,22 @@ impl<'r> Compiler<'r> {
       res: String::new(),
       locals: Vec::new(),
       ops: Vec::new(),
-      reply: None,
+      replies: Vec::new(),
+      needs_body: false,
+      body: false,
     }
   }
 
   fn finish(self) -> Res<Program> {
-    let (status, json) = self.reply.ok_or("no res.json or res.send reply")?;
+    if self.replies.is_empty() {
+      return Err("no res.json or res.send reply");
+    }
     Ok(Program {
       ops: self.ops,
       locals: self.locals.len() as u8,
-      status,
-      json,
+      replies: self.replies,
+      needs_body: self.needs_body,
+      after_body: false,
     })
   }
 
@@ -120,17 +141,75 @@ impl<'r> Compiler<'r> {
   }
 
   fn block_body(&mut self, body: &FunctionBody) -> Res {
-    let Some((last, decls)) = body.statements.split_last() else {
+    if body.statements.is_empty() {
       return Err("empty body");
+    }
+    let mut replied = false;
+    for stmt in &body.statements {
+      if replied {
+        return Err("statement after the reply");
+      }
+      replied = self.statement(stmt, true)?;
+    }
+    Ok(())
+  }
+
+  /// Compiles one statement and says whether it replied on every path. `top` marks the function body,
+  /// the only place a `const` may appear: a flat local slot would leak out of a branch.
+  fn statement(&mut self, stmt: &Statement, top: bool) -> Res<bool> {
+    match stmt {
+      Statement::VariableDeclaration(_) => {
+        if !top {
+          return Err("declaration inside a branch");
+        }
+        self.declaration(stmt)?;
+        Ok(false)
+      }
+      Statement::ReturnStatement(r) => {
+        self.respond(r.argument.as_ref().ok_or("bare return")?)?;
+        Ok(true)
+      }
+      Statement::ExpressionStatement(e) => {
+        self.respond(&e.expression)?;
+        Ok(true)
+      }
+      Statement::IfStatement(i) => self.if_statement(i),
+      _ => Err("unsupported statement"),
+    }
+  }
+
+  fn branch(&mut self, stmt: &Statement) -> Res<bool> {
+    let Statement::BlockStatement(block) = stmt else {
+      return self.statement(stmt, false);
     };
-    for stmt in decls {
-      self.declaration(stmt)?;
+    let mut replied = false;
+    for inner in &block.body {
+      if replied {
+        return Err("statement after the reply");
+      }
+      replied = self.statement(inner, false)?;
     }
-    match last {
-      Statement::ReturnStatement(r) => self.respond(r.argument.as_ref().ok_or("bare return")?),
-      Statement::ExpressionStatement(e) => self.respond(&e.expression),
-      _ => Err("last statement is not a reply"),
-    }
+    Ok(replied)
+  }
+
+  /// `if (cond) A [else B]`: both branches are compiled in place and jumped over. A path that reaches the
+  /// end of the program without a value deopts in the VM, so a branch that does not reply is safe, just slower.
+  fn if_statement(&mut self, i: &IfStatement) -> Res<bool> {
+    self.expr(&i.test)?;
+    let to_else = self.ops.len();
+    self.ops.push(Op::JumpIfFalse(0));
+    let then_replied = self.branch(&i.consequent)?;
+    let to_end = self.ops.len();
+    self.ops.push(Op::Jump(0));
+    let else_at = self.ops.len() as u32;
+    let else_replied = match &i.alternate {
+      Some(alternate) => self.branch(alternate)?,
+      None => false,
+    };
+    let end = self.ops.len() as u32;
+    self.ops[to_else] = Op::JumpIfFalse(else_at);
+    self.ops[to_end] = Op::Jump(end);
+    Ok(then_replied && else_replied)
   }
 
   fn declaration(&mut self, stmt: &Statement) -> Res {
@@ -172,32 +251,128 @@ impl<'r> Compiler<'r> {
       "send" => false,
       _ => return Err("reply is not res.json or res.send"),
     };
-    let status = self.status_of(object)?;
+    let (base, status, setters, mime) = reply_chain(object)?;
+    if !self.is_ident(base, &self.res) {
+      return Err("reply is not on res");
+    }
+    let status = status.unwrap_or(200);
+    // Collected from the reply inward, so replay them in call order: the last `res.set` on a name wins.
+    let headers = setters
+      .into_iter()
+      .rev()
+      .map(|(n, v)| reply_header(n, v))
+      .collect::<Res<Vec<_>>>()?;
+    let reply = Reply {
+      status,
+      json,
+      headers,
+      content_type: mime,
+    };
     let [arg] = &call.arguments[..] else {
       return Err("reply takes one argument");
     };
     self.expr(arg_expression(arg)?)?;
-    self.reply = Some((status, json));
+    // Each path ends with its own shape, so a header set on one branch is sent on that branch only, as in Express.
+    let n = match self.replies.iter().position(|r| *r == reply) {
+      Some(n) => n,
+      None => {
+        self.replies.push(reply);
+        self.replies.len() - 1
+      }
+    };
+    // Leave the path here: a later statement belongs to the paths that did not reply.
+    self
+      .ops
+      .push(Op::Reply(u8::try_from(n).map_err(|_| "too many reply shapes")?));
     Ok(())
   }
 
-  fn status_of(&self, object: &Expression) -> Res<u16> {
-    if self.is_ident(object, &self.res) {
-      return Ok(200);
+  /// `req.headers.<name>` and `req.get('<name>')`, both case-insensitive as Node's lowercased header names are.
+  fn header(&mut self, name: &str, fold: bool) -> Res {
+    let lower = name.to_ascii_lowercase();
+    // Node hands `set-cookie` to JS as an array, and the VM has no header arrays.
+    if lower == "set-cookie" {
+      return Err("set-cookie is an array");
     }
-    let Expression::CallExpression(call) = object else {
-      return Err("reply is not on res");
-    };
-    let (target, method) = static_member(&call.callee).ok_or("reply is not on res")?;
-    if method != "status" || !self.is_ident(target, &self.res) {
-      return Err("reply is not on res");
+    if proto_name(&lower) {
+      return Err("req.get reads a prototype property");
     }
-    let [Argument::NumericLiteral(n)] = &call.arguments[..] else {
-      return Err("status is not a number literal");
+    // Express reads `headers.referrer || headers.referer` for either spelling, but only in `req.get`.
+    let (primary, fallback) = if fold && (lower == "referer" || lower == "referrer") {
+      ("referrer", Some("referer"))
+    } else {
+      (lower.as_str(), None)
     };
-    status_code(n.value)
+    let parse = |n: &str| HeaderName::from_bytes(n.as_bytes()).map_err(|_| "header name is not valid");
+    self.ops.push(Op::Header {
+      name: parse(primary)?,
+      fallback: fallback.map(parse).transpose()?,
+      // A miss on the primary means falsy in `||`, so an empty value falls through.
+      empty_is_miss: fold,
+    });
+    Ok(())
   }
+}
 
+/// One `res.set('<name>', '<value>')` pair, lower-cased, unless the reply writer owns the name.
+fn reply_header(name: &str, value: &str) -> Res<(Box<str>, Box<str>)> {
+  let lower = name.to_ascii_lowercase();
+  // The reply writer computes these four, and `res.set` on them also has mime/charset rules the IR does not
+  // model. The rest are framing and hop-by-hop names hyper owns: a `transfer-encoding` next to the computed
+  // `content-length` leaves the reply unframed, and the connection would send no bytes at all.
+  if matches!(
+    lower.as_str(),
+    "content-type"
+      | "content-length"
+      | "etag"
+      | "x-powered-by"
+      | "transfer-encoding"
+      | "connection"
+      | "keep-alive"
+      | "upgrade"
+      | "te"
+      | "trailer"
+  ) {
+    return Err("reply header is owned by the framework");
+  }
+  HeaderName::from_bytes(lower.as_bytes()).map_err(|_| "header name is not valid")?;
+  if HeaderValue::from_str(value).is_err() {
+    return Err("header value is not valid");
+  }
+  Ok((lower.into(), value.into()))
+}
+
+/// The `content-type` Express sends for `res.type('<literal>')` before `res.json`/`res.send`. `res.type` maps a
+/// bare extension through `mime-types`, and sending a string body rewrites the charset to `utf-8` through
+/// `content-type`'s parse/format, which lower-cases the type. So every bare `type/subtype` ends as
+/// `<lowercase>; charset=utf-8`. Parameters, and extensions outside this table, stay in V8. `lib/lower.js`
+/// (`MIME_TABLE`) turns lowering off at `listen()` when `mime-types` no longer gives these answers.
+fn content_type(literal: &str) -> Res<HeaderValue> {
+  let token = |s: &str| {
+    !s.is_empty()
+      && s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+.^_`|~-".contains(&b))
+  };
+  let mime = match literal.split_once('/') {
+    Some((kind, sub)) if token(kind) && token(sub) => literal.to_ascii_lowercase(),
+    Some(_) => return Err("res.type is not a bare type/subtype"),
+    None => match literal {
+      "json" => "application/json",
+      "html" | "htm" => "text/html",
+      "txt" | "text" => "text/plain",
+      "xml" => "application/xml",
+      "js" => "text/javascript",
+      "css" => "text/css",
+      "csv" => "text/csv",
+      _ => return Err("res.type extension is not in the lowering table"),
+    }
+    .to_owned(),
+  };
+  HeaderValue::from_str(&format!("{mime}; charset=utf-8")).map_err(|_| "res.type is not a header value")
+}
+
+impl Compiler<'_> {
   fn is_ident(&self, e: &Expression, name: &str) -> bool {
     matches!(e, Expression::Identifier(i) if i.name == name)
   }
@@ -218,6 +393,20 @@ impl<'r> Compiler<'r> {
         self.expr(&b.left)?;
         self.expr(&b.right)?;
         self.ops.push(Op::Add);
+      }
+      Expression::BinaryExpression(b) => {
+        let op = match b.operator {
+          BinaryOperator::StrictEquality => Op::Eq,
+          BinaryOperator::StrictInequality => Op::Ne,
+          BinaryOperator::LessThan => Op::Lt,
+          BinaryOperator::LessEqualThan => Op::Le,
+          BinaryOperator::GreaterThan => Op::Gt,
+          BinaryOperator::GreaterEqualThan => Op::Ge,
+          _ => return Err("unsupported binary operator"),
+        };
+        self.expr(&b.left)?;
+        self.expr(&b.right)?;
+        self.ops.push(op);
       }
       Expression::ObjectExpression(o) => self.object(&o.properties)?,
       Expression::ArrayExpression(a) => self.array(&a.elements)?,
@@ -316,7 +505,19 @@ impl<'r> Compiler<'r> {
   fn call(&mut self, c: &CallExpression) -> Res {
     let (object, method) = static_member(&c.callee).ok_or("unsupported call")?;
     let known = |global: &str, name: &str| method == name && self.is_ident(object, global);
-    if !c.arguments.is_empty() || c.optional {
+    if c.optional {
+      return Err("unsupported call");
+    }
+    // `req.get('<name>')`: the argument must be a string literal the analyzer can read now.
+    if self.is_ident(object, &self.req) && method == "get" {
+      let [Argument::StringLiteral(name)] = &c.arguments[..] else {
+        return Err("req.get takes one string literal");
+      };
+      let name = plain(name.lone_surrogates, name.value.as_str()).ok_or("string with a lone surrogate")?;
+      // `req.get` is where Express folds `referrer || referer`; `req.headers.x` reads the map as-is.
+      return self.header(name, true);
+    }
+    if !c.arguments.is_empty() {
       return Err("unsupported call");
     }
     if known("Date", "now") {
@@ -345,10 +546,105 @@ impl<'r> Compiler<'r> {
           .push(Op::Param(u8::try_from(i).map_err(|_| "too many route params")?));
       }
       "query" => self.ops.push(Op::Query(name.into())),
+      "headers" => {
+        // `req.headers` is a plain object keyed by the lower-cased names Node writes, so a mixed-case key is
+        // undefined in Express and a prototype name is a function.
+        if name != name.to_ascii_lowercase() || proto_name(name) {
+          return Err("req.headers key is not a header name");
+        }
+        self.header(name, false)?;
+      }
+      "body" => {
+        if !self.body {
+          return Err("req.body with no JSON body parser before the route");
+        }
+        if proto_name(name) {
+          return Err("req.body reads a prototype property");
+        }
+        self.needs_body = true;
+        self.ops.push(Op::BodyField(name.into()));
+      }
       _ => return Err("unsupported member access"),
     }
     Ok(())
   }
+}
+
+/// `res`, the status if the chain set one, the headers it collected, and the content type of the last `res.type`.
+type Chain<'a, 'e> = (
+  &'e Expression<'a>,
+  Option<u16>,
+  Vec<(&'a str, &'a str)>,
+  Option<HeaderValue>,
+);
+
+/// Walks the chain in front of a reply — `res.status(201).set('a', 'b')` in either order — and returns the
+/// leftmost expression (which must be `res`), the status if one was set, and the headers it collected.
+pub(super) fn reply_chain<'a, 'e>(object: &'e Expression<'a>) -> Res<Chain<'a, 'e>> {
+  let mut setters = Vec::new();
+  let mut status = None;
+  let mut mime = None;
+  let mut current: &'e Expression<'a> = object;
+  while let Expression::CallExpression(call) = current {
+    let Some((inner, method)) = static_member(&call.callee) else {
+      break;
+    };
+    if call.optional {
+      return Err("optional call in a reply chain");
+    }
+    match method {
+      "set" => {
+        let [Argument::StringLiteral(name), Argument::StringLiteral(value)] = &call.arguments[..] else {
+          return Err("res.set takes two string literals");
+        };
+        if name.lone_surrogates || value.lone_surrogates {
+          return Err("lone surrogate");
+        }
+        setters.push((name.value.as_str(), value.value.as_str()));
+      }
+      "type" => {
+        let [Argument::StringLiteral(t)] = &call.arguments[..] else {
+          return Err("res.type takes one string literal");
+        };
+        if t.lone_surrogates {
+          return Err("lone surrogate");
+        }
+        // Every call must resolve, not only the one that wins: an earlier invalid literal throws in Express.
+        let value = content_type(t.value.as_str())?;
+        // Walked from the reply inward, so the first one seen is the last call, which wins.
+        mime = mime.or(Some(value));
+      }
+      "status" if status.is_none() => {
+        let [Argument::NumericLiteral(n)] = &call.arguments[..] else {
+          return Err("status is not a number literal");
+        };
+        status = Some(status_code(n.value)?);
+      }
+      _ => break,
+    }
+    current = inner;
+  }
+  Ok((current, status, setters, mime))
+}
+
+/// Properties every JS object answers through its prototype: `req.body.constructor` is a function in Express,
+/// and the VM would answer undefined.
+fn proto_name(name: &str) -> bool {
+  matches!(
+    name,
+    "constructor"
+      | "__proto__"
+      | "toString"
+      | "toLocaleString"
+      | "valueOf"
+      | "hasOwnProperty"
+      | "isPrototypeOf"
+      | "propertyIsEnumerable"
+      | "__defineGetter__"
+      | "__defineSetter__"
+      | "__lookupGetter__"
+      | "__lookupSetter__"
+  )
 }
 
 /// Names the IR reads as globals: a binding with one of them would change what the handler means.
@@ -406,8 +702,199 @@ mod tests {
       &Input {
         params: &decoded,
         query,
+        headers: &hyper::HeaderMap::new(),
+        body: None,
       },
     )
+    .map(|(value, _)| value)
+  }
+
+  #[test]
+  fn reply_headers_ride_the_program() {
+    let src = "(req, res) => res.set('X-A', 'b').status(201).json({ ok: true })";
+    let program = lower(src, &[]).expect("chained res.set lowers");
+    assert_eq!(program.replies[0].status, 201);
+    assert_eq!(program.replies[0].headers, vec![(Box::from("x-a"), Box::from("b"))]);
+    // Names the reply writer computes, and anything it cannot read now, keep the handler in V8.
+    for bad in [
+      "(req, res) => res.set('Content-Type', 'text/plain').json({})",
+      "(req, res) => res.set('content-length', '1').json({})",
+      "(req, res) => res.set('transfer-encoding', 'chunked').json({})",
+      "(req, res) => res.set('Connection', 'keep-alive').json({})",
+      "(req, res) => res.set(name, 'b').json({})",
+    ] {
+      assert!(lower(bad, &[]).is_err(), "{bad}");
+    }
+  }
+
+  #[test]
+  fn res_type_resolves_at_compile_time() {
+    for (src, want) in [
+      ("(req, res) => res.type('html').json({})", "text/html; charset=utf-8"),
+      (
+        "(req, res) => res.type('Application/XML').send('x')",
+        "application/xml; charset=utf-8",
+      ),
+      (
+        "(req, res) => res.status(201).type('txt').type('css').send('x')",
+        "text/css; charset=utf-8",
+      ),
+    ] {
+      let program = lower(src, &[]).expect(src);
+      assert_eq!(
+        program.replies[0].content_type.as_ref().and_then(|v| v.to_str().ok()),
+        Some(want),
+        "{src}"
+      );
+    }
+    for bad in [
+      "(req, res) => res.type('foo').send('x')",
+      "(req, res) => res.type('text/plain; charset=latin1').send('x')",
+      "(req, res) => res.type('a b/c').send('x')",
+      "(req, res) => res.type(name).send('x')",
+      "(req, res) => res.type('a\\n/b').type('css').send('x')",
+    ] {
+      assert!(lower(bad, &[]).is_err(), "{bad}");
+    }
+  }
+
+  #[test]
+  fn each_path_keeps_its_own_reply() {
+    let src = "(req, res) => { if (req.params.id === '7') return res.status(404).set('x-a', 'b').type('txt').send('seven'); return res.json({ id: req.params.id }) }";
+    let program = lower(src, &["id"]).expect("branches with different replies lower");
+    assert_eq!(program.replies.len(), 2);
+    for (id, status, header) in [("7", 404, true), ("8", 200, false)] {
+      let input = Input {
+        params: &[Cow::Borrowed(id)],
+        query: None,
+        headers: &hyper::HeaderMap::new(),
+        body: None,
+      };
+      let (_, n) = run(&program, &input).expect("replies");
+      let reply = &program.replies[n as usize];
+      assert_eq!(
+        (reply.status, !reply.headers.is_empty(), reply.json),
+        (status, header, !header),
+        "{id}"
+      );
+    }
+    // Paths with the same shape share one entry.
+    let same = "(req, res) => { if (req.params.id === '7') return res.set('x-a', 'b').json({}); return res.set('x-a', 'b').json({ b: 1 }) }";
+    assert_eq!(lower(same, &["id"]).expect("lowers").replies.len(), 1);
+  }
+
+  #[test]
+  fn reads_body_fields_when_a_parser_runs_first() {
+    let src = "(req, res) => res.json({ n: req.body.n, s: req.body['s'], m: req.body.missing })";
+    // Without a parser before the route, `req.body` stays out of the IR.
+    assert!(lower(src, &[]).is_err());
+    let program = lower_with(src, &[], true).expect("body read lowers");
+    assert!(program.needs_body);
+    let body: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"n":7,"s":"x"}"#).expect("object");
+    let value = run(
+      &program,
+      &Input {
+        params: &[],
+        query: None,
+        headers: &hyper::HeaderMap::new(),
+        body: Some(&body),
+      },
+    )
+    .expect("reads the fields")
+    .0;
+    let mut out = Vec::new();
+    vm::json(&value, &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), r#"{"n":7,"s":"x"}"#);
+    // A nested value is not something the VM holds.
+    let nested: serde_json::Map<String, serde_json::Value> = serde_json::from_str(r#"{"n":{"a":1}}"#).expect("object");
+    assert!(run(
+      &program,
+      &Input {
+        params: &[],
+        query: None,
+        headers: &hyper::HeaderMap::new(),
+        body: Some(&nested),
+      },
+    )
+    .is_none());
+  }
+
+  #[test]
+  fn reads_request_headers() {
+    let src = "(req, res) => res.json({ c: req.get('Connection'), m: req.get('x-absent') })";
+    let program = lower(src, &["id"]).expect("header read lowers");
+    let mut headers = hyper::HeaderMap::new();
+    headers.insert(
+      hyper::header::CONNECTION,
+      hyper::header::HeaderValue::from_static("close"),
+    );
+    let value = run(
+      &program,
+      &Input {
+        params: &[],
+        query: None,
+        headers: &headers,
+        body: None,
+      },
+    )
+    .expect("reads the header")
+    .0;
+    let mut out = Vec::new();
+    vm::json(&value, &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), r#"{"c":"close"}"#);
+  }
+
+  #[test]
+  fn lowers_if_else_over_comparisons() {
+    let src =
+      "(req, res) => { if (req.params.id === '7') { return res.json({ a: 1 }) } else { return res.json({ a: 2 }) } }";
+    let program = lower(src, &["id"]).expect("if/else lowers");
+    assert!(program.ops.iter().any(|op| matches!(op, Op::JumpIfFalse(_))));
+    assert!(program.ops.iter().any(|op| matches!(op, Op::Eq)));
+    let seven = run(
+      &program,
+      &Input {
+        params: &[Cow::Borrowed("7")],
+        query: None,
+        headers: &hyper::HeaderMap::new(),
+        body: None,
+      },
+    )
+    .expect("seven replies")
+    .0;
+    let other = run(
+      &program,
+      &Input {
+        params: &[Cow::Borrowed("8")],
+        query: None,
+        headers: &hyper::HeaderMap::new(),
+        body: None,
+      },
+    )
+    .expect("other replies")
+    .0;
+    assert_ne!(seven, other);
+  }
+
+  #[test]
+  fn lowers_if_without_else() {
+    let src = "(req, res) => { const id = req.params.id; if (id !== '7') return res.json({ other: id }); return res.json({ seven: true }) }";
+    // Forward jumps only: a reply jumps to the end, so the VM needs no step budget.
+    let program = lower(src, &["id"]).expect("if without else lowers");
+    let other = run(
+      &program,
+      &Input {
+        params: &[Cow::Borrowed("42")],
+        query: None,
+        headers: &hyper::HeaderMap::new(),
+        body: None,
+      },
+    )
+    .expect("other replies")
+    .0;
+    let mut out = Vec::new();
+    vm::json(&other, &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), r#"{"other":"42"}"#);
   }
 
   #[test]
@@ -436,6 +923,21 @@ mod tests {
   }
 
   #[test]
+  fn rejects_branch_shapes_it_cannot_keep() {
+    let bad = [
+      // A flat local slot would leak out of the branch.
+      "(req, res) => { if (req.query.q) { const a = 1; return res.json({ a }) } return res.json({ a: 0 }) }",
+      // The first statement replied on every path, so the second can never run.
+      "(req, res) => { if (req.query.q) return res.json({ a: 1 }); else return res.json({ a: 2 }); return res.json({ a: 3 }) }",
+      // An expression that is not a reply has an effect the IR does not model.
+      "(req, res) => { if (req.query.q) req.params.id; return res.json({ a: 1 }) }",
+    ];
+    for (src, _) in bad.iter().map(|s| (s, ())) {
+      assert!(lower(src, &["id"]).is_err(), "{src}");
+    }
+  }
+
+  #[test]
   fn rejects_what_it_cannot_prove() {
     let bad = [
       "(req, res) => res.json({ n: ++hits })",
@@ -445,7 +947,6 @@ mod tests {
       "(req, res, next) => res.json({})",
       "(req, res) => { res.set('a', 'b'); res.json({}) }",
       "(req, res) => res.json({ x: req.params.nope })",
-      "(req, res) => res.json({ x: req.headers.a })",
       "(req, res) => res.json({ ...req.query })",
       "(req, res) => res.json({ 1: 1 })",
       "(req, res) => res.status(204).json({})",

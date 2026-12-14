@@ -23,7 +23,7 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [shared]: Every matrix target builds its binary and passes the RX-02 integration suite on its own runner. proof: GitHub Actions `release.yml` run on a pre-release tag — actor: agent pushes the tag — Evidence: pending.
+- [ ] AC-1 [shared]: Every matrix target builds its binary and passes the RX-02 integration suite on its own runner. proof: GitHub Actions `release.yml` run on a pre-release tag — actor: agent pushes the tag only after RX-57 passes and João explicitly authorizes publication — Evidence: pending.
 - [x] AC-2 [local]: In a clean container with no Rust toolchain, `npm install` of the packed tarball plus the local platform package works and serves a request. proof: `docker run --rm node:24-slim` script in `scripts/smoke-install.sh` — Evidence: 2026-12-09, `scripts/smoke-install.sh` on linux-x64-gnu: release build, `npm pack` of `express-rs` + `express-rs-linux-x64-gnu` (0.0.0), `npm install` of both tarballs in `node:24-slim` (script asserts no cargo/rustc), `app.get('/')` + `fetch` returned `200 {"ok":true}`; temp dir removed on exit.
 - [x] AC-3 [local]: `npm run bench` finishes in ≤60 s on this machine and prints a table with all three servers. proof: `time npm run bench` — Evidence: 2026-12-10, `time npm run bench` (`RUNS=1 DUR=4 RECORD=0 bash bench/workloads.sh hello api`, release binary `3.1M`, `LANE=auto`, load 8.1) finished in `41.116 s` (`real 0m41.116s`, exit 0), printing all three servers (`hello`: `23379 / 53784 / 95297`, 2.30x express; `api`: `10295 / 28849 / 21652`, 2.80x express / 1.33x fulmine) without overwriting `bench/results/`. Full suite moved to `npm run bench:full`.
 - [x] AC-4 [local]: Every README code sample runs. proof: `node scripts/check-readme.mjs` (extracts and runs fenced `js` blocks) — Evidence: 2026-12-10, `npm run check:readme` on `README.md`: `ok block 1/3 (README.md:7)`, `ok block 2/3 (README.md:23)`, `ok block 3/3 (README.md:53)`, exit 0. Red first: on a copy of the README with `express.json()` changed to `express.jsno()` and a block that calls `express().listen(0)` and never closes, the checker printed `FAIL block 3/4` (`TypeError: express.jsno is not a function`) and `FAIL block 4/4` (`timed out after 20000 ms (close the server?)`), exit 1. The copy and its temp dirs were removed.
@@ -33,6 +33,12 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 - First npm publish (`npm publish` needs João's OTP) — unblocked by João. The agent prepares the exact command, pings João once, then verifies the registry returns 200 for every platform package.
 
 ## Decisions
+
+- 2026-12-13 — Run [RX-57](done/PRD-RX-57-packed-install-matrix.md) before AC-1. A matching pre-release tag can publish to npm under `next`. Use a PR for the install rehearsal. Keep the tagged run pending until release authorization.
+
+- 2026-12-13 — RX-57 passed on a pull request: seven packed installs on seven runners, publish skipped ([run 49148182834](https://github.com/jonit-dev/express-rs/actions/runs/49148182834)). The precondition on AC-1 is met. AC-1 still waits for João's explicit release authorization, so no tag has been pushed.
+
+- 2026-12-13 (gate review) — Two RX-57 follow-ups to carry into AC-1. (a) `scripts/check-packed-release.mjs` verifies packed contents and artifact bytes but not each platform package's `os`/`cpu`/`libc` fields; automatic selection is currently proven empirically by the seven runner installs. Add the structural field check there rather than assuming the CLI's manifest stays right. (b) `napi prepublish` merges into existing `optionalDependencies`, while the RX-57 rehearsal replaces them and rejects any non-platform entry. `package.json` declares none today, so this is latent: if the package ever gains a real optional dependency, change the pack step to merge so AC-1 does not go false-red.
 
 - 2026-12-09 (João): agent-built end to end. The repo is public (RX-00), so hosted Actions run for free. README benchmark numbers come from this desktop, with the CPU model and `oha` flags printed under the table.
 
@@ -69,3 +75,12 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 **Implementation:** one command, one table; README order: swap line, install, use, native vs real Express, compatibility, platforms, benchmarks, limitations.
 - [x] Bench reproduces in ≤60 s. proof: `npm run bench` — covers AC-3. Evidence: 41.116 s (see AC-3).
 - [x] README samples run. proof: `node scripts/check-readme.mjs` — covers AC-4. Evidence: see AC-4.
+
+
+## Follow-ups
+
+- Packed-release check now validates the structural fields too: each platform tarball's `os` and `cpu` must match its ABI triple, and `libc` on the linux targets (the CLI writes `glibc` for gnu and `musl` for musl), and the root package must declare none of the three. A musl tarball labelled glibc would otherwise install on the wrong machines. Covered by a fixture case in `test/packed-install.test.mjs`.
+- A handler that sets `transfer-encoding` itself gets no reply at all on express-rs (the reply writer emits
+  `content-length` beside it, so the connection closes unframed); Express answers `200` chunked. Found while
+  gating RX-25, present on the V8 path, so it is a drop-in break for anyone doing manual chunking. Repro in
+  RX-25's header rules section; decide whether the launch needs it fixed or documented.

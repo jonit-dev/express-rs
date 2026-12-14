@@ -1,0 +1,211 @@
+9.57%	node	[.] v8::internal::JsonStringifier::Result v8::internal::JsonStringifier::Serialize_<true>(v8::internal::Handle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, bool, v8::internal::Handle<v8::internal::Object>)
+9.33%	node	[.] v8::internal::JsonStringifier::Result v8::internal::JsonStringifier::Serialize_<false>(v8::internal::Handle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, bool, v8::internal::Handle<v8::internal::Object>) [clone .isra.0]
+8.21%	[unknown]	[k] 0000000000000000
+5.59%	node	[.] bool v8::internal::JsonStringifier::SerializeString<false>(v8::internal::Handle<v8::internal::String>)
+3.56%	express-rs.linux-x64-gnu.node	[.] sha1::compress::x86::digest_blocks
+2.19%	express-rs.linux-x64-gnu.node	[.] express_rs::server::run_h1_phase::{{closure}}
+2.13%	express-rs.linux-x64-gnu.node	[.] express_rs::server::handle::{{closure}}
+1.91%	node	[.] bool v8::internal::JsonStringifier::TrySerializeSimplePropertyKey<unsigned char>(v8::internal::Tagged<v8::internal::String>, v8::internal::PerThreadAssertScopeEmpty<false, (v8::internal::PerThreadAssertType)1, (v8::internal::PerThreadAssertType)2> const&) [clone .isra.0]
+1.86%	node	[.] v8::internal::DoubleToStringView(double, v8::base::Vector<char>)
+1.84%	node	[.] v8::base::FastDtoa(double, v8::base::FastDtoaMode, int, v8::base::Vector<char>, int*, int*)
+1.66%	node	[.] v8::internal::MayHaveInterestingProperties(v8::internal::Isolate*, v8::internal::Tagged<v8::internal::JSReceiver>)
+1.52%	node	[.] v8::internal::String::Utf8Length(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::String>)
+1.50%	express-rs.linux-x64-gnu.node	[.] express_rs::request::Request::new
+1.40%	node	[.] v8::internal::JsonStringifier::SerializeDouble(double)
+1.20%	express-rs.linux-x64-gnu.node	[.] <hyper::proto::h1::role::Server as hyper::proto::h1::Http1Transaction>::encode
+1.10%	node	[.] v8::internal::JSObject::RawFastPropertyAt(v8::internal::PtrComprCageBase, v8::internal::FieldIndex) const [clone .isra.0]
+1.07%	node	[.] v8::internal::FieldIndex::ForPropertyIndex(v8::internal::Tagged<v8::internal::Map>, int, v8::internal::Representation)
+1.07%	libc.so.6	[.] 0x00000000001b1c85
+1.01%	node	[.] v8::base::PowersOfTenCache::GetCachedPowerForBinaryExponentRange(int, int, v8::base::DiyFp*, int*)
+0.92%	node	[.] v8::internal::JsonStringifier::SerializeSmi(v8::internal::Tagged<v8::internal::Smi>)
+0.90%	libc.so.6	[.] 0x00000000001b1c7b
+0.84%	libc.so.6	[.] 0x00000000001b1c8a
+0.83%	node	[.] void v8::internal::CopyChars<unsigned char, unsigned char>(unsigned char*, unsigned char const*, unsigned long)
+0.82%	libc.so.6	[.] 0x00000000001b1c80
+0.75%	express-rs.linux-x64-gnu.node	[.] <tokio::sync::notify::Notified as core::future::future::Future>::poll
+0.73%	express-rs.linux-x64-gnu.node	[.] hyper::proto::h1::dispatch::Dispatcher<D,Bs,I,T>::poll_write
+0.69%	libc.so.6	[.] malloc
+0.67%	[vdso]	[.] __vdso_clock_gettime
+0.67%	node	[.] v8::internal::GetCurrentStackPosition()
+0.63%	node	[.] v8::internal::JsonStringifier::StackPush(v8::internal::Handle<v8::internal::Object>, v8::internal::Handle<v8::internal::Object>)
+0.62%	[JIT] tid 768377	[.] JS:*'run /tmp/rx58-snap/lib/native.js:602:22
+0.58%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::io::registration::Registration::poll_ready
+0.57%	libc.so.6	[.] cfree
+0.53%	node	[.] v8::internal::IntToStringView(int, v8::base::Vector<char>)
+0.46%	express-rs.linux-x64-gnu.node	[.] tokio::sync::watch::Receiver<T>::changed::{{closure}}
+0.44%	[JIT] tid 768377	[.] Builtin:LoadIC
+0.41%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::task::raw::poll
+0.41%	libc.so.6	[.] 0x00000000001b1ac4
+0.39%	libc.so.6	[.] 0x00000000001b1ad1
+0.39%	express-rs.linux-x64-gnu.node	[.] http::header::map::HeaderMap<T>::try_insert2
+0.38%	libc.so.6	[.] 0x00000000001b1ac0
+0.38%	libc.so.6	[.] 0x00000000000bbabc
+0.38%	express-rs.linux-x64-gnu.node	[.] express_rs::native::compress::Compressor::apply_parts::{{closure}}
+0.36%	[JIT] tid 768377	[.] JS:*'match /home/joao/projects/express-rs/node_modules/router/lib/layer.js:289:40
+0.32%	express-rs.linux-x64-gnu.node	[.] express_rs::server::guarded::{{closure}}
+0.30%	express-rs.linux-x64-gnu.node	[.] express_rs::server::Native::json_parts
+0.29%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::task::raw::poll
+0.28%	libc.so.6	[.] 0x00000000000ba713
+0.28%	express-rs.linux-x64-gnu.node	[.] bytes::bytes_mut::BytesMut::reserve_inner
+0.27%	[JIT] tid 768377	[.] Builtin:RegExpPrototypeExec
+0.27%	express-rs.linux-x64-gnu.node	[.] http::header::map::HeaderMap<T>::find
+0.26%	[JIT] tid 768377	[.] Builtin:KeyedStoreIC
+0.26%	libc.so.6	[.] 0x00000000001b1c69
+0.26%	express-rs.linux-x64-gnu.node	[.] <tokio::time::sleep::Sleep as core::future::future::Future>::poll
+0.26%	libc.so.6	[.] 0x00000000001b1c73
+0.26%	express-rs.linux-x64-gnu.node	[.] core::ptr::drop_in_place<express_rs::conn::Active>
+0.24%	libc.so.6	[.] 0x00000000000bbcb4
+0.24%	express-rs.linux-x64-gnu.node	[.] <hyper::proto::h1::role::Server as hyper::proto::h1::Http1Transaction>::parse
+0.24%	express-rs.linux-x64-gnu.node	[.] tokio::sync::watch::changed_impl::{{closure}}
+0.24%	express-rs.linux-x64-gnu.node	[.] express_rs::native::cors::add_simple
+0.24%	libc.so.6	[.] 0x00000000001b1afd
+0.24%	express-rs.linux-x64-gnu.node	[.] http::header::map::hash_elem_using
+0.23%	express-rs.linux-x64-gnu.node	[.] http::header::name::StandardHeader::from_bytes
+0.22%	node	[.] v8::internal::JsonStringify(v8::internal::Isolate*, v8::internal::Handle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, v8::internal::Handle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, v8::internal::Handle<v8::internal::Object>)
+0.22%	express-rs.linux-x64-gnu.node	[.] express_rs::server::serve_plain::{{closure}}
+0.21%	express-rs.linux-x64-gnu.node	[.] express_rs::native::compress::Compressor::compressible
+0.21%	ld-linux-x86-64.so.2	[.] __tls_get_addr
+0.21%	libc.so.6	[.] 0x00000000000ba72b
+0.20%	express-rs.linux-x64-gnu.node	[.] express_rs::native::compress::Compressor::decide
+0.20%	express-rs.linux-x64-gnu.node	[.] tokio::sync::task::atomic_waker::AtomicWaker::register_by_ref
+0.20%	express-rs.linux-x64-gnu.node	[.] <tokio::sync::oneshot::Receiver<T> as core::future::future::Future>::poll
+0.20%	express-rs.linux-x64-gnu.node	[.] express_rs::etag::append
+0.19%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::task::waker::drop_waker
+0.19%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::scheduler::multi_thread::worker::Context::run_task
+0.19%	express-rs.linux-x64-gnu.node	[.] hyper::proto::h1::dispatch::Dispatcher<D,Bs,I,T>::poll_flush
+0.19%	libc.so.6	[.] 0x00000000000bba50
+0.19%	express-rs.linux-x64-gnu.node	[.] http::header::name::HeaderName::from_bytes
+0.19%	node	[.] v8::base::DoubleToAscii(double, v8::base::DtoaMode, int, v8::base::Vector<char>, int*, int*, int*)
+0.19%	libc.so.6	[.] 0x00000000000bbe39
+0.18%	express-rs.linux-x64-gnu.node	[.] express_rs::request::AbortSlot::finish
+0.18%	libc.so.6	[.] 0x00000000001b1c6e
+0.18%	node	[.] simdutf::haswell::implementation::validate_ascii(char const*, unsigned long) const
+0.18%	express-rs.linux-x64-gnu.node	[.] http::header::map::HeaderMap<T>::try_append2
+0.17%	libc.so.6	[.] 0x00000000001b1b19
+0.17%	node	[.] v8::internal::Factory::AllocateRaw(int, v8::internal::AllocationType, v8::internal::AllocationAlignment)
+0.17%	libc.so.6	[.] 0x00000000001b1c98
+0.17%	node	[.] v8::internal::DescriptorArray::GetDetails(v8::internal::InternalIndex)
+0.16%	node	[.] v8::internal::LookupIterator::State v8::internal::LookupIterator::LookupInRegularHolder<true>(v8::internal::Tagged<v8::internal::Map>, v8::internal::Tagged<v8::internal::JSReceiver>)
+0.16%	[JIT] tid 768377	[.] RegExp.> src: '^(?:\/api\/items\/([^\/]+))(?:\/$)?$' flags: 'i'
+0.16%	node	[.] v8::Value::ToObject(v8::Local<v8::Context>) const
+0.16%	libc.so.6	[.] 0x00000000000bc664
+0.16%	express-rs.linux-x64-gnu.node	[.] tokio::sync::oneshot::Sender<T>::send
+0.15%	node	[.] v8::internal::(anonymous namespace)::IterateObjectCache(v8::internal::Isolate*, std::vector<v8::internal::Tagged<v8::internal::Object>, std::allocator<v8::internal::Tagged<v8::internal::Object> > >*, v8::internal::Root, v8::internal::RootVisitor*)
+0.15%	express-rs.linux-x64-gnu.node	[.] <hyper::proto::h1::dispatch::Server<S,hyper::body::incoming::Incoming> as hyper::proto::h1::dispatch::Dispatch>::recv_msg
+0.15%	libc.so.6	[.] 0x00000000000bbb08
+0.15%	express-rs.linux-x64-gnu.node	[.] <tokio::sync::notify::Notified as core::ops::drop::Drop>::drop
+0.15%	[JIT] tid 768377	[.] Builtin:KeyedLoadIC_Megamorphic
+0.14%	express-rs.linux-x64-gnu.node	[.] http::header::map::HeaderMap<T>::try_insert_phase_two
+0.14%	express-rs.linux-x64-gnu.node	[.] hyper::proto::h1::io::Buffered<T,B>::poll_read_from_io
+0.13%	express-rs.linux-x64-gnu.node	[.] http::header::name::HdrName::from_static
+0.13%	[JIT] tid 768377	[.] JS:*'runInAsyncScope node:async_hooks:220:18
+0.13%	express-rs.linux-x64-gnu.node	[.] bytes::bytes_mut::shared_v_drop
+0.13%	express-rs.linux-x64-gnu.node	[.] http::uri::path::PathAndQuery::from_shared
+0.13%	[JIT] tid 768377	[.] Builtin:CallFunction_ReceiverIsAny
+0.13%	libc.so.6	[.] 0x00000000000bba94
+0.13%	express-rs.linux-x64-gnu.node	[.] core::ptr::drop_in_place<[(http::header::name::HeaderName,http::header::value::HeaderValue)]>
+0.12%	express-rs.linux-x64-gnu.node	[.] alloc::raw_vec::RawVecInner<A>::reserve::do_reserve_and_handle
+0.12%	node	[.] v8::internal::FactoryBase<v8::internal::Factory>::NewRawOneByteString(int, v8::internal::AllocationType)
+0.12%	node	[.] v8::internal::LookupIterator::FetchValue(v8::internal::AllocationPolicy) const
+0.12%	node	[.] v8::Object::Get(v8::Local<v8::Context>, unsigned int)
+0.12%	[JIT] tid 768377	[.] Builtin:CreateObjectWithoutProperties
+0.12%	express-rs.linux-x64-gnu.node	[.] <f64 as core::str::traits::FromStr>::from_str
+0.12%	[JIT] tid 768377	[.] Builtin:StringIndexOf
+0.12%	node	[.] v8::internal::RootScavengeVisitor::VisitRootPointer(v8::internal::Root, char const*, v8::internal::FullObjectSlot)
+0.11%	libc.so.6	[.] 0x00000000001b1d06
+0.11%	express-rs.linux-x64-gnu.node	[.] http::header::name::parse_hdr
+0.11%	express-rs.linux-x64-gnu.node	[.] http::header::map::HeaderMap<T>::try_reserve_one
+0.10%	libc.so.6	[.] 0x00000000000bd613
+0.10%	[JIT] tid 768377	[.] Builtin:LoadICTrampoline
+0.10%	libc.so.6	[.] 0x00000000000bcabe
+0.10%	libc.so.6	[.] 0x00000000000bbdf7
+0.10%	node	[.] v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyNonextensibleObjectElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)7> >::GetEntryForIndex(v8::internal::Isolate*, v8::internal::Tagged<v8::internal::JSObject>, v8::internal::Tagged<v8::internal::FixedArrayBase>, unsigned long)
+0.10%	express-rs.linux-x64-gnu.node	[.] bytes::bytes::Bytes::copy_from_slice
+0.10%	express-rs.linux-x64-gnu.node	[.] core::fmt::write
+0.10%	node	[.] v8::internal::Factory::TryNewFixedArray(int, v8::internal::AllocationType)
+0.10%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::scheduler::multi_thread::worker::<impl tokio::runtime::scheduler::multi_thread::handle::Handle>::schedule_task
+0.10%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::task::waker::wake_by_ref
+0.09%	express-rs.linux-x64-gnu.node	[.] express_rs::conn::ConnState::deadline
+0.09%	libc.so.6	[.] clock_gettime
+0.09%	libc.so.6	[.] 0x00000000000bd5f9
+0.09%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::task::waker::clone_waker
+0.09%	node	[.] v8::Object::Set(v8::Local<v8::Context>, unsigned int, v8::Local<v8::Value>)
+0.09%	node	[.] v8::internal::ScavengerCollector::CollectGarbage()
+0.09%	[JIT] tid 768377	[.] JS:*'splice /tmp/rx58-snap/lib/native.js:818:16
+0.09%	node	[.] void v8::internal::LookupIterator::Start<true>()
+0.09%	express-rs.linux-x64-gnu.node	[.] express_rs::server::run_stages::{{closure}}
+0.09%	libm.so.6	[.] pow
+0.09%	express-rs.linux-x64-gnu.node	[.] hyper::proto::h1::io::WriteBuf<B>::can_buffer
+0.09%	libc.so.6	[.] 0x00000000000ba721
+0.08%	express-rs.linux-x64-gnu.node	[.] <hyper_util::rt::tokio::TokioIo<T> as hyper::rt::io::Read>::poll_read
+0.08%	node	[.] v8::internal::MaybeHandle<v8::internal::FixedArray> v8::internal::(anonymous namespace)::GetOwnKeysWithElements<false>(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSObject>, v8::internal::GetKeysConversion, bool)
+0.08%	node	[.] v8::internal::Dictionary<v8::internal::NameDictionary, v8::internal::NameDictionaryShape>::NumberOfEnumerableProperties()
+0.08%	express-rs.linux-x64-gnu.node	[.] <express_rs::conn::Tracked as tokio::io::async_read::AsyncRead>::poll_read
+0.08%	express-rs.linux-x64-gnu.node	[.] <core::fmt::Formatter>::pad_integral
+0.08%	express-rs.linux-x64-gnu.node	[.] hyper::proto::h1::conn::Conn<I,B,T>::write_head
+0.08%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::time::entry::_::<impl core::ops::drop::Drop for tokio::runtime::time::entry::TimerEntry>::drop
+0.08%	libc.so.6	[.] 0x00000000000bbe43
+0.08%	node	[.] void v8::internal::Heap::CopyRange<v8::internal::FullObjectSlot>(v8::internal::Tagged<v8::internal::HeapObject>, v8::internal::FullObjectSlot, v8::internal::FullObjectSlot, int, v8::internal::WriteBarrierMode)
+0.08%	express-rs.linux-x64-gnu.node	[.] tokio::sync::watch::Receiver<T>::changed::{{closure}}
+0.08%	express-rs.linux-x64-gnu.node	[.] http::uri::Uri::from_shared
+0.08%	express-rs.linux-x64-gnu.node	[.] core::ptr::drop_in_place<http::extensions::Extensions>
+0.08%	express-rs.linux-x64-gnu.node	[.] http::header::name::StandardHeader::as_str.6150
+0.08%	express-rs.linux-x64-gnu.node	[.] hyper::proto::h1::conn::State::try_keep_alive
+0.08%	express-rs.linux-x64-gnu.node	[.] <hyper::proto::h1::role::Server as hyper::proto::h1::Http1Transaction>::update_date
+0.08%	express-rs.linux-x64-gnu.node	[.] <napi::bindgen_runtime::js_values::external::External<T> as napi::bindgen_runtime::js_values::FromNapiMutRef>::from_napi_mut_ref
+0.08%	node	[.] v8::internal::JsonStringifier::Stringify(v8::internal::Handle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, v8::internal::Handle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, v8::internal::Handle<v8::internal::Object>)
+0.07%	express-rs.linux-x64-gnu.node	[.] <std::sys::pal::unix::time::Timespec>::now
+0.07%	express-rs.linux-x64-gnu.node	[.] <http_body_util::either::Either<L,R> as http_body::Body>::poll_frame
+0.07%	express-rs.linux-x64-gnu.node	[.] core::ptr::drop_in_place<http::header::map::Drain<http::header::value::HeaderValue>>
+0.07%	libc.so.6	[.] 0x00000000000ba700
+0.07%	libc.so.6	[.] 0x00000000001b1c64
+0.07%	libc.so.6	[.] 0x00000000000bbe65
+0.07%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::io::scheduled_io::ScheduledIo::wake
+0.07%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::time::wheel::Wheel::remove
+0.07%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::js_values::string::ascii_len
+0.07%	node	[.] v8::internal::Object::CheckContextualStoreToJSGlobalObject(v8::internal::LookupIterator*, v8::Maybe<v8::internal::ShouldThrow>)
+0.07%	libc.so.6	[.] 0x00000000001b1ca2
+0.07%	libc.so.6	[.] 0x00000000000bbbe4
+0.07%	express-rs.linux-x64-gnu.node	[.] express_rs::native::compress::Compressor::choose
+0.06%	libc.so.6	[.] 0x00000000000bbe12
+0.06%	[JIT] tid 768377	[.] Builtin:RecordWriteIgnoreFP
+0.06%	node	[.] v8::internal::KeyAccumulator::GetKeys(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSReceiver>, v8::internal::KeyCollectionMode, v8::internal::PropertyFilter, v8::internal::GetKeysConversion, bool, bool)
+0.06%	libstdc++.so.6.0.36	[.] operator new(unsigned long)
+0.06%	[JIT] tid 768377	[.] Builtin:Add
+0.06%	libc.so.6	[.] 0x00000000000bbadc
+0.06%	express-rs.linux-x64-gnu.node	[.] core::str::<impl str>::trim_matches
+0.06%	express-rs.linux-x64-gnu.node	[.] bytes::bytes::shared_drop
+0.06%	node	[.] uv__async_io
+0.06%	node	[.] v8::internal::compiler::BytecodeGraphBuilder::GetParameter(int, char const*)
+0.06%	node	[.] void v8::internal::String::WriteToFlat2<unsigned char>(unsigned char*, v8::internal::Tagged<v8::internal::ConsString>, unsigned int, unsigned int, v8::internal::SharedStringAccessGuardIfNeeded const&, v8::internal::PerThreadAssertScopeEmpty<false, (v8::internal::PerThreadAssertType)1, (v8::internal::PerThreadAssertType)2> const&)
+0.06%	express-rs.linux-x64-gnu.node	[.] express_rs::server::__napi_impl_helper_BatchQueue_5::flush_json_c_callback
+0.06%	express-rs.linux-x64-gnu.node	[.] http::header::map::hash_elem_using
+0.06%	node	[.] void v8::internal::LookupIterator::NextInternal<true>(v8::internal::Tagged<v8::internal::Map>, v8::internal::Tagged<v8::internal::JSReceiver>)
+0.06%	express-rs.linux-x64-gnu.node	[.] sha1::compress::compress
+0.06%	libc.so.6	[.] 0x00000000001b10e8
+0.06%	express-rs.linux-x64-gnu.node	[.] core::hash::BuildHasher::hash_one
+0.06%	express-rs.linux-x64-gnu.node	[.] express_rs::snapshot::Frame::lookup
+0.06%	express-rs.linux-x64-gnu.node	[.] http::header::name::StandardHeader::as_str
+0.06%	node	[.] napi_set_element
+0.06%	[JIT] tid 768377	[.] Builtin:StringAddConvertRight
+0.06%	node	[.] v8::internal::Isolate::main_thread_local_heap()
+0.06%	express-rs.linux-x64-gnu.node	[.] core::ptr::drop_in_place<napi::bindgen_runtime::js_values::external::External<alloc::vec::Vec<core::option::Option<express_rs::request::Request>>>>
+0.06%	express-rs.linux-x64-gnu.node	[.] <alloc::string::String as core::fmt::Write>::write_str
+0.06%	libc.so.6	[.] 0x00000000001b1659
+0.06%	express-rs.linux-x64-gnu.node	[.] http::header::map::HeaderMap<T>::get
+0.06%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::native_borrow::NativeBorrowStorage::take_release_work
+0.06%	express-rs.linux-x64-gnu.node	[.] <core::iter::adapters::GenericShunt<I,R> as core::iter::traits::iterator::Iterator>::next
+0.06%	[JIT] tid 768377	[.] JS:*'jsonBatch /tmp/rx58-snap/lib/express.js:367:19
+0.06%	node	[.] v8::Value::IsNumber() const
+0.06%	node	[.] simdutf::validate_ascii(char const*, unsigned long)
+0.06%	express-rs.linux-x64-gnu.node	[.] <std::sys::pal::unix::time::Timespec>::sub_timespec
+0.06%	express-rs.linux-x64-gnu.node	[.] express_rs::server::__napi_impl_helper_BatchQueue_5::take_c_callback
+0.06%	express-rs.linux-x64-gnu.node	[.] express_rs::server::StreamFlags::from_parts
+0.05%	libc.so.6	[.] 0x00000000001b1bd9
+0.05%	express-rs.linux-x64-gnu.node	[.] core::ptr::drop_in_place<express_rs::native::compress::Compressor::apply_parts::{{closure}}>
+0.05%	[JIT] tid 768377	[.] Builtin:ObjectKeys
+0.05%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::scheduler::multi_thread::worker::Context::park_internal
+0.05%	express-rs.linux-x64-gnu.node	[.] express_rs::server::batch_value
+0.05%	node	[.] malloc@plt
+		
+		
