@@ -79,7 +79,7 @@ If users need `cargo` to install the package, nobody tries it. `@napi-rs/cli` pu
 
 ## Follow-ups
 
-- Packed-release check now validates the structural fields too: each platform tarball's `os` and `cpu` must match its ABI triple, a `libc` that is present must be the right one (`@napi-rs/cli` writes only `os`/`cpu`), and the root package must declare none of the three. A musl tarball labelled glibc would otherwise install on the wrong machines. Covered by a fixture case in `test/packed-install.test.mjs`.
+- Packed-release check now validates the structural fields too: each platform tarball's `os` and `cpu` must match its ABI triple, and `libc` on the linux targets (the CLI writes `glibc` for gnu and `musl` for musl), and the root package must declare none of the three. A musl tarball labelled glibc would otherwise install on the wrong machines. Covered by a fixture case in `test/packed-install.test.mjs`.
 - A handler that sets `transfer-encoding` itself gets no reply at all on express-rs (the reply writer emits
   `content-length` beside it, so the connection closes unframed); Express answers `200` chunked. Found while
   gating RX-25, present on the V8 path, so it is a drop-in break for anyone doing manual chunking. Repro in

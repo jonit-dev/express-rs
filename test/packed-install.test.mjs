@@ -116,11 +116,21 @@ test('a missing optional dependency fails', (t) => {
 })
 
 test('a platform package labelled for the wrong libc or cpu fails', (t) => {
-  // A musl tarball that claims glibc installs on the wrong machines, so the fields are checked structurally.
+  // A musl tarball that claims glibc installs on the wrong machines, and a linux package that drops `libc`
+  // matches both libc flavours, so npm would take both arch twins. Both are checked structurally.
   const wrongLibc = failureFor({ fields: (abi) => ({ ...platformFields(abi), libc: ['musl'] }) })
   t.after(() => fs.rmSync(wrongLibc.dir, { recursive: true, force: true }))
   assert.equal(wrongLibc.status, 1)
   assert.match(wrongLibc.output, /FAIL express-rs-linux-x64-gnu: libc \["musl"\] != \["glibc"\]/)
+  const noLibc = failureFor({
+    fields: (abi) => {
+      const { libc, ...rest } = platformFields(abi)
+      return rest
+    },
+  })
+  t.after(() => fs.rmSync(noLibc.dir, { recursive: true, force: true }))
+  assert.equal(noLibc.status, 1)
+  assert.match(noLibc.output, /FAIL express-rs-linux-x64-gnu: libc undefined != \["glibc"\]/)
   const wrongCpu = failureFor({ fields: (abi) => ({ ...platformFields(abi), cpu: ['arm64'] }) })
   t.after(() => fs.rmSync(wrongCpu.dir, { recursive: true, force: true }))
   assert.equal(wrongCpu.status, 1)

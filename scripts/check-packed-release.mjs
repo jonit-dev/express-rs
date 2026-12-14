@@ -105,9 +105,8 @@ function checkFields(name, entry, abi) {
   const want = platformFields(abi)
   for (const field of ['os', 'cpu', 'libc']) {
     const got = entry.manifest[field]
-    // `@napi-rs/cli` writes `os` and `cpu` only; a `libc` it does not write must stay absent, and one that is
-    // there must still be the right one, so a hand-edited package cannot claim the wrong libc.
-    if (got === undefined && field === 'libc') continue
+    // All three must be exactly right: a linux package without `libc` matches both glibc and musl hosts, so
+    // npm would install both arch twins and RX-57's "other six absent" check would fail.
     if (!want[field]) {
       if (got !== undefined) errors.push(`${name}: ${field} ${JSON.stringify(got)} on a platform that has none`)
       continue
