@@ -90,6 +90,13 @@ there, so their RPS ratio says nothing (CPU per request still does).
   rows; the goal's gate requires RPS and p99 parity with fulmine. Evidence: the uv-vs-Tokio table under Phase 2
   (`bench/results/20261214-192457-uv-lane-4b51a5c6.log` vs `bench/results/20261214-190051-workloads-4b51a5c6.json`).
   AC-4 stays open (json-post@4c 14.2 vs 5.1 µs per request = 2.78x).
+- 2026-12-14 (agent): Phase 3 profiles recorded with `perf record -e cycles:u -F 497` (flat; `perf_event_paranoid = 2`
+  refuses call graphs) on an unstripped release build (`CARGO_PROFILE_RELEASE_STRIP=none`) with
+  `node --perf-basic-prof`, server on CPUs 0-3 and oha on 16-23, Tokio lane (the default lane for both rows). No
+  engine change in RX-58. api's costs are the per-reply gzip in `src/native/compress.rs encode` (32.7% deflate +
+  14.1% `zlib_rs::deflate::init` memset of the fresh state; below the 0.05% floor with `accept-encoding: identity`) and
+  `JSON.stringify` (19.8%, `lib/native.js:709 JsonReply.json`); realistic-stack is diffuse (`JSON.stringify` 22.4%,
+  `lib/json.js:47 json`; stock JS middleware + V8 ICs 21.9%).
 
 ## Execution Phases
 
@@ -149,4 +156,53 @@ cannot separate the rows (hello and json-post@4c are both plain HTTP/1.1 without
 honest cutover.
 
 ### Phase 3 — close the hello and validate-shape gap
-**Status:** TODO
+**Status:** TODO — profiles of realistic-stack and api recorded 2026-12-14 (below); no engine change in RX-58.
+
+#### Profile: realistic-stack and api (2026-12-14, desktop, `f7e17fc`)
+
+Method: Ryzen 9 5900X (24 threads), Node v24.22.1, load 5.1/8.7/9.5 at the start (other sessions), both rows on the
+Tokio lane (auto: api mounts the native compression layer, realistic-stack runs above 1 core). Unstripped release
+`.node` (`CARGO_PROFILE_RELEASE_STRIP=none`, 10,685,856 B) in a snapshot of `lib/` + `index.js`; the
+`bench/workloads-app.mjs` handlers of `bench/workloads.sh`; server on CPUs 0-3, `oha -c 100 -z 12s -w` on CPUs 16-23
+after a 2 s warm-up; `node --perf-basic-prof` (V8 JIT maps) and `perf record -e cycles:u -F 497 -p <pid>` for 10 s.
+Flat profile only: `perf_event_paranoid = 2` refuses call graphs. Shares are of all sampled cycles across every
+thread of the process (V8 thread + Tokio workers); all replies 200, zero errors. Symbol tables:
+`bench/results/20261214-193400-perf-api-f7e17fc.tsv` (12,790 samples; 57,060 rps, p99 4.1 ms, 684,882 replies) and
+`bench/results/20261214-193400-perf-realistic-stack-f7e17fc.tsv` (8,391 samples; 40,333 rps, p99 5.1 ms, 484,225
+replies). Profile-run RPS is not a benchmark; percentages are of all samples, so symbols under 0.05% each make up the
+remainder (6.6% api, 9.7% realistic-stack).
+
+api — top 5 named costs:
+
+| % | Cost | file:function |
+|---|---|---|
+| 32.7% | gzip deflate on the reply (zlib-rs) | `src/native/compress.rs:223 encode` → `flate2::write::GzEncoder` → `zlib_rs::deflate::algorithm::medium::deflate_medium` 13.1%, `longest_match_help` 5.4%, `flush_block_only` 3.7%, `Heap::pqdownheap` 3.5%, `crc32_braid` 2.2% |
+| 19.8% | `JSON.stringify` of the 40-item reply | `lib/native.js:709 JsonReply.json` (lowered route, `lib/native.js:602 run`) → `v8::internal::JsonStringifier::Serialize_<false>` 6.2%, `<true>` 5.6%, `SerializeString` 2.1%, `FastDtoa` 1.2% |
+| 14.1% | `memset` of a fresh deflate state per reply (~192 KiB) | `src/native/compress.rs:238 encode` → `flate2::write::GzEncoder::new` → `zlib_rs::deflate::init` (`zlib-rs-0.6.9/src/deflate.rs:336-346` zeroes window, prev, head); absent (under the 0.05% floor) in the same row with `accept-encoding: identity` (control run, 4,820 samples, `bench/results/20261214-193800-perf-api-identity-f7e17fc.tsv`) |
+| 8.2% | HTTP transport + our Rust engine | `src/server.rs:1214 handle` 0.85%, `src/request.rs:409 Request::new` 0.80%, `src/server.rs:1091 run_h1_phase` 0.57%, `src/native/compress.rs:160 Compressor::compressible` 0.26%; hyper/http/tokio 4.4% |
+| 2.5% | ETag SHA-1 over the reply | `src/etag.rs:8 etag` → `sha1::compress::x86::digest_blocks` 2.54% |
+
+Not in the five: `[unknown]` IP 0, DSO `[unknown]` 5.6% (unattributable: no call graph at `perf_event_paranoid = 2`),
+V8 runtime helpers 3.1% (`v8::internal::String::Utf8Length` 0.76%), libc memcpy 2.1%, malloc/cfree 0.8%, V8 builtins
+0.9%, JS frames 0.6%.
+
+Reading: 46.8% of api's CPU is the per-reply gzip in `src/native/compress.rs encode` — 32.7% deflate plus 14.1%
+zeroing a brand-new deflate state, because `encode()` builds a new `GzEncoder` for every response.
+
+realistic-stack — top 5 named costs:
+
+| % | Cost | file:function |
+|---|---|---|
+| 22.4% | `JSON.stringify` of the 40-item reply | `lib/json.js:47 json` (`response.json = leanJson(response)`, `lib/express.js:54`) → `v8::internal::JsonStringifier::Serialize_<false>` 6.3%, `<true>` 6.2%, `SerializeString` 2.4%, `FastDtoa` 1.6% |
+| 21.9% | the stock middleware stack and the V8 ICs it calls | `node_modules/router/index.js:189 next` 1.3%, `lib/express.js:315 runBatch` 0.9%, `node_modules/cookie/index.js:100 parse` 0.7%, `node_modules/ee-first/index.js:81 onevent` 0.6%, `lib/request.js:127 get` 0.5%; V8 builtins 12.4% (`Builtin:LoadIC` 1.9%, `KeyedLoadIC_Megamorphic` 1.3%, `ProxyGetProperty` 0.6%) |
+| 15.8% | V8 runtime helpers under that JS work | `V8 (node): v8::internal::String::Utf8Length` 2.3% (UTF-8 length of V8 strings crossing the napi boundary), `v8::internal::FieldIndex::ForPropertyIndex` 0.73%, `JSObject::RawFastPropertyAt` 0.73%, `(anonymous namespace)::Invoke` 0.40% |
+| 9.7% | HTTP transport + our Rust engine | `src/request.rs:409 Request::new` 0.90%, `src/server.rs:1214 handle` 0.83%, `src/server.rs:1534 build_parts` 0.58%, `src/server.rs:1091 run_h1_phase` 0.55%; hyper/http/tokio 5.3% |
+| 3.4% | napi boundary (borrow bookkeeping, unwrap) | `napi::bindgen_runtime::native_borrow::register_native_borrow_with_value` 0.79%, `napi_unwrap` 0.48%, `node_napi_env__::can_call_into_js` 0.33%, `NativeBorrowStorage::take_release_work` 0.31% (napi-rs 3.17, per `#[napi]` call) |
+
+Not in the five: `[unknown]` IP 0, DSO `[unknown]` 5.9%, ETag SHA-1 2.9% (`src/etag.rs:8 etag` →
+`sha1::compress::x86::digest_blocks` 2.93%), libc memcpy 1.8%, malloc/cfree 1.2%.
+
+Reading: no single hot spot — 22.4% `JSON.stringify`, 21.9% the stock JS middleware (router, cookie-parser, morgan,
+ee-first), 15.8% V8 runtime helpers for that JS, 9.7% transport + engine, 3.4% napi. About 10% is our Rust engine and
+transport; the rest is V8 serialization and the JS stack the stock packages bring (matches the 2026-12-12
+realistic-stack profile in `docs/performance-log.md`).

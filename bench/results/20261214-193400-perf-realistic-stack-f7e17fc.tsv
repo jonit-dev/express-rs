@@ -1,0 +1,318 @@
+6.33%	node	[.] v8::internal::JsonStringifier::Result v8::internal::JsonStringifier::Serialize_<false>(v8::internal::Handle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, bool, v8::internal::Handle<v8::internal::Object>) [clone .isra.0]
+6.15%	node	[.] v8::internal::JsonStringifier::Result v8::internal::JsonStringifier::Serialize_<true>(v8::internal::Handle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, bool, v8::internal::Handle<v8::internal::Object>)
+5.88%	[unknown]	[k] 0000000000000000
+2.93%	express-rs.linux-x64-gnu.node	[.] sha1::compress::x86::digest_blocks
+2.41%	node	[.] bool v8::internal::JsonStringifier::SerializeString<false>(v8::internal::Handle<v8::internal::String>)
+2.26%	node	[.] v8::internal::String::Utf8Length(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::String>)
+1.91%	[JIT] tid 709453	[.] Builtin:LoadIC
+1.57%	node	[.] v8::base::FastDtoa(double, v8::base::FastDtoaMode, int, v8::base::Vector<char>, int*, int*)
+1.29%	[JIT] tid 709453	[.] Builtin:KeyedLoadIC_Megamorphic
+1.28%	[JIT] tid 709453	[.] JS:*next /home/joao/projects/express-rs/node_modules/router/index.js:189:17
+1.24%	node	[.] v8::internal::DoubleToStringView(double, v8::base::Vector<char>)
+1.05%	node	[.] v8::internal::MayHaveInterestingProperties(v8::internal::Isolate*, v8::internal::Tagged<v8::internal::JSReceiver>)
+0.90%	express-rs.linux-x64-gnu.node	[.] express_rs::request::Request::new
+0.86%	[JIT] tid 709453	[.] JS:*'runBatch /tmp/rx58-snap/lib/express.js:315:18
+0.83%	express-rs.linux-x64-gnu.node	[.] express_rs::server::handle::{{closure}}
+0.79%	node	[.] bool v8::internal::JsonStringifier::TrySerializeSimplePropertyKey<unsigned char>(v8::internal::Tagged<v8::internal::String>, v8::internal::PerThreadAssertScopeEmpty<false, (v8::internal::PerThreadAssertType)1, (v8::internal::PerThreadAssertType)2> const&) [clone .isra.0]
+0.79%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::native_borrow::register_native_borrow_with_value
+0.76%	node	[.] v8::internal::JsonStringifier::SerializeSmi(v8::internal::Tagged<v8::internal::Smi>)
+0.74%	node	[.] v8::internal::JsonStringifier::SerializeDouble(double)
+0.73%	node	[.] v8::internal::FieldIndex::ForPropertyIndex(v8::internal::Tagged<v8::internal::Map>, int, v8::internal::Representation)
+0.73%	node	[.] v8::internal::JSObject::RawFastPropertyAt(v8::internal::PtrComprCageBase, v8::internal::FieldIndex) const [clone .isra.0]
+0.71%	[JIT] tid 709453	[.] JS:+'parse /home/joao/projects/express-rs/node_modules/cookie/index.js:100:15
+0.64%	libc.so.6	[.] malloc
+0.61%	node	[.] v8::base::PowersOfTenCache::GetCachedPowerForBinaryExponentRange(int, int, v8::base::DiyFp*, int*)
+0.61%	express-rs.linux-x64-gnu.node	[.] <tokio::sync::notify::Notified as core::future::future::Future>::poll
+0.60%	libc.so.6	[.] cfree
+0.58%	express-rs.linux-x64-gnu.node	[.] express_rs::server::build_parts
+0.57%	[JIT] tid 709453	[.] JS:*onevent /home/joao/projects/express-rs/node_modules/ee-first/index.js:81:26
+0.56%	[JIT] tid 709453	[.] Builtin:ProxyGetProperty
+0.55%	express-rs.linux-x64-gnu.node	[.] http::header::map::HeaderMap<T>::try_append2
+0.55%	express-rs.linux-x64-gnu.node	[.] express_rs::server::run_h1_phase::{{closure}}
+0.55%	express-rs.linux-x64-gnu.node	[.] <hyper::proto::h1::role::Server as hyper::proto::h1::Http1Transaction>::encode
+0.54%	[JIT] tid 709453	[.] JS:*' :1:20
+0.52%	[JIT] tid 709453	[.] Builtin:KeyedStoreIC_Megamorphic
+0.51%	[JIT] tid 709453	[.] JS:*'get /tmp/rx58-snap/lib/request.js:127:6
+0.50%	[JIT] tid 709453	[.] Builtin:LoadICTrampoline
+0.49%	[JIT] tid 709453	[.] Builtin:CallFunction_ReceiverIsAny
+0.48%	node	[.] napi_unwrap
+0.45%	[JIT] tid 709453	[.] Builtin:StringAdd_CheckNone
+0.44%	[JIT] tid 709453	[.] RegExp.> src: '[\u0000-\u001f\u007f-\u009f\u2028\u2029"\\]' flags: 'g'
+0.42%	[vdso]	[.] __vdso_clock_gettime
+0.42%	[JIT] tid 709453	[.] Builtin:LoadGlobalIC
+0.40%	node	[.] v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&)
+0.39%	libc.so.6	[.] 0x00000000001b1c7b
+0.39%	express-rs.linux-x64-gnu.node	[.] <core::str::pattern::CharSearcher as core::str::pattern::Searcher>::next_match
+0.37%	node	[.] v8::internal::IntToStringView(int, v8::base::Vector<char>)
+0.36%	express-rs.linux-x64-gnu.node	[.] bytes::bytes::promotable_even_clone
+0.35%	express-rs.linux-x64-gnu.node	[.] express_rs::request::RequestParts::header
+0.35%	express-rs.linux-x64-gnu.node	[.] http::header::map::hash_elem_using
+0.35%	node	[.] v8::internal::LookupIterator::State v8::internal::LookupIterator::LookupInRegularHolder<false>(v8::internal::Tagged<v8::internal::Map>, v8::internal::Tagged<v8::internal::JSReceiver>)
+0.35%	[JIT] tid 709453	[.] Builtin:CreateShallowObjectLiteral
+0.35%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::task::raw::poll
+0.34%	[JIT] tid 709453	[.] Builtin:ObjectPrototypeHasOwnProperty
+0.33%	node	[.] node_napi_env__::can_call_into_js() const
+0.33%	[JIT] tid 709453	[.] JS:+ /tmp/rx58-snap/lib/response.js:211:22
+0.32%	[JIT] tid 709453	[.] JS:*'cookieParser /home/joao/projects/express-rs/node_modules/cookie-parser/index.js:44:32
+0.32%	[JIT] tid 709453	[.] Builtin:RecordWriteSaveFP
+0.32%	[JIT] tid 709453	[.] JS:*'pipeline /tmp/rx58-snap/lib/pipeline.js:106:27
+0.31%	node	[.] unsigned long v8::internal::StringTable::Data::TryStringToIndexOrLookupExisting<unsigned char>(v8::internal::Isolate*, v8::internal::Tagged<v8::internal::String>, v8::internal::Tagged<v8::internal::String>, unsigned long)
+0.31%	libc.so.6	[.] 0x00000000001b1ad1
+0.31%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::native_borrow::NativeBorrowStorage::take_release_work
+0.30%	node	[.] void v8::internal::CopyChars<unsigned char, unsigned char>(unsigned char*, unsigned char const*, unsigned long)
+0.30%	node	[.] v8::internal::Object::GetProperty(v8::internal::LookupIterator*, bool)
+0.29%	libc.so.6	[.] 0x00000000000bbcb4
+0.29%	node	[.] v8::internal::JsonStringifier::StackPush(v8::internal::Handle<v8::internal::Object>, v8::internal::Handle<v8::internal::Object>)
+0.29%	node	[.] void v8::internal::String::WriteToFlat2<unsigned char>(unsigned char*, v8::internal::Tagged<v8::internal::ConsString>, unsigned int, unsigned int, v8::internal::SharedStringAccessGuardIfNeeded const&, v8::internal::PerThreadAssertScopeEmpty<false, (v8::internal::PerThreadAssertType)1, (v8::internal::PerThreadAssertType)2> const&)
+0.28%	libc.so.6	[.] 0x00000000001b1c80
+0.28%	express-rs.linux-x64-gnu.node	[.] hyper::proto::h1::dispatch::Dispatcher<D,Bs,I,T>::poll_write
+0.27%	node	[.] v8::internal::Factory::AllocateRaw(int, v8::internal::AllocationType, v8::internal::AllocationAlignment)
+0.27%	[JIT] tid 709453	[.] JS:*'end /tmp/rx58-snap/lib/response.js:193:6
+0.27%	[JIT] tid 709453	[.] JS:*'handle /home/joao/projects/express-rs/node_modules/router/index.js:150:43
+0.27%	node	[.] v8::internal::Runtime_RegExpExecMultiple(int, unsigned long*, v8::internal::Isolate*)
+0.27%	[JIT] tid 709453	[.] Builtin:FindOrderedHashMapEntry
+0.27%	node	[.] v8::internal::DescriptorArray::GetDetails(v8::internal::InternalIndex)
+0.27%	[JIT] tid 709453	[.] Builtin:KeyedStoreIC
+0.26%	libc.so.6	[.] 0x00000000000ba713
+0.26%	[JIT] tid 709453	[.] Builtin:KeyedLoadIC
+0.26%	ld-linux-x86-64.so.2	[.] __tls_get_addr
+0.26%	libc.so.6	[.] 0x00000000000bbe39
+0.26%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::scheduler::multi_thread::worker::Context::run_task
+0.25%	node	[.] v8::internal::JSReceiver::GetOwnPropertyDescriptor(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSReceiver>, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::PropertyDescriptor*)
+0.24%	node	[.] v8::internal::LookupIterator::State v8::internal::LookupIterator::LookupInRegularHolder<true>(v8::internal::Tagged<v8::internal::Map>, v8::internal::Tagged<v8::internal::JSReceiver>)
+0.24%	node	[.] v8impl::(anonymous namespace)::FunctionCallbackWrapper::Invoke(v8::FunctionCallbackInfo<v8::Value> const&)
+0.24%	node	[.] v8::EscapableHandleScopeBase::EscapableHandleScopeBase(v8::Isolate*)
+0.24%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::native_borrow::current_native_borrow_scope
+0.24%	[JIT] tid 709453	[.] Builtin:CreateObjectWithoutProperties
+0.23%	express-rs.linux-x64-gnu.node	[.] express_rs::etag::append
+0.23%	[JIT] tid 709453	[.] JS:*'_send /tmp/rx58-snap/lib/response.js:225:48
+0.23%	libc.so.6	[.] 0x00000000001b1c85
+0.22%	[JIT] tid 709453	[.] Builtin:GetPropertyWithReceiver
+0.22%	node	[.] v8::internal::Handle<v8::internal::FixedArray> v8::internal::(anonymous namespace)::GetOwnEnumPropertyDictionaryKeys<v8::internal::NameDictionary>(v8::internal::Isolate*, v8::internal::KeyCollectionMode, v8::internal::KeyAccumulator*, v8::internal::DirectHandle<v8::internal::JSObject>, v8::internal::Tagged<v8::internal::NameDictionary>) [clone .constprop.0]
+0.22%	[JIT] tid 709453	[.] JS:*'IncomingMessage /tmp/rx58-snap/lib/request.js:179:14
+0.22%	node	[.] v8::internal::RegExpGlobalExecRunner::RegExpGlobalExecRunner(v8::internal::DirectHandle<v8::internal::RegExpData>, v8::internal::DirectHandle<v8::internal::String>, v8::internal::Isolate*)
+0.22%	[JIT] tid 709453	[.] JS:*'dispatch /tmp/rx58-snap/lib/express.js:420:18
+0.22%	[JIT] tid 709453	[.] Builtin:KeyedLoadIC_PolymorphicName
+0.21%	node	[.] v8::base::DoubleToAscii(double, v8::base::DtoaMode, int, v8::base::Vector<char>, int*, int*, int*)
+0.21%	[JIT] tid 709453	[.] JS:*'fastparse /home/joao/projects/express-rs/node_modules/parseurl/index.js:95:20
+0.20%	[JIT] tid 709453	[.] JS:+'first /home/joao/projects/express-rs/node_modules/ee-first/index.js:24:15
+0.20%	express-rs.linux-x64-gnu.node	[.] express_rs::server::guarded::{{closure}}
+0.20%	[JIT] tid 709453	[.] JS:*'first /home/joao/projects/express-rs/node_modules/ee-first/index.js:24:15
+0.20%	node	[.] v8::internal::GetCurrentStackPosition()
+0.20%	[JIT] tid 709453	[.] Builtin:StringIndexOf
+0.19%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::js_values::value_ref::add_ref
+0.19%	libc.so.6	[.] 0x00000000000bbabc
+0.19%	node	[.] v8::Object::GetPrivate(v8::Local<v8::Context>, v8::Local<v8::Private>)
+0.19%	[vdso]	[.] __vdso_gettimeofday
+0.19%	[JIT] tid 709453	[.] JS:+'runReplies /tmp/rx58-snap/lib/batch.js:26:20
+0.19%	[JIT] tid 709453	[.] JS:*trimPrefix /home/joao/projects/express-rs/node_modules/router/index.js:318:23
+0.19%	[JIT] tid 709453	[.] Builtin:ObjectGetOwnPropertyDescriptor
+0.18%	libc.so.6	[.] 0x00000000001b1c8a
+0.18%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::io::registration::Registration::poll_ready
+0.18%	libc.so.6	[.] 0x00000000000bbccd
+0.18%	[JIT] tid 709453	[.] Builtin:StringToLowerCaseIntl
+0.18%	node	[.] napi_get_value_string_utf8
+0.18%	node	[.] v8::internal::JSObject::FastPropertyAt(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSObject>, v8::internal::Representation, v8::internal::FieldIndex)
+0.17%	node	[.] v8::internal::LookupIterator::WriteDataValue(v8::internal::DirectHandle<v8::internal::Object>, bool)
+0.17%	express-rs.linux-x64-gnu.node	[.] tokio::sync::watch::Receiver<T>::changed::{{closure}}
+0.17%	[JIT] tid 709453	[.] JS:*'_serializeHeaders /tmp/rx58-snap/lib/response.js:371:72
+0.16%	libc.so.6	[.] 0x00000000001b1ac0
+0.16%	node	[.] simdutf::haswell::implementation::validate_ascii(char const*, unsigned long) const
+0.16%	[JIT] tid 709453	[.] Builtin:JSConstructStubGeneric
+0.16%	node	[.] v8::api_internal::GetFunctionTemplateData(v8::Isolate*, v8::Local<v8::Data>)
+0.16%	[JIT] tid 709453	[.] JS:*'parse /home/joao/projects/express-rs/node_modules/cookie/index.js:100:15
+0.16%	[JIT] tid 709453	[.] Builtin:ToString
+0.16%	node	[.] v8::internal::LookupIterator::FetchValue(v8::internal::AllocationPolicy) const
+0.15%	express-rs.linux-x64-gnu.node	[.] bytes::bytes::shared_drop
+0.15%	node	[.] v8::internal::FactoryBase<v8::internal::Factory>::SmiToString(v8::internal::Tagged<v8::internal::Smi>, v8::internal::NumberCacheMode)
+0.15%	node	[.] v8::internal::Runtime::GetObjectProperty(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::DirectHandle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, bool*)
+0.15%	[JIT] tid 709453	[.] Builtin:JSBuiltinsConstructStub
+0.14%	[JIT] tid 709453	[.] JS:*'attachFinishedListener /home/joao/projects/express-rs/node_modules/on-finished/index.js:92:33
+0.14%	node	[.] v8::Object::Set(v8::Local<v8::Context>, unsigned int, v8::Local<v8::Value>)
+0.14%	[JIT] tid 709453	[.] Builtin:ObjectKeys
+0.14%	[JIT] tid 709453	[.] JS:+'mimeScore /home/joao/projects/express-rs/node_modules/mime-types/mimeScore.js:40:37
+0.14%	node	[.] v8::internal::String::AddressOfCharacterAt(unsigned int, v8::internal::PerThreadAssertScopeEmpty<false, (v8::internal::PerThreadAssertType)1, (v8::internal::PerThreadAssertType)2> const&)
+0.14%	node	[.] v8::Context::GetNumberOfEmbedderDataFields()
+0.14%	[JIT] tid 709453	[.] Builtin:GrowFastSmiOrObjectElements
+0.13%	express-rs.linux-x64-gnu.node	[.] express_rs::request::__napi_impl_helper_Request_4::watch_abort_c_callback
+0.13%	libc.so.6	[.] 0x00000000000ba721
+0.13%	libc.so.6	[.] 0x00000000000ba72b
+0.13%	libc.so.6	[.] 0x00000000000bc664
+0.13%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::release_class_instance_entry
+0.13%	node	[.] v8::internal::JSObject::AddDataElement(v8::internal::DirectHandle<v8::internal::JSObject>, unsigned int, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::PropertyAttributes)
+0.13%	[JIT] tid 709453	[.] Builtin:CallApiGetter
+0.13%	node	[.] node::CallbackQueue<void, node::Environment*>::CallbackImpl<node_napi_env__::EnqueueFinalizer(v8impl::RefTracker*)::{lambda(node::Environment*)#1}>::Call(node::Environment*)
+0.13%	node	[.] v8::TryCatch::HasCaught() const
+0.13%	node	[.] v8::Object::Get(v8::Local<v8::Context>, unsigned int)
+0.13%	[JIT] tid 709453	[.] JS:*'getResponseHeader /home/joao/projects/express-rs/node_modules/morgan/index.js:397:48
+0.13%	node	[.] napi_check_object_type_tag
+0.13%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::native_borrow::close_scope
+0.13%	[JIT] tid 709453	[.] Builtin:KeyedLoadICTrampoline_Megamorphic
+0.13%	[JIT] tid 709453	[.] JS:*'getRemoteUserToken /home/joao/projects/express-rs/node_modules/morgan/index.js:346:57
+0.13%	express-rs.linux-x64-gnu.node	[.] express_rs::request::__napi_impl_helper_Request_4::remote_address_c_callback
+0.13%	[JIT] tid 709453	[.] JS:*'first /home/joao/projects/express-rs/node_modules/ee-first/index.js:24:15
+0.13%	libc.so.6	[.] 0x00000000000bcabe
+0.13%	libc.so.6	[.] 0x00000000000bbdf7
+0.12%	node	[.] v8::internal::(anonymous namespace)::IterateObjectCache(v8::internal::Isolate*, std::vector<v8::internal::Tagged<v8::internal::Object>, std::allocator<v8::internal::Tagged<v8::internal::Object> > >*, v8::internal::Root, v8::internal::RootVisitor*)
+0.12%	[JIT] tid 709453	[.] Builtin:OrdinaryGetOwnPropertyDescriptor
+0.12%	node	[.] v8::internal::FactoryBase<v8::internal::Factory>::NewRawOneByteString(int, v8::internal::AllocationType)
+0.12%	node	[.] v8::Value::ToObject(v8::Local<v8::Context>) const
+0.12%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::task::raw::poll
+0.12%	node	[.] v8::internal::ConcurrentMarking::RunMajor(v8::JobDelegate*, v8::base::EnumSet<v8::internal::CodeFlushMode, int>, unsigned int, bool)
+0.12%	express-rs.linux-x64-gnu.node	[.] express_rs::request::__napi_impl_helper_Request_4::header_c_callback
+0.12%	express-rs.linux-x64-gnu.node	[.] <alloc::string::String as core::fmt::Write>::write_str
+0.12%	express-rs.linux-x64-gnu.node	[.] http::header::name::StandardHeader::as_str
+0.12%	express-rs.linux-x64-gnu.node	[.] http::header::map::HeaderMap<T>::try_insert_phase_two
+0.12%	node	[.] v8::BigInt::ToWordsArray(int*, int*, unsigned long*) const
+0.12%	[JIT] tid 709453	[.] Builtin:ForInFilter
+0.11%	[JIT] tid 709453	[.] Builtin:RegExpReplace
+0.11%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::js_values::number::<impl napi::bindgen_runtime::js_values::FromNapiValue for u32>::from_napi_value
+0.11%	node	[.] v8::internal::PropertyKey::PropertyKey<v8::internal::Object, v8::internal::DirectHandle>(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::Object>, bool*)
+0.11%	[JIT] tid 709453	[.] Builtin:ObjectHasOwn
+0.11%	node	[.] simdutf::validate_ascii(char const*, unsigned long)
+0.11%	node	[.] v8::internal::RegExpGlobalExecRunner::FetchNext()
+0.11%	express-rs.linux-x64-gnu.node	[.] tokio::sync::oneshot::Sender<T>::send
+0.11%	express-rs.linux-x64-gnu.node	[.] <napi::bindgen_runtime::js_values::either::Either<A,B> as napi::bindgen_runtime::js_values::FromNapiValue>::from_napi_value
+0.11%	node	[.] v8::internal::JSDate::GetUTCField(v8::internal::JSDate::FieldIndex, double, v8::internal::DateCache*)
+0.11%	express-rs.linux-x64-gnu.node	[.] express_rs::request::Request::into_dispatch_values
+0.11%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::native_borrow::NativeBorrowScope::new
+0.11%	[JIT] tid 709453	[.] JS:*'getDateToken /home/joao/projects/express-rs/node_modules/morgan/index.js:305:44
+0.11%	[JIT] tid 709453	[.] Builtin:StringPrototypeReplace
+0.11%	[JIT] tid 709453	[.] Builtin:RegExpPrototypeExec
+0.11%	node	[.] v8::internal::Runtime_ForInEnumerate(int, unsigned long*, v8::internal::Isolate*)
+0.11%	[JIT] tid 709453	[.] JS:*'AsyncResource node:async_hooks:181:14
+0.11%	libc.so.6	[.] 0x00000000000bbe65
+0.11%	node	[.] v8::internal::JSDate::New(v8::internal::DirectHandle<v8::internal::JSFunction>, v8::internal::DirectHandle<v8::internal::JSReceiver>, double)
+0.11%	node	[.] v8::internal::Map::GetDerivedMap(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::Map>, v8::internal::DirectHandle<v8::internal::JSReceiver>)
+0.11%	node	[.] v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleyNonextensibleObjectElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)7> >::GetEntryForIndex(v8::internal::Isolate*, v8::internal::Tagged<v8::internal::JSObject>, v8::internal::Tagged<v8::internal::FixedArrayBase>, unsigned long)
+0.11%	node	[.] void v8::internal::LookupIterator::Start<true>()
+0.11%	node	[.] v8::base::Time::ToJsTime() const
+0.10%	express-rs.linux-x64-gnu.node	[.] express_rs::server::serve_plain::{{closure}}
+0.10%	node	[.] void v8::internal::MarkingVisitorBase<v8::internal::ConcurrentMarkingVisitor>::ProcessStrongHeapObject<v8::internal::FullHeapObjectSlot>(v8::internal::Tagged<v8::internal::HeapObject>, v8::internal::FullHeapObjectSlot, v8::internal::Tagged<v8::internal::HeapObject>)
+0.10%	express-rs.linux-x64-gnu.node	[.] http::header::map::HeaderMap<T>::try_reserve_one
+0.10%	[JIT] tid 709453	[.] JS:*logRequest /home/joao/projects/express-rs/node_modules/morgan/index.js:145:25
+0.10%	[JIT] tid 709453	[.] Builtin:GetProperty
+0.10%	libc.so.6	[.] 0x00000000000bba70
+0.10%	libc.so.6	[.] 0x00000000000bbb08
+0.10%	[JIT] tid 709453	[.] Builtin:CallFunction_ReceiverIsNullOrUndefined
+0.10%	[JIT] tid 709453	[.] Builtin:CEntry_Return1_ArgvOnStack_NoBuiltinExit
+0.10%	node	[.] v8::internal::DirectHandle<v8::internal::String> v8::internal::String::SlowFlatten<v8::internal::DirectHandle>(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::ConsString>, v8::internal::AllocationType)
+0.10%	[JIT] tid 709453	[.] Builtin:MapPrototypeSet
+0.10%	node	[.] v8::internal::Factory::AllocateRawWithAllocationSite(v8::internal::DirectHandle<v8::internal::Map>, v8::internal::AllocationType, v8::internal::DirectHandle<v8::internal::AllocationSite>)
+0.10%	express-rs.linux-x64-gnu.node	[.] core::fmt::write
+0.10%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::js_values::string::ascii_len
+0.10%	node	[.] v8::Value::IsObject() const
+0.10%	node	[.] v8::internal::JSFunction::GetDerivedMap(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSFunction>, v8::internal::DirectHandle<v8::internal::JSReceiver>)
+0.10%	libc.so.6	[.] __lll_lock_wait_private
+0.09%	node	[.] v8::Value::IsExternal() const
+0.09%	node	[.] v8::internal::JSReceiver::GetProperty(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSReceiver>, v8::internal::DirectHandle<v8::internal::Name>)
+0.09%	[JIT] tid 709453	[.] JS:*'get /tmp/rx58-snap/lib/express.js:63:6
+0.09%	[JIT] tid 709453	[.] JS:*'writeHead /tmp/rx58-snap/lib/response.js:160:12
+0.09%	node	[.] v8::internal::compiler::OperationTyper::NumberSubtract(v8::internal::compiler::Type, v8::internal::compiler::Type)
+0.09%	node	[.] v8::Value::IsNumber() const
+0.09%	node	[.] void v8::internal::LookupIterator::Start<false>()
+0.09%	libc.so.6	[.] 0x00000000001b1ac4
+0.09%	express-rs.linux-x64-gnu.node	[.] tokio::sync::watch::changed_impl::{{closure}}
+0.09%	express-rs.linux-x64-gnu.node	[.] <napi::bindgen_runtime::native_borrow::FinishedNativeBorrowScope as core::ops::drop::Drop>::drop
+0.09%	express-rs.linux-x64-gnu.node	[.] <tokio::sync::oneshot::Receiver<T> as core::future::future::Future>::poll
+0.08%	node	[.] v8::Object::HasPrivate(v8::Local<v8::Context>, v8::Local<v8::Private>)
+0.08%	[JIT] tid 709453	[.] JS:*'get /tmp/rx58-snap/lib/pipeline.js:33:10
+0.08%	express-rs.linux-x64-gnu.node	[.] <tokio::sync::notify::Notified as core::ops::drop::Drop>::drop
+0.08%	node	[.] void v8::internal::LookupIterator::NextInternal<true>(v8::internal::Tagged<v8::internal::Map>, v8::internal::Tagged<v8::internal::JSReceiver>)
+0.08%	libc.so.6	[.] 0x00000000000bd5f9
+0.08%	[JIT] tid 709453	[.] Builtin:Call_ReceiverIsAny
+0.08%	[JIT] tid 709453	[.] Builtin:ProxyConstructor
+0.08%	node	[.] v8::internal::Accessors::FunctionLengthGetter(v8::Local<v8::Name>, v8::PropertyCallbackInfo<v8::Value> const&)
+0.08%	[JIT] tid 709453	[.] Builtin:FastNewFunctionContextFunction
+0.08%	node	[.] v8::internal::Object::GetMethod(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSReceiver>, v8::internal::DirectHandle<v8::internal::Name>)
+0.08%	node	[.] v8::internal::FactoryBase<v8::internal::Factory>::NewFixedArray(int, v8::internal::AllocationType)
+0.08%	node	[.] v8::internal::RootScavengeVisitor::VisitRootPointer(v8::internal::Root, char const*, v8::internal::FullObjectSlot)
+0.08%	node	[.] v8::internal::JSDate::DoGetField(v8::internal::Isolate*, v8::internal::JSDate::FieldIndex)
+0.08%	node	[.] napi_get_cb_info
+0.08%	node	[.] v8::internal::RegExpImpl::IrregexpPrepare(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::IrRegExpData>, v8::internal::DirectHandle<v8::internal::String>)
+0.08%	express-rs.linux-x64-gnu.node	[.] <core::str::lossy::Utf8Chunks as core::iter::traits::iterator::Iterator>::next
+0.08%	[JIT] tid 709453	[.] Builtin:MapPrototypeDelete
+0.08%	node	[.] v8::internal::JSDate::CurrentTimeValue(v8::internal::Isolate*)
+0.08%	node	[.] v8::internal::JSObject::New(v8::internal::DirectHandle<v8::internal::JSFunction>, v8::internal::DirectHandle<v8::internal::JSReceiver>, v8::internal::DirectHandle<v8::internal::AllocationSite>, v8::internal::NewJSObjectType)
+0.08%	[JIT] tid 709453	[.] Builtin:ConstructWithArrayLike
+0.08%	node	[.] v8::internal::StringTable::TryStringToIndexOrLookupExisting(v8::internal::Isolate*, unsigned long)
+0.08%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::task::waker::drop_waker
+0.07%	node	[.] v8::Object::SetPrivate(v8::Local<v8::Context>, v8::Local<v8::Private>, v8::Local<v8::Value>)
+0.07%	express-rs.linux-x64-gnu.node	[.] express_rs::server::run_stages::{{closure}}
+0.07%	libc.so.6	[.] 0x00000000000bd613
+0.07%	node	[.] v8::internal::AllowJavascriptExecution::IsAllowed(v8::internal::Isolate*)
+0.07%	express-rs.linux-x64-gnu.node	[.] <tokio::time::sleep::Sleep as core::future::future::Future>::poll
+0.07%	node	[.] v8impl::TryCatch::~TryCatch()
+0.07%	node	[.] v8::internal::IrRegExpData::MarkedForTierUp()
+0.07%	libc.so.6	[.] 0x00000000001b1c69
+0.07%	node	[.] v8::internal::GlobalHandles::Destroy(unsigned long*)
+0.07%	node	[.] v8::internal::IrRegExpData::ShouldProduceBytecode()
+0.06%	node	[.] v8::internal::JSReceiver::GetPropertyAttributes(v8::internal::LookupIterator*)
+0.06%	node	[.] v8::internal::Factory::CopyJSObjectWithAllocationSite(v8::internal::DirectHandle<v8::internal::JSObject>, v8::internal::DirectHandle<v8::internal::AllocationSite>)
+0.06%	express-rs.linux-x64-gnu.node	[.] <napi::bindgen_runtime::native_borrow::NativeBorrowBarrier as core::ops::drop::Drop>::drop
+0.06%	[JIT] tid 709453	[.] JS:*get /home/joao/projects/express-rs/node_modules/debug/src/common.js:125:9
+0.06%	node	[.] v8::internal::MaybeHandle<v8::internal::FixedArray> v8::internal::(anonymous namespace)::GetOwnKeysWithElements<false>(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSObject>, v8::internal::GetKeysConversion, bool)
+0.06%	express-rs.linux-x64-gnu.node	[.] napi::bindgen_runtime::module_register::get_class_constructor_in_env
+0.06%	[JIT] tid 709453	[.] Builtin:CallApiCallbackOptimizedNoProfiling
+0.06%	node	[.] v8::TryCatch::TryCatch(v8::Isolate*)
+0.06%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::task::waker::wake_by_ref
+0.06%	node	[.] v8::internal::JSFunction::GetName(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSFunction>)
+0.06%	node	[.] void v8::internal::Heap::CopyRange<v8::internal::FullObjectSlot>(v8::internal::Tagged<v8::internal::HeapObject>, v8::internal::FullObjectSlot, v8::internal::FullObjectSlot, int, v8::internal::WriteBarrierMode)
+0.06%	node	[.] v8::internal::Heap::CreateFillerObjectAt(unsigned long, int, v8::internal::ClearFreedMemoryMode)
+0.06%	node	[.] v8::internal::GlobalHandles::Create(v8::internal::Tagged<v8::internal::Object>)
+0.06%	node	[.] void v8::internal::JsonStringifier::AppendSubstring<unsigned char>(unsigned char const*, unsigned long, unsigned long)
+0.06%	node	[.] v8::internal::Isolate::SymbolFor(v8::internal::RootIndex, v8::internal::Handle<v8::internal::String>, bool)
+0.06%	[JIT] tid 709453	[.] JS:*'json /tmp/rx58-snap/lib/json.js:26:23
+0.06%	node	[.] v8impl::Reference::WeakCallback(v8::WeakCallbackInfo<v8impl::Reference> const&)
+0.06%	express-rs.linux-x64-gnu.node	[.] http::header::name::HeaderName::from_bytes
+0.06%	libc.so.6	[.] 0x00000000001b1b45
+0.06%	node	[.] v8::internal::BigInt::FromWords64(v8::internal::Isolate*, int, unsigned int, unsigned long const*)
+0.06%	node	[.] v8::internal::JsonStringify(v8::internal::Isolate*, v8::internal::Handle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, v8::internal::Handle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, v8::internal::Handle<v8::internal::Object>)
+0.06%	node	[.] v8::internal::NativeRegExpMacroAssembler::Match(v8::internal::DirectHandle<v8::internal::IrRegExpData>, v8::internal::DirectHandle<v8::internal::String>, int*, int, int, v8::internal::Isolate*)
+0.06%	[JIT] tid 709453	[.] Builtin:CallFunction_ReceiverIsNotNullOrUndefined
+0.06%	[JIT] tid 709453	[.] JS:+cleanup /home/joao/projects/express-rs/node_modules/ee-first/index.js:58:19
+0.06%	node	[.] v8::internal::RegExpImpl::IrregexpExecRaw(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::IrRegExpData>, v8::internal::DirectHandle<v8::internal::String>, int, int*, int)
+0.06%	node	[.] napi_new_instance
+0.06%	node	[.] v8::internal::FactoryBase<v8::internal::Factory>::NewFixedArrayWithMap(v8::internal::DirectHandle<v8::internal::Map>, int, v8::internal::AllocationType)
+0.06%	[JIT] tid 709453	[.] Builtin:LoadGlobalICTrampoline
+0.06%	[JIT] tid 709453	[.] RegExp.> src: '^(?:\/api\/items\/([^\/]+))(?:\/$)?$' flags: 'i'
+0.06%	express-rs.linux-x64-gnu.node	[.] tokio::runtime::task::waker::clone_waker
+0.06%	node	[.] v8::internal::Factory::InitializeJSObjectFromMap(v8::internal::Tagged<v8::internal::JSObject>, v8::internal::Tagged<v8::internal::Object>, v8::internal::Tagged<v8::internal::Map>, v8::internal::NewJSObjectType)
+0.06%	libc.so.6	[.] 0x00000000001b1c31
+0.06%	node	[.] v8::internal::String::WriteUtf8(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::String>, char*, unsigned long, v8::base::Flags<v8::internal::String::Utf8EncodingFlag, int, int>, unsigned long*)
+0.06%	node	[.] v8impl::ReferenceWithFinalizer::Data()
+0.06%	[JIT] tid 709453	[.] JS:*'handle /home/joao/projects/express-rs/node_modules/router/index.js:448:19
+0.06%	express-rs.linux-x64-gnu.node	[.] express_rs::request::AbortSlot::finish
+0.06%	node	[.] v8::internal::JSProxy::GetProperty(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSProxy>, v8::internal::DirectHandle<v8::internal::Name>, v8::internal::DirectHandle<v8::internal::Union<v8::internal::Smi, v8::internal::HeapNumber, v8::internal::BigInt, v8::internal::String, v8::internal::Symbol, v8::internal::Boolean, v8::internal::Null, v8::internal::Undefined, v8::internal::JSReceiver> >, bool*)
+0.06%	express-rs.linux-x64-gnu.node	[.] core::ptr::drop_in_place<[(http::header::name::HeaderName,http::header::value::HeaderValue)]>
+0.06%	libc.so.6	[.] 0x00000000001b1c6e
+0.06%	node	[.] v8::internal::JSObject::MigrateToMap(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSObject>, v8::internal::DirectHandle<v8::internal::Map>, int)
+0.06%	node	[.] v8::internal::Factory::SizeToString(unsigned long, bool)
+0.06%	node	[.] v8::internal::Dictionary<v8::internal::NameDictionary, v8::internal::NameDictionaryShape>::NumberOfEnumerableProperties()
+0.06%	node	[.] v8::External::Value() const
+0.06%	express-rs.linux-x64-gnu.node	[.] hyper::proto::h1::io::WriteBuf<B>::can_buffer
+0.06%	libc.so.6	[.] realloc
+0.06%	node	[.] v8::internal::compiler::hash_value(v8::internal::compiler::FrameStateInfo const&)
+0.06%	express-rs.linux-x64-gnu.node	[.] bytes::bytes_mut::BytesMut::reserve_inner
+0.06%	express-rs.linux-x64-gnu.node	[.] bytes::bytes::Bytes::copy_from_slice
+0.06%	libc.so.6	[.] 0x00000000000bbefd
+0.06%	libc.so.6	[.] 0x00000000000bba50
+0.05%	libc.so.6	[.] 0x00000000000bbadc
+0.05%	libc.so.6	[.] 0x00000000001b1b1f
+0.05%	express-rs.linux-x64-gnu.node	[.] bytes::bytes::promotable_even_drop
+0.05%	node	[.] v8::internal::compiler::ConstraintBuilder::MeetConstraintsBefore(int)
+0.05%	express-rs.linux-x64-gnu.node	[.] <hyper::proto::h1::dispatch::Server<S,hyper::body::incoming::Incoming> as hyper::proto::h1::dispatch::Dispatch>::recv_msg
+0.05%	express-rs.linux-x64-gnu.node	[.] http::uri::path::PathAndQuery::from_shared
+0.05%	node	[.] v8::internal::Map::TransitionToDataProperty(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::Map>, v8::internal::DirectHandle<v8::internal::Name>, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::PropertyAttributes, v8::internal::PropertyConstness, v8::internal::StoreOrigin)
+0.05%	libc.so.6	[.] 0x00000000001b1bd9
+0.05%	node	[.] v8::internal::NativeRegExpMacroAssembler::Execute(v8::internal::Tagged<v8::internal::String>, int, unsigned char const*, unsigned char const*, int*, int, v8::internal::Isolate*, v8::internal::Tagged<v8::internal::IrRegExpData>)
+0.05%	libc.so.6	[.] 0x00000000000bba94
+0.05%	express-rs.linux-x64-gnu.node	[.] core::ptr::drop_in_place<http::header::map::Drain<http::header::value::HeaderValue>>
+0.05%	express-rs.linux-x64-gnu.node	[.] tokio::sync::watch::Receiver<T>::changed::{{closure}}
+0.05%	node	[.] v8::internal::Object::AddDataProperty(v8::internal::LookupIterator*, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::PropertyAttributes, v8::Maybe<v8::internal::ShouldThrow>, v8::internal::StoreOrigin, v8::internal::EnforceDefineSemantics)
+0.05%	node	[.] v8::internal::Runtime_JSReceiverGetPrototypeOf(int, unsigned long*, v8::internal::Isolate*)
+0.05%	node	[.] v8::internal::MacroAssembler::Move(v8::internal::Register, v8::internal::Handle<v8::internal::HeapObject>, v8::internal::RelocInfo::Mode)
+0.05%	[JIT] tid 709453	[.] Builtin:StringEqual
+0.05%	node	[.] v8::internal::Runtime_GetPropertyWithReceiver(int, unsigned long*, v8::internal::Isolate*)
+		
+		
