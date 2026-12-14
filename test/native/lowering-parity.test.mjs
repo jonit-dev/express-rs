@@ -53,6 +53,12 @@ const shapes = [
   ['setstatus', "res.set('x-a', 'b').status(201).json({ ok: true })", true],
   ['setbanned', "res.set('Content-Type', 'text/plain').json({})", false],
   ['setdup', "res.set('x-a', '1').set('x-a', '2').json({})", true], // last call wins, as in Express
+  // RX-25 Phase 2: res.type resolves at compile time; send/json then force charset=utf-8, as Express does.
+  ['typehtml', "res.type('html').json({})", true],
+  ['typefull', "res.type('Application/XML').send('<a/>')", true],
+  ['typelast', "res.status(201).type('txt').set('x-a', 'b').type('css').send('x')", true],
+  ['typeunknown', "res.type('foo').send('x')", false],
+  ['typeparams', "res.type('text/plain; charset=latin1').send('x')", false],
   ['refold', "res.json({ f: req.get('referrer'), r: req.headers.referrer })", true],
   ['badparam', 'res.json({ x: req.params.other })', false],
   ['jsonp', 'res.jsonp({ a: 1 })', false],
@@ -145,6 +151,21 @@ const forms = {
   header: [(req, res) => res.json({ c: req.get('Connection'), m: req.get('x-absent') }), true],
   headerdot: [(req, res) => res.json({ c: req.headers.connection, m: req.headers['x-absent'] }), true],
   setcookie: [(req, res) => res.json({ c: req.get('set-cookie') }), false],
+  // Every path must agree on its reply headers: Express sends a res.set header only on its own branch.
+  ifheader: [
+    (req, res) => {
+      if (req.params.id === '7') return res.set('x-a', 'b').json({ seven: true })
+      return res.json({ seven: false })
+    },
+    false,
+  ],
+  iftype: [
+    (req, res) => {
+      if (req.params.id === '7') return res.type('txt').send('seven')
+      return res.send('other')
+    },
+    false,
+  ],
   ifstatus: [
     (req, res) => {
       if (req.params.id === '7') return res.status(404).json({ found: false })
@@ -709,5 +730,49 @@ test('AC-1 known limit: a Math.random mock installed after listen() is not obser
   } finally {
     Math.random = real
     await s.close()
+  }
+})
+
+// RX-25 review findings (2026-12-13). The JSON-route fast path runs the handler on a `res` stand-in that has only
+// status and json, so a res.set or res.type chain must stay off it; Express answers these with 200.
+test('a res.set or res.type chain on a closure handler answers like Express', async () => {
+  let hits = 0
+  const s = await servers((app) => {
+    app.get('/t/:id', (req, res) => res.type('html').json({ n: ++hits }))
+    app.get('/s/:id', (req, res) => res.set('x-a', 'b').json({ n: ++hits }))
+    // Lowering rejects a framing header, and the fast path then sent nothing at all (ROADMAP open framework item).
+    app.get('/te/:id', (req, res) => res.set('transfer-encoding', 'chunked').json({ a: 1 }))
+  })
+  try {
+    for (const path of ['/t/1', '/s/1', '/te/1']) {
+      const [a, b] = await Promise.all([call(s.rs.base, 'GET', path), call(s.ex.base, 'GET', path)])
+      assert.equal(a.status, b.status, path)
+      assert.equal(a.headers['content-type'], b.headers['content-type'], path)
+      assert.equal(a.headers['x-a'], b.headers['x-a'], path)
+      assert.equal(a.headers['transfer-encoding'], b.headers['transfer-encoding'], path)
+    }
+    const [a, b] = await Promise.all([call(s.rs.base, 'GET', '/te/1'), call(s.ex.base, 'GET', '/te/1')])
+    assert.equal(a.body, b.body)
+  } finally {
+    await s.close()
+  }
+})
+
+test('an edited mime-types table keeps res.type routes in V8', { skip: isExpress }, async () => {
+  const mime = require(require.resolve('mime-types', { paths: [require.resolve('express/lib/response')] }))
+  const previous = mime.types.js
+  mime.types.js = 'application/javascript'
+  try {
+    const s = await servers((app) => app.get('/m/:id', (req, res) => res.type('js').send('x')))
+    try {
+      const before = native.loweredCount()
+      const r = await call(s.rs.base, 'GET', '/m/1')
+      assert.equal(native.loweredCount(), before)
+      assert.equal(r.headers['content-type'], 'application/javascript; charset=utf-8')
+    } finally {
+      await s.close()
+    }
+  } finally {
+    mime.types.js = previous
   }
 })

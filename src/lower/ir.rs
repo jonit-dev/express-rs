@@ -1,7 +1,7 @@
 //! The flat IR a lowered handler runs as (RX-25). One `Program` per route, built once at `listen()`
 //! and executed per request by `vm::run`. The ops form a postfix stack program: no jumps in tier 1.
 
-use hyper::header::HeaderName;
+use hyper::header::{HeaderName, HeaderValue};
 
 /// A JS value the VM can hold. Anything else makes the analyzer reject the handler or the VM deopt.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,4 +92,7 @@ pub struct Program {
   /// writer computes (`content-type`, `content-length`, `etag`, `x-powered-by`) are rejected at compile time,
   /// so nothing here can fight them.
   pub headers: Vec<(Box<str>, Box<str>)>,
+  /// The `content-type` a `res.type('<literal>')` resolves to, computed at compile time. `None` keeps the
+  /// writer's default for the reply kind.
+  pub content_type: Option<HeaderValue>,
 }

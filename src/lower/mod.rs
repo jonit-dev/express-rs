@@ -293,7 +293,7 @@ impl Lowered {
       Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
       None => LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed),
     };
-    Some(self.respond(&self.routes[idx].program.headers, reply?, powered_by))
+    Some(self.respond(&self.routes[idx].program, reply?, powered_by))
   }
 
   /// Answers a handler that reads `req.body`, after the JSON parser buffered the body. A body the parser rejects,
@@ -316,7 +316,7 @@ impl Lowered {
       Some(_) => LOWERED_HITS.fetch_add(1, Ordering::Relaxed),
       None => LOWERED_DEOPTS.fetch_add(1, Ordering::Relaxed),
     };
-    Some(self.respond(&self.routes[idx].program.headers, reply?, powered_by))
+    Some(self.respond(&self.routes[idx].program, reply?, powered_by))
   }
 
   fn run(
@@ -354,14 +354,14 @@ impl Lowered {
 
   fn respond(
     &self,
-    headers: &[(Box<str>, Box<str>)],
+    program: &Program,
     (status, json, body): (u16, bool, Vec<u8>),
     powered_by: bool,
   ) -> Response<Full<Bytes>> {
     let mut res = Response::new(Full::new(Bytes::new()));
     *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
     let h = res.headers_mut();
-    for (name, value) in headers {
+    for (name, value) in &program.headers {
       if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) {
         h.insert(name, value);
       }
@@ -369,14 +369,12 @@ impl Lowered {
     if powered_by {
       h.insert("x-powered-by", HeaderValue::from_static("Express"));
     }
-    h.insert(
-      header::CONTENT_TYPE,
-      HeaderValue::from_static(if json {
-        "application/json; charset=utf-8"
-      } else {
-        "text/html; charset=utf-8"
-      }),
-    );
+    let content_type = match &program.content_type {
+      Some(t) => t.clone(),
+      None if json => HeaderValue::from_static("application/json; charset=utf-8"),
+      None => HeaderValue::from_static("text/html; charset=utf-8"),
+    };
+    h.insert(header::CONTENT_TYPE, content_type);
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
     if let Some(tag) = self.etag.and_then(|e| etag(&body, e)) {
       if let Ok(v) = HeaderValue::from_str(&tag) {

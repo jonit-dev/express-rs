@@ -87,8 +87,7 @@ struct Compiler<'r> {
   locals: Vec<String>,
   ops: Vec<Op>,
   /// The reply, once the final `res.json` / `res.send` call is compiled.
-  reply: Option<(u16, bool)>,
-  headers: Vec<(Box<str>, Box<str>)>,
+  reply: Option<Reply>,
   /// Set when a `req.body` read compiles: the reply needs the buffered body, so it cannot answer early.
   needs_body: bool,
   /// A JSON body parser runs before this handler, so `req.body` reads are sound.
@@ -106,14 +105,13 @@ impl<'r> Compiler<'r> {
       locals: Vec::new(),
       ops: Vec::new(),
       reply: None,
-      headers: Vec::new(),
       needs_body: false,
       body: false,
     }
   }
 
   fn finish(mut self) -> Res<Program> {
-    let (status, json) = self.reply.ok_or("no res.json or res.send reply")?;
+    let (status, json, headers, content_type) = self.reply.take().ok_or("no res.json or res.send reply")?;
     // A reply ends its path: the value is on the stack and the rest of the program is skipped. The target is
     // only known once every branch is compiled, so the sentinel is patched here.
     let end = self.ops.len() as u32;
@@ -129,7 +127,8 @@ impl<'r> Compiler<'r> {
       json,
       needs_body: self.needs_body,
       after_body: false,
-      headers: self.headers,
+      headers,
+      content_type,
     })
   }
 
@@ -263,25 +262,29 @@ impl<'r> Compiler<'r> {
       "send" => false,
       _ => return Err("reply is not res.json or res.send"),
     };
-    let (base, status, setters) = reply_chain(object)?;
+    let (base, status, setters, mime) = reply_chain(object)?;
     if !self.is_ident(base, &self.res) {
       return Err("reply is not on res");
     }
     let status = status.unwrap_or(200);
     // Collected from the reply inward, so replay them in call order: the last `res.set` on a name wins.
-    for (name, value) in setters.into_iter().rev() {
-      self.add_header(name, value)?;
-    }
+    let headers = setters
+      .into_iter()
+      .rev()
+      .map(|(n, v)| reply_header(n, v))
+      .collect::<Res<Vec<_>>>()?;
+    let reply = (status, json, headers, mime);
     let [arg] = &call.arguments[..] else {
       return Err("reply takes one argument");
     };
     self.expr(arg_expression(arg)?)?;
     // Leave the path here: a later statement belongs to the paths that did not reply.
     self.ops.push(Op::Jump(END));
-    // One `Program` carries one reply shape, so every path has to agree on status and kind.
-    match self.reply {
-      Some(previous) if previous != (status, json) => return Err("replies differ in status or kind"),
-      _ => self.reply = Some((status, json)),
+    // One `Program` carries one reply shape, so every path has to agree on status, kind and headers: Express sends
+    // a `res.set` header only on the path that called it.
+    match &self.reply {
+      Some(previous) if *previous != reply => return Err("replies differ in status, kind or headers"),
+      _ => self.reply = Some(reply),
     }
     Ok(())
   }
@@ -311,35 +314,67 @@ impl<'r> Compiler<'r> {
     });
     Ok(())
   }
+}
 
-  fn add_header(&mut self, name: &str, value: &str) -> Res {
-    let lower = name.to_ascii_lowercase();
-    // The reply writer computes these four, and `res.set` on them also has mime/charset rules the IR does not
-    // model. The rest are framing and hop-by-hop names hyper owns: a `transfer-encoding` next to the computed
-    // `content-length` leaves the reply unframed, and the connection would send no bytes at all.
-    if matches!(
-      lower.as_str(),
-      "content-type"
-        | "content-length"
-        | "etag"
-        | "x-powered-by"
-        | "transfer-encoding"
-        | "connection"
-        | "keep-alive"
-        | "upgrade"
-        | "te"
-        | "trailer"
-    ) {
-      return Err("reply header is owned by the framework");
-    }
-    HeaderName::from_bytes(lower.as_bytes()).map_err(|_| "header name is not valid")?;
-    if HeaderValue::from_str(value).is_err() {
-      return Err("header value is not valid");
-    }
-    self.headers.push((lower.into(), value.into()));
-    Ok(())
+/// One `res.set('<name>', '<value>')` pair, lower-cased, unless the reply writer owns the name.
+fn reply_header(name: &str, value: &str) -> Res<(Box<str>, Box<str>)> {
+  let lower = name.to_ascii_lowercase();
+  // The reply writer computes these four, and `res.set` on them also has mime/charset rules the IR does not
+  // model. The rest are framing and hop-by-hop names hyper owns: a `transfer-encoding` next to the computed
+  // `content-length` leaves the reply unframed, and the connection would send no bytes at all.
+  if matches!(
+    lower.as_str(),
+    "content-type"
+      | "content-length"
+      | "etag"
+      | "x-powered-by"
+      | "transfer-encoding"
+      | "connection"
+      | "keep-alive"
+      | "upgrade"
+      | "te"
+      | "trailer"
+  ) {
+    return Err("reply header is owned by the framework");
   }
+  HeaderName::from_bytes(lower.as_bytes()).map_err(|_| "header name is not valid")?;
+  if HeaderValue::from_str(value).is_err() {
+    return Err("header value is not valid");
+  }
+  Ok((lower.into(), value.into()))
+}
 
+/// The `content-type` Express sends for `res.type('<literal>')` before `res.json`/`res.send`. `res.type` maps a
+/// bare extension through `mime-types`, and sending a string body rewrites the charset to `utf-8` through
+/// `content-type`'s parse/format, which lower-cases the type. So every bare `type/subtype` ends as
+/// `<lowercase>; charset=utf-8`. Parameters, and extensions outside this table, stay in V8. `lib/lower.js`
+/// (`MIME_TABLE`) turns lowering off at `listen()` when `mime-types` no longer gives these answers.
+fn content_type(literal: &str) -> Res<HeaderValue> {
+  let token = |s: &str| {
+    !s.is_empty()
+      && s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+.^_`|~-".contains(&b))
+  };
+  let mime = match literal.split_once('/') {
+    Some((kind, sub)) if token(kind) && token(sub) => literal.to_ascii_lowercase(),
+    Some(_) => return Err("res.type is not a bare type/subtype"),
+    None => match literal {
+      "json" => "application/json",
+      "html" | "htm" => "text/html",
+      "txt" | "text" => "text/plain",
+      "xml" => "application/xml",
+      "js" => "text/javascript",
+      "css" => "text/css",
+      "csv" => "text/csv",
+      _ => return Err("res.type extension is not in the lowering table"),
+    }
+    .to_owned(),
+  };
+  HeaderValue::from_str(&format!("{mime}; charset=utf-8")).map_err(|_| "res.type is not a header value")
+}
+
+impl Compiler<'_> {
   fn is_ident(&self, e: &Expression, name: &str) -> bool {
     matches!(e, Expression::Identifier(i) if i.name == name)
   }
@@ -537,14 +572,23 @@ impl<'r> Compiler<'r> {
   }
 }
 
-/// `res`, the status if the chain set one, and the headers it collected.
-type Chain<'a, 'e> = (&'e Expression<'a>, Option<u16>, Vec<(&'a str, &'a str)>);
+/// The reply shape every path must agree on: status, `json` or `send`, `res.set` headers, `res.type` content type.
+type Reply = (u16, bool, Vec<(Box<str>, Box<str>)>, Option<HeaderValue>);
+
+/// `res`, the status if the chain set one, the headers it collected, and the content type of the last `res.type`.
+type Chain<'a, 'e> = (
+  &'e Expression<'a>,
+  Option<u16>,
+  Vec<(&'a str, &'a str)>,
+  Option<HeaderValue>,
+);
 
 /// Walks the chain in front of a reply — `res.status(201).set('a', 'b')` in either order — and returns the
 /// leftmost expression (which must be `res`), the status if one was set, and the headers it collected.
 pub(super) fn reply_chain<'a, 'e>(object: &'e Expression<'a>) -> Res<Chain<'a, 'e>> {
   let mut setters = Vec::new();
   let mut status = None;
+  let mut mime = None;
   let mut current: &'e Expression<'a> = object;
   while let Expression::CallExpression(call) = current {
     let Some((inner, method)) = static_member(&call.callee) else {
@@ -563,6 +607,18 @@ pub(super) fn reply_chain<'a, 'e>(object: &'e Expression<'a>) -> Res<Chain<'a, '
         }
         setters.push((name.value.as_str(), value.value.as_str()));
       }
+      "type" => {
+        let [Argument::StringLiteral(t)] = &call.arguments[..] else {
+          return Err("res.type takes one string literal");
+        };
+        if t.lone_surrogates {
+          return Err("lone surrogate");
+        }
+        // Every call must resolve, not only the one that wins: an earlier invalid literal throws in Express.
+        let value = content_type(t.value.as_str())?;
+        // Walked from the reply inward, so the first one seen is the last call, which wins.
+        mime = mime.or(Some(value));
+      }
       "status" if status.is_none() => {
         let [Argument::NumericLiteral(n)] = &call.arguments[..] else {
           return Err("status is not a number literal");
@@ -573,7 +629,7 @@ pub(super) fn reply_chain<'a, 'e>(object: &'e Expression<'a>) -> Res<Chain<'a, '
     }
     current = inner;
   }
-  Ok((current, status, setters))
+  Ok((current, status, setters, mime))
 }
 
 /// Properties every JS object answers through its prototype: `req.body.constructor` is a function in Express,
@@ -673,6 +729,49 @@ mod tests {
     ] {
       assert!(lower(bad, &[]).is_err(), "{bad}");
     }
+  }
+
+  #[test]
+  fn res_type_resolves_at_compile_time() {
+    for (src, want) in [
+      ("(req, res) => res.type('html').json({})", "text/html; charset=utf-8"),
+      (
+        "(req, res) => res.type('Application/XML').send('x')",
+        "application/xml; charset=utf-8",
+      ),
+      (
+        "(req, res) => res.status(201).type('txt').type('css').send('x')",
+        "text/css; charset=utf-8",
+      ),
+    ] {
+      let program = lower(src, &[]).expect(src);
+      assert_eq!(
+        program.content_type.as_ref().and_then(|v| v.to_str().ok()),
+        Some(want),
+        "{src}"
+      );
+    }
+    for bad in [
+      "(req, res) => res.type('foo').send('x')",
+      "(req, res) => res.type('text/plain; charset=latin1').send('x')",
+      "(req, res) => res.type('a b/c').send('x')",
+      "(req, res) => res.type(name).send('x')",
+      "(req, res) => res.type('a\\n/b').type('css').send('x')",
+    ] {
+      assert!(lower(bad, &[]).is_err(), "{bad}");
+    }
+  }
+
+  #[test]
+  fn every_path_agrees_on_reply_headers() {
+    for bad in [
+      "(req, res) => { if (req.params.id === '7') return res.set('x-a', 'b').json({}); return res.json({}) }",
+      "(req, res) => { if (req.params.id === '7') return res.type('txt').send('a'); return res.send('b') }",
+    ] {
+      assert!(lower(bad, &["id"]).is_err(), "{bad}");
+    }
+    let same = "(req, res) => { if (req.params.id === '7') return res.set('x-a', 'b').json({}); return res.set('x-a', 'b').json({}) }";
+    assert!(lower(same, &["id"]).is_ok());
   }
 
   #[test]

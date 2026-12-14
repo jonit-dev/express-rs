@@ -1,6 +1,6 @@
 # PRD-RX-25 — Selective Route Lowering: Oxc Analyzer & Native Rust IR (Tier 0b)
 
-**Status:** IN PROGRESS (Phase 1 merged, review PROCEED in `.afk/review-rx25-final2.txt`; Phase 2 in progress: `if`/`else` over strict comparisons plus request and reply headers landed 2026-12-13 (gate PROCEED); `req.body` and `res.type` still open)
+**Status:** IN PROGRESS (Phase 1 merged, review PROCEED in `.afk/review-rx25-final2.txt`; Phase 2 done 2026-12-13: `if`/`else`, request and reply headers, `req.body` fields and `res.type` landed; Phase 3 next)
 **Priority:** P3 — Wave 7 post-launch epic ([EPIC-beat-go-js-routes](EPIC-beat-go-js-routes.md)); targets beating Go `net/http` CPU-per-request on simple-to-medium JS routes without touching user code. Does not block Waves 1–6 or RX-05.
 **Complexity:** 9 (HIGH) — 6–10 files (+2), new compiler/IR module (+2), JS-semantics soundness and pre-commit `DEOPT` state across Rust and V8 (+2), new pinned crates (`oxc_parser`, `serde_json` or `sonic-rs`) (+1), Go `net/http` benchmark across a build boundary (+1), Express compat regression risk (+1); risk override: semantic-correctness boundary, because a miscompiled route silently serves wrong HTTP responses.
 **Owner:** Agent
@@ -101,13 +101,33 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
 - [ ] Analyzer compiles safe subset and bails out cleanly on closures and unsupported constructs. proof: `cargo test --lib && node --test test/native/lowering-parity.test.mjs` — covers AC-1 (bailout slice).
 
 #### Phase 2: Flat IR executor, Rust JSON body & pre-commit `DEOPT`
-**Status:** IN PROGRESS (2026-12-13: control flow and request/reply headers landed, gate PROCEED; `req.body` and `res.type` open)
+**Status:** DONE 2026-12-13 (control flow, request/reply headers, `req.body` fields, `res.type`; every path agrees on its reply headers)
 **Files:** `src/lower/ir.rs`, `src/lower/vm.rs`, `src/server.rs`, `src/request.rs`, `test/native/lowering-deopt.test.mjs`, `test/native/lowering-parity.test.mjs`
 **Implementation:** Red tests for parity + `DEOPT` first, then implement `Vec<Op>` execution on Tokio, Rust JSON field lookup, ETag/header parity, and pre-commit `DEOPT` handoff to V8; run full Express compat suite.
 - [x] Control flow: `if`/`else` (with and without `else`), strict comparisons, and a reply on every path, with a jump-based flat IR and a reply sentinel patched at `finish()`. A path that reaches the end without a value deopts to V8, so a branch the analyzer cannot prove is slow, never wrong. Every path must agree on the reply's status and `json`/`send` kind, because the shape lives on `Program`. Ordering comparisons are numbers-only: JS compares strings by UTF-16 code unit and Rust by UTF-8 byte, so a string operand deopts. Evidence 2026-12-13: `lowers_if_else_over_comparisons` and `lowers_if_without_else` in `src/lower/analyzer.rs`; five new integration shapes (`ifelse`, `ifnoelse`, `ifnum`, `ifsend`, and `ifstatus`, which must stay in V8 because its branches disagree on status) and three deopt cases in `test/native/lowering-deopt.test.mjs`; `node --test test/native/lowering-parity.test.mjs test/native/lowering-deopt.test.mjs` passes 51 of 51 (the parity matrix now includes the id `7`, so every `=== '7'` shape takes both branches against real Express), `rejects_branch_shapes_it_cannot_keep` covers the three new rejections, and compat is 1261/1261. The integration suites ran against a `build:debug` `.node`; Phase 3's Go comparison needs a release rebuild.
 - [x] Request headers: `req.get('<literal>')` and `req.headers.<name>` / `req.headers['<name>']`, read lazily from the request head (a route that reads none causes no lookup). Case-insensitive like Node's lowercased map, `undefined` when absent, and a deopt when the request repeats the header or its value is not ASCII (`set-cookie` is rejected outright: Node hands it over as an array). `referer`/`referrer` fold only on the `req.get` path, as Express does — see the header rules below. Evidence 2026-12-13: `reads_request_headers` in `src/lower/analyzer.rs`; the existing `header` shape flipped from "stays in V8" to lowered, plus `header`, `headerdot` and `setcookie` forms in `test/native/lowering-parity.test.mjs`; lowering suites 51 of 51.
 - [x] Reply headers: `res.set('<name>', '<value>')` chained anywhere before the reply (`res.set(...).status(201).json(...)`, `res.status(201).set(...)`, in any order), recorded on `Program` and written before the computed ones. Names the reply writer owns reject the handler — the four computed ones and the framing/hop-by-hop set; see the header rules below for why. Evidence 2026-12-13: `reply_headers_ride_the_program` in `src/lower/analyzer.rs`; `setheader`, `setstatus` (status and setters in either order) and `setdup` (last call wins) lowered, `setbanned` and `setframing` still in V8; lowering suites 57 of 57, compat 1261/1261, `npm run check` exit 0.
-- [ ] `req.body` over the native `express.json()` layer, and `res.type` (needs the `mime.contentType` table). proof: the same two suites plus `node scripts/compat-report.mjs`.
+- [x] `req.body` over the native `express.json()` layer (evidence in the `req.body.<name>` item below), and `res.type`. `res.type('<literal>')` resolves at compile time to the header Express ends up sending: a bare `type/subtype` (RFC token characters, no parameters) or an extension from a small table (`json`, `html`/`htm`, `txt`/`text`, `xml`, `js`, `css`, `csv`, each checked against `mime-types@3.0.2`), then `; charset=utf-8`, because `res.send` of a string rewrites the charset through `content-type`'s parse/format, which also lower-cases the type. Any other literal stays in V8, so the full `mime-db` table is not needed. The last `res.type` in a chain wins. Evidence 2026-12-13: `res_type_resolves_at_compile_time` in `src/lower/analyzer.rs`; `typehtml`, `typefull` (`Application/XML`) and `typelast` lowered, `typeunknown` and `typeparams` in V8, in `test/native/lowering-parity.test.mjs`; lowering suites 60 of 60, compat 1261/1261, `npm run check` exit 0.
+- [x] Gap found while adding `res.type` (present since the reply-headers item): `res.set` headers were collected into one list for the whole program, so `if (…) return res.set('x-a', 'b').json(…); return res.json(…)` lowered and sent `x-a` on both paths, where Express sends it on one. Each reply now carries its own headers and content type, and every path must agree on them as it already did on status and kind; a disagreeing handler stays in V8. Evidence: `every_path_agrees_on_reply_headers` (Rust) and the `ifheader`/`iftype` forms in `test/native/lowering-parity.test.mjs`.
+
+  Gate follow-ups applied (Opus 5.5 xhigh reject, 2026-12-13, all three reproduced by the reviewer on both lanes):
+  1. Every `res.type` literal in a chain must resolve, not only the winning one: `res.type('a\n/b').type('css')` is
+     a 500 in Express (`ERR_INVALID_CHAR`) and lowered to a 200. Each literal now goes through `content_type`.
+  2. The JSON-route fast path (`src/lower/analyzer/json.rs`) accepted `res.set` chains since the reply-headers item
+     and `res.type` chains with this one, but its `JsonReply` stand-in has only `status` and `json`: a closure
+     handler such as `res.type('html').json({ n: ++hits })` answered 500 where Express answers 200. It now accepts
+     only a bare `res.status` chain. This was also the cause of the ROADMAP's open framework item:
+     `res.set('transfer-encoding', 'chunked').json({})` is rejected by lowering, took the fast path and sent no
+     valid reply; it now matches Express byte for byte on both lanes, with keep-alive and `connection: close`.
+  3. The extension table is fixed at compile time, so an edited `mime-types` entry (`types.js =
+     'application/javascript'`) answered with the old type. `lib/lower.js` now checks at `listen()` that Express's
+     `mime-types` instance keeps its `contentType` function and the table's answers (`MIME_TABLE`), or lowering
+     stays off, like the existing `JSON.stringify` and `Date.now` guards.
+  Evidence: red then green for each — `res_type_resolves_at_compile_time` (new rejection), and the two new tests at
+  the end of `test/native/lowering-parity.test.mjs` (each fails with its fix removed); lowering suites 62 of 62 on
+  express-rs and 48 of 48 with `TARGET=express`, compat 1261/1261. Not changed: header order still differs
+  (`res.set` headers come before `x-powered-by` and `content-type`); the parity test compares headers by name, and
+  this predates `res.type`.
 
 - [x] `express.json()` no longer blocks lowering. The native body layer is tagged in the layer spec
   (`body: true`) and treated as transparent for routing, but every later route is marked `after_body`: it only
@@ -159,8 +179,8 @@ Before `listen()`, a fake `Date.now`, `Math.random` or `JSON.stringify` (also on
 - Request header values must be ASCII: Node decodes header bytes as latin1, so a valid multi-byte UTF-8 value would answer differently. A repeated header also deopts.
 - `referer`/`referrer` folding happens only on the `req.get` path, and only the primary is skipped when empty (Express: `headers.referrer || headers.referer`).
 
-**Follow-up found while gating (pre-existing, not caused by lowering):** the V8 path also sends nothing for `res.set('transfer-encoding', 'chunked')` — probe against HEAD: `ECONNRESET` where Express answers `200` chunked, because the reply writer emits `content-length` beside it. Tracked in `docs/PRDs/ROADMAP.md` as an open framework item; the lowered path is unaffected now that the name is rejected.
-- [ ] Differential parity, zero V8 calls, pre-commit `DEOPT`, and `1259/1261` compat pass. proof: `node --test test/native/lowering-parity.test.mjs test/native/lowering-deopt.test.mjs && node scripts/compat-report.mjs` — covers AC-1, AC-2, AC-3.
+**Follow-up found while gating (pre-existing, not caused by lowering):** the V8 path also sends nothing for `res.set('transfer-encoding', 'chunked')` — probe against HEAD: `ECONNRESET` where Express answers `200` chunked, because the reply writer emits `content-length` beside it. Closed 2026-12-13 by gate follow-up 2 above: the handler took the JSON-route fast path, not the plain V8 path.
+- [x] Differential parity, zero V8 calls, pre-commit `DEOPT`, and `1259/1261` compat pass. proof: `node --test test/native/lowering-parity.test.mjs test/native/lowering-deopt.test.mjs && node scripts/compat-report.mjs` — covers AC-1, AC-2, AC-3. Evidence 2026-12-13: 60 of 60 against real express@5, compat 1261/1261 (debug build).
 
 #### Phase 3: Go `net/http` benchmark & RX-26 go/no-go profile
 **Status:** NOT STARTED

@@ -77,18 +77,17 @@ work that stays in order is measurement, not code:
   need the same measurement environment plus a launch decision; they are
   not code-blocked.
 
-**RX-25 Phase 2 · 2026-12-13 (in progress).** Control flow is in: `if`/`else` (with and
+**RX-25 Phase 2 · 2026-12-13 (done).** Control flow is in: `if`/`else` (with and
 without `else`), strict comparisons and a reply on every path, compiled to a jump IR; a
 path that reaches the end without a value deopts to V8, and every path must agree on the
 reply's status and kind, and request headers (`req.get`, `req.headers.x`) are readable.
 Reply headers (`res.set`) land too, and `express.json()` no longer blocks lowering: the native body layer is
 transparent for routing, and a route after it answers only requests that certainly carry no body (a body stays
-with V8, which owns body-parser's 400/413). `res.type` and reading `req.body` are the rest of Phase 2.
+with V8, which owns body-parser's 400/413). `req.body` fields and `res.type` closed Phase 2; every path must also agree on its reply headers. Phase 3 (Go baseline, RX-26 go/no-go) is next.
 
-Open framework item found while gating RX-25 (not a lowering bug): a handler that sets
-`transfer-encoding` itself sends no reply at all — the reply writer emits `content-length` beside it, so the
-response is never framed (Express answers `200` chunked). Reproduce with
-`app.get('/x', (req, res) => res.set('transfer-encoding', 'chunked').json({}))` on express-rs and on Express.
+Framework item found while gating RX-25, closed 2026-12-13: a handler that set `transfer-encoding` itself sent no
+valid reply. The cause was the JSON-route fast path taking `res.set` chains its `res` stand-in cannot run; see the RX-25
+Phase 2 gate follow-ups.
 
 **RX-24 · 2026-12-13.** Closed. The `MODE=ws` harness and `bench/go-ws`
 (`gorilla/websocket`, pinned) held 100,000 idle WebSockets on both targets for
