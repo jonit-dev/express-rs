@@ -1,6 +1,8 @@
 //! `compression()` in Rust: the same decisions as the npm `compression` 1.8 package, on the
 //! full response body (the shim buffers JS responses until `res.end`).
-use std::{collections::HashMap, io::Write};
+use std::{cell::RefCell, collections::HashMap, io::Write};
+
+use flate2::{Compress, Compression, Crc, FlushCompress, Status};
 
 use http_body_util::Full;
 use hyper::{
@@ -220,7 +222,89 @@ impl StreamEncoder {
   }
 }
 
+// A whole-body gzip/deflate reply goes through one zlib stream per thread: building a fresh
+// stream per reply allocates and zeroes ~192 KiB of window/prev/hash state (14.1% of api's CPU
+// in the 2026-12-14 profile), while reset() reuses it and keeps the same bytes.
+// ponytail: one stream per (thread, encoding); a per-core pool only matters with many blocking workers.
+thread_local! {
+  static ENCODERS: RefCell<Encoders> = RefCell::new(Encoders::new());
+}
+
+const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+
+struct Encoders {
+  gzip: Compress,
+  deflate: Compress,
+  crc: Crc,
+  out: Vec<u8>,
+}
+
+impl Encoders {
+  fn new() -> Self {
+    let level = Compression::default();
+    Self {
+      gzip: Compress::new(level, false),
+      deflate: Compress::new(level, true),
+      crc: Crc::new(),
+      out: Vec::new(),
+    }
+  }
+
+  fn encode(&mut self, enc: Encoding, bytes: &[u8]) -> Option<Bytes> {
+    let Self {
+      gzip,
+      deflate,
+      crc,
+      out,
+    } = self;
+    out.clear();
+    out.reserve(bytes.len() / 2 + 64 + GZIP_HEADER.len() + 8);
+    if enc == Encoding::Gzip {
+      out.extend_from_slice(&GZIP_HEADER);
+    }
+    let comp = if enc == Encoding::Gzip { gzip } else { deflate };
+    let mut consumed = 0usize;
+    let mut finished = false;
+    for _ in 0..64 {
+      match comp.compress_vec(&bytes[consumed..], out, FlushCompress::Finish) {
+        Ok(Status::StreamEnd) => {
+          finished = true;
+          break;
+        }
+        Ok(_) => {
+          consumed = (comp.total_in() as usize).min(bytes.len());
+          let free = out.capacity() - out.len();
+          out.reserve(free.max(bytes.len() - consumed).max(1024));
+        }
+        Err(_) => break,
+      }
+    }
+    let result = if finished {
+      if enc == Encoding::Gzip {
+        crc.reset();
+        crc.update(bytes);
+        out.extend_from_slice(&crc.sum().to_le_bytes());
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+      }
+      Some(Bytes::copy_from_slice(out))
+    } else {
+      None
+    };
+    comp.reset();
+    result
+  }
+}
+
 pub fn encode(enc: Encoding, bytes: &[u8]) -> Bytes {
+  if enc != Encoding::Br {
+    if let Ok(Some(out)) = ENCODERS.try_with(|cell| cell.try_borrow_mut().ok()?.encode(enc, bytes)) {
+      return out;
+    }
+  }
+  encode_one_shot(enc, bytes)
+}
+
+fn encode_one_shot(enc: Encoding, bytes: &[u8]) -> Bytes {
   let cap = bytes.len() / 2 + 64;
   let out = match enc {
     Encoding::Br => {
@@ -424,6 +508,34 @@ mod tests {
     assert_eq!(negotiate("gzip;q=0, *;q=0.1"), Br);
     assert_eq!(negotiate("gzip;q=0, br;q=0, deflate;q=0"), Identity);
     assert_eq!(negotiate("identity;q=0"), Identity);
+  }
+
+  #[test]
+  fn reused_gzip_and_deflate_match_a_fresh_encoder_and_round_trip() {
+    use flate2::read::{GzDecoder, ZlibDecoder};
+    use std::io::Read;
+    let small = br#"{"id":"7","items":[1,2,3]}"#.to_vec();
+    // 300 KiB of incompressible bytes forces the reused buffer to grow mid-stream.
+    let big: Vec<u8> = (0..300_000u32)
+      .map(|i| (i.wrapping_mul(2654435761) >> 16) as u8)
+      .collect();
+    for enc in [super::Encoding::Gzip, super::Encoding::Deflate] {
+      for body in [&small, &big, &small] {
+        let got = super::encode(enc, body);
+        assert_eq!(
+          got,
+          super::encode_one_shot(enc, body),
+          "{enc:?} differs from a fresh encoder"
+        );
+        let mut plain = Vec::new();
+        let read = match enc {
+          super::Encoding::Gzip => GzDecoder::new(&got[..]).read_to_end(&mut plain),
+          _ => ZlibDecoder::new(&got[..]).read_to_end(&mut plain),
+        };
+        read.unwrap();
+        assert_eq!(&plain, body, "{enc:?} round trip");
+      }
+    }
   }
 
   #[test]
