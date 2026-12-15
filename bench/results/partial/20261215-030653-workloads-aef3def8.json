@@ -1,0 +1,58 @@
+{
+  "suite": "workloads",
+  "date": "2026-12-15",
+  "recordedAt": "2026-12-15T03:06:53.845Z",
+  "commit": "aef3def8",
+  "dirty": false,
+  "cpu": "13th Gen Intel(R) Core(TM) i7-1360P",
+  "threads": 16,
+  "load": 9.6,
+  "node": "v24.22.1",
+  "source": "bench/workloads.sh",
+  "oha": {
+    "connections": 100,
+    "durationSec": 10,
+    "runs": 3,
+    "flags": "-c 100 -z 10s -w",
+    "aggregate": "median"
+  },
+  "lane": "auto",
+  "workloads": [
+    {
+      "key": "api",
+      "name": "api",
+      "express": {
+        "rps": 19946.02786890327,
+        "p99Ms": 9.229165,
+        "rssMb": 254.4140625,
+        "errors": 0,
+        "cpuUsPerReq": 98.70777987664033
+      },
+      "expressRs": {
+        "rps": 90281.46075931496,
+        "p99Ms": 1.905506,
+        "rssMb": 89.484375,
+        "errors": 0,
+        "cpuUsPerReq": 58.63732438420291
+      },
+      "fulmine": {
+        "rps": 33183.555578044296,
+        "p99Ms": 3.295572,
+        "rssMb": 148.2109375,
+        "errors": 0,
+        "cpuUsPerReq": 30.18199562632159
+      },
+      "go": {
+        "rps": 72536.74862363882,
+        "p99Ms": 10.21705,
+        "rssMb": 63.18359375,
+        "errors": 0,
+        "cpuUsPerReq": 192.148139572704
+      },
+      "vsExpress": 4.526287707642668,
+      "vsFulmine": 2.72066869226784,
+      "vsGo": 1.2446306523572708,
+      "pass": true
+    }
+  ]
+}

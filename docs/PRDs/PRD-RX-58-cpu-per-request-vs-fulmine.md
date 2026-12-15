@@ -135,6 +135,17 @@ because Phase 2 made no lane or engine change.
 - 2026-12-14 (agent): exact per-thread CPU split recorded under Phase 2 (no sampling, `/proc/<pid>/task/*/stat`): the
   Tokio lane's waste is its worker threads (12.74 of 16.43 µs per request at 4 cores; 8.15 of 11.60 at 1 core), not the
   V8 thread (3.4-3.7). Closing AC-4 needs an engine cut in `src/`, which this goal forbids; left for a follow-up PRD.
+- 2026-12-15 (agent): Fix next order after the 2026-12-14 baseline (dashboard): 1. realistic-stack (0.49x CPU
+  efficiency), 2. api (0.37x), 3. equal-core realistic-stack (0.76x), 4. json-post@4c (0.62x), 5. dynamic-gzip (0.80x).
+  No dashboard gate failure: zero errors, compat 1261/1261, no row below Express RPS. The rows look "worse" than the
+  2026-12-11 view because the primary metric changed to CPU per request against a 2x target (RX-58 AC-1) and the
+  baseline moved from the Ryzen desktop to the i7 laptop; RPS vs fulmine did not regress (hello 0.93x -> 1.53x,
+  api 1.95x -> 2.36x, json-post@1c 0.50x -> 1.72x; routes-1000 1.15x -> 0.93x and json-post@4c 1.84x -> 1.67x).
+- 2026-12-15 (agent): `src/native/compress.rs encode` now reuses one `flate2::Compress` per (thread, encoding) for
+  whole-body gzip/deflate instead of building a fresh `GzEncoder` per reply (the 14.1% state-zeroing cost of the
+  Phase 3 api profile); output bytes are unchanged (unit test). Partial row runs go under `bench/results/partial/` so
+  the dashboard's latest-run view keeps the full baseline. First gate rerun hung in `ws-native.test.mjs` because the
+  shell defaulted to Node 22; on Node 24 `npm run check` is green (75 Rust tests, 547/185/366 Node tests, fail 0).
 
 ## Execution Phases
 
@@ -274,3 +285,27 @@ Reading: no single hot spot — 22.4% `JSON.stringify`, 21.9% the stock JS middl
 ee-first), 15.8% V8 runtime helpers for that JS, 9.7% transport + engine, 3.4% napi. About 10% is our Rust engine and
 transport; the rest is V8 serialization and the JS stack the stock packages bring (matches the 2026-12-12
 realistic-stack profile in `docs/performance-log.md`).
+
+### Phase 4 — Fix next: engine cuts (started 2026-12-15)
+**Status:** IN PROGRESS
+
+#### compress(): reused zlib stream per thread (`aef3def`)
+
+`src/native/compress.rs encode` built a new `GzEncoder`/`ZlibEncoder` (a fresh 192 KiB zlib state, zeroed) for every
+whole-body gzip/deflate reply; Phase 3 measured that `memset` at 14.1% of api's CPU, and fulmine.js reuses one zlib
+stream with reset (its `reusableCompressor`). One `flate2::Compress` per (thread, encoding) now resets between
+replies and copies the finished bytes out; busy/failed encodes fall back to the old one-shot path. Output bytes are
+unchanged (unit test compares with a fresh encoder; gzip header, XFL and OS match `GzEncoder`).
+
+Laptop (i7-1360P, Node v24.22.1, `oha -c 100 -z 10s -w`, median of 3, interleaved, zero errors every row,
+`dirty: false`, load 9.6 for api and 7.5 for the dynamic rows):
+
+| Row (`aef3def`) | express-rs CPU µs/req | fulmine µs/req | ratio | express-rs RPS | p99 ms (rs / fulmine) | file |
+|---|---|---|---|---|---|---|
+| api | 58.6 (was 82.6) | 30.2 | 0.51 (was 0.37) | 90,281 (was 77,965) | 1.91 / 3.30 | `bench/results/partial/20261215-030653-workloads-aef3def8.json` |
+| dynamic-gzip | 332.2 (was 341.0) | 271.5 | 0.82 (was 0.80) | 9,120 (was 9,309) | 17.0 / 34.9 | `bench/results/partial/20261215-031215-workloads-aef3def8.json` |
+| dynamic-br | 416.1 (was 415.6) | 265.3 | 0.64 (was 0.64) | 9,106 (was 9,204) | 18.5 / 34.0 | same |
+
+Reading: api drops 29% in CPU per request (82.6 → 58.6 µs) and gains 16% RPS; the state zeroing was amortized over a
+22 KB body on the dynamic rows, which barely move. Partial row runs live under `bench/results/partial/` so the
+dashboard's `*.json` latest-run view keeps the full baseline.
