@@ -274,28 +274,56 @@ not run on GitHub yet.
 
 ## Benchmarks
 
-Measured 2026-12-11 at commit `42f952a`, `auto` lane (libuv lane on 1 core without native static/compression; Tokio lane otherwise).
-CPU: AMD Ryzen 9 5900X 12-Core Processor (24 threads), load 15.3, Node v24.22.1.
-Load: `oha -c 100 -z 8s -w` after a `-c 50 -z 2s` warm-up, median of 3 interleaved runs, one process per server.
-`fulmine.js` is 5.34.4. Raw data: [`bench/results/20261211-164010-workloads-42f952a.json`](bench/results/20261211-164010-workloads-42f952a.json).
+Measured 2026-12-14 at `df785483` (same code as `9a68425`; a second clean-tree run at `4b51a5c6` reproduces every row
+within 3%), `auto` lane (`lib/lane.js`: libuv lane on 1 core without native static/compression; Tokio lane otherwise),
+one process per server. CPU: 13th Gen Intel Core i7-1360P (16 threads), load 7.7, Node v24.22.1.
+Load: `oha -c 100 -z 10s -w` after a `-c 50 -z 2s` warm-up, median of 3 interleaved runs, zero errors on every row.
+`fulmine.js` is 5.34.4; Go is `net/http`. Raw data: [`bench/results/20261214-204021-workloads-df785483.json`](bench/results/20261214-204021-workloads-df785483.json).
 Reproduce the quick check with `npm run build && npm run bench` (<=60 s) or the full suite with `npm run bench:full` (needs `oha`).
 
-| Workload (requests per second)                                     | `express@5.3.0` | express-rs  | `fulmine.js` | express-rs vs express | express-rs vs fulmine |
-| ------------------------------------------------------------------ | --------------- | ----------- | ------------ | --------------------- | --------------------- |
-| `hello-pure` (`GET /users/:id?q=x`, closure-free, lowered to Rust) | 23,517          | **418,979** | 98,800       | ✅ 17.8x              | ✅ **4.24x**          |
-| `routes-pure` (1,000 closure-free routes, lowered to Rust)         | 6,178           | **429,392** | 66,965       | ✅ 69.5x              | ✅ **6.41x**          |
-| `static-br` (static file, `accept-encoding: br`)                   | 10,670          | **380,600** | 17,072       | ✅ 35.7x              | ✅ **22.3x**          |
-| `static-gzip` (same file, gzip)                                    | 10,859          | **386,418** | 25,052       | ✅ 35.6x              | ✅ **15.4x**          |
-| `api` (cors + gzip + 40-item JSON)                                 | 11,066          | **43,579**  | 22,403       | ✅ 3.94x              | ✅ 1.95x              |
-| `json-post@4c` (POST + schema check, 4 cores pinned)               | 16,798          | **110,269** | 59,977       | ✅ 6.56x              | ✅ 1.84x              |
-| `routes-1000` (1,000 routes, late one hit)                         | 6,390           | **78,177**  | 68,060       | ✅ 12.2x              | ✅ 1.15x              |
-| `realistic-stack` (helmet, cors, cookies, json, morgan)            | 13,013          | **26,857**  | 25,630       | ✅ 2.06x              | ✅ 1.05x              |
-| `hello` (`GET /users/:id?q=x`, `res.json`)                         | 24,989          | **94,113**  | 101,428      | ✅ 3.77x              | 0.93x                 |
-| `json-post@1c` (same, 1 core pinned)                               | 16,747          | **29,059**  | 58,431       | ✅ 1.74x              | 0.50x                 |
+| Workload (requests per second)                              | `express@5.3.0` |  express-rs | `fulmine.js` | express-rs vs express | express-rs vs fulmine |
+| :---------------------------------------------------------- | --------------: | ----------: | -----------: | --------------------: | --------------------: |
+| `hello-pure` (`GET /users/:id?q=x`, closure-free, lowered)  |          58,644 | **469,547** |      185,033 |              ✅ 8.01x |          ✅ **2.54x** |
+| `routes-pure` (1,000 closure-free routes, lowered)          |           6,649 | **498,118** |      125,706 |              ✅ 74.9x |          ✅ **3.96x** |
+| `static-br` (static file, `accept-encoding: br`)            |          18,456 | **371,126** |       25,363 |              ✅ 20.1x |          ✅ **14.6x** |
+| `static-gzip` (same file, gzip)                             |          18,795 | **374,650** |       33,170 |              ✅ 19.9x |          ✅ **11.3x** |
+| `validate-shape` (POST, auth header + shape check, lowered) |          43,639 | **389,465** |      128,356 |              ✅ 8.92x |          ✅ **3.03x** |
+| `dynamic-gzip` (fresh ~22 KB JSON per request, gzip)        |           6,661 |   **9,309** |        3,721 |              ✅ 1.40x |          ✅ **2.50x** |
+| `dynamic-br` (same, brotli)                                 |           6,569 |   **9,204** |        3,830 |              ✅ 1.40x |          ✅ **2.40x** |
+| `api` (cors + gzip + 40-item JSON)                          |          20,110 |  **77,965** |       33,103 |              ✅ 3.88x |          ✅ **2.36x** |
+| `json-post@1c` (POST + schema check, 1 core, libuv lane)    |          40,744 | **197,573** |      114,745 |              ✅ 4.85x |          ✅ **1.72x** |
+| `json-post@4c` (same, 4 cores pinned, Tokio lane)           |          42,100 | **192,437** |      115,566 |              ✅ 4.57x |          ✅ **1.67x** |
+| `hello` (`GET /users/:id?q=x`, `res.json`)                  |          58,304 | **289,533** |      189,590 |              ✅ 4.97x |          ✅ **1.53x** |
+| `realistic-stack` (helmet, cors, cookies, json, morgan)     |          26,323 |  **45,490** |       45,589 |              ✅ 1.73x |                 1.00x |
+| `routes-1000` (1,000 routes, late one hit)                  |           7,216 | **120,829** |      129,329 |              ✅ 16.7x |                 0.93x |
 
-Other rows from the same run:
+### CPU per request (µs, lower is better)
 
-- **Equal cores (4):** json-post with `{ workers: 4 }` serves 141,641 rps in 195 MiB against `fulmine.js` `cluster: 4` at 199,053 rps in 401 MiB, i.e. **1.46x** its RPS per GiB; hello is 0.82x.
+Server CPU is utime + stime of the server's session over the timed run, per answered request. Ratio = fulmine ÷
+express-rs; the [RX-58](docs/PRDs/PRD-RX-58-cpu-per-request-vs-fulmine.md) target is 2.00x (half fulmine's CPU per
+request) and is still open on every row whose work runs in V8.
+
+| Workload          | express-rs | `fulmine.js` |    Go | express-rs vs fulmine | p99 ms (express-rs / fulmine) |
+| :---------------- | ---------: | -----------: | ----: | --------------------: | ----------------------------: |
+| `hello-pure`      |       15.6 |          5.4 |  37.7 |                 0.35x |                   0.67 / 1.02 |
+| `routes-pure`     |       14.6 |          8.0 |  32.0 |                 0.55x |                   0.65 / 0.95 |
+| `static-br`       |       20.2 |         39.7 | 194.1 |             **1.96x** |                   0.71 / 5.66 |
+| `static-gzip`     |       20.2 |         30.3 | 239.8 |             **1.50x** |                   0.69 / 3.35 |
+| `validate-shape`  |       19.5 |          7.8 |  46.5 |                 0.40x |                   0.69 / 0.89 |
+| `dynamic-gzip`    |      341.0 |        271.7 | 911.3 |                 0.80x |                 17.50 / 32.72 |
+| `dynamic-br`      |      415.6 |        265.8 | 823.2 |                 0.64x |                 15.28 / 34.45 |
+| `api`             |       82.6 |         30.2 | 195.6 |                 0.37x |                   2.50 / 3.23 |
+| `json-post@1c`    |        5.0 |          8.7 |  12.1 |             **1.72x** |                   0.99 / 1.68 |
+| `json-post@4c`    |       14.1 |          8.8 |  14.5 |                 0.62x |                   1.46 / 1.67 |
+| `hello`           |       23.0 |          5.3 |  37.4 |                 0.23x |                   0.77 / 0.62 |
+| `realistic-stack` |       45.7 |         22.2 |  87.8 |                 0.49x |                   4.52 / 2.51 |
+| `routes-1000`     |       26.7 |          7.7 |  30.4 |                 0.29x |                   2.21 / 0.86 |
+
+Other rows and measurements:
+
+- **Equal cores (4):** json-post with `{ workers: 4 }` serves 268,042 rps in 156 MiB against `fulmine.js` `cluster: 4` at 237,574 rps in 372 MiB, i.e. **2.69x** its RPS per GiB (1.13x RPS); hello 2.39x RPS per GiB (1.00x RPS), validate-shape 2.60x (1.08x), realistic-stack 1.12x (0.72x). p99 is 8.1–8.2 ms on both express-rs and `fulmine.js` in those rows (Go 2.8–3.3 ms): the client is the limit for the two.
+- **Idle-core waste at 4 cores:** json-post@4c on the Tokio lane costs 14.1 µs per request at the same RPS as the 1-core libuv lane (192k vs 198k rps, 5.0 µs per request). Measured per thread, the extra CPU sits on the Tokio worker threads (12.7 of 16.4 µs per request at 4 cores; still 8.2 of 11.6 at 1 core), not on the V8 thread (3.4–3.7 µs per request). The libuv lane is single-threaded: at 4 cores it drops hello to 0.58x and validate-shape to 0.26x of the Tokio lane's RPS and misses fulmine's RPS on hello (0.90x) and realistic-stack (0.71x), so the default stays one core (`CROSSOVER = 1`); the negative result is recorded in [PRD-RX-58](docs/PRDs/PRD-RX-58-cpu-per-request-vs-fulmine.md).
+- **Middleware-stack profiles:** `perf` on `realistic-stack` and `api` (`bench/results/20261214-193400-perf-*.tsv`) puts 22.4% of realistic-stack CPU in `JSON.stringify` and 21.9% in the stock middleware stack plus the V8 inline caches it calls; api is 46.8% per-reply gzip (`src/native/compress.rs encode`: 32.7% deflate plus 14.1% zeroing a fresh deflate state per reply) and 19.8% `JSON.stringify`.
 - **Alpine install** (`node:22-alpine`, offline warm cache): express-rs `npm i` takes 1,146 ms and serves a request.
   `fulmine.js` needs `git` to install and cannot serve on musl.
 
@@ -303,7 +331,7 @@ Other rows from the same run:
 
 **100,000 held idle WebSocket connections, RSS** (same host and hold, `MODE=ws`): Go `net/http` + `gorilla/websocket` 1,052–1,710 MiB (Go's resident size moves between runs with GC timing; 1,710 in this one; the Go server runs 1 KiB socket buffers, half `gorilla/websocket`'s 4 KiB default, which makes Go look better here), express-rs `ws` 1,962 MiB on the default lane, and 854 MiB with the `uv` lane forced (`LANE=uv`, a separate run; Go held 1,248 MiB there). That is 1.15x Go's RAM on the default lane in the same run and **1.6x lower than Go** on `uv`, so the row is lane-dependent and is published with both numbers rather than as a win. The largest single item was a 64 KiB read buffer reserved per connection; it now starts at 8 KiB and grows to 64 KiB only when a read fills it (30,000 connections: 26.78 → 22.54 KiB per connection). Node's own `http` + `ws` holds the same 30,000-connection cell in 5.67 KiB per connection against express-rs 22.54, so on the default lane a drop-in replacement costs about 4x the memory of the server it replaces for idle WebSockets. SSE, above, is the streaming row express-rs wins. Method and per-stream numbers: [`PRD-RX-24`](docs/PRDs/done/PRD-RX-24-stream-ram-beat-go.md).
 
-Where it stands against `fulmine.js` (2026-12-11): **4.24x and 6.41x on closure-free routes that express-rs lowers to Rust**, **22.3x and 15.4x on static files**, 1.95x on CORS + gzip + JSON, 1.84x on JSON POST at 4 cores, 1.15x on a 1,000-route table, 1.05x on a realistic npm middleware stack and 0.93x on `hello`. On a route that runs your JS both servers run the same V8 code, so parity is that class's ceiling; a route express-rs can lower (no closures, one final `res.json`/`res.send`) never enters V8 and answers 4x to 6x faster than `fulmine.js` does. A second full run at load 19.8 (`bench/results/20261211-174753-workloads-f1955d9.json`) reproduced those ratios inside the harness spread (hello-pure 4.10x, routes-pure 5.29x, static-br 22.72x, api 1.96x, json-post@4c 1.65x, hello 1.07x).
+Where it stands against `fulmine.js` (2026-12-14): **2.54x and 3.96x RPS on closure-free routes that express-rs lowers to Rust**, **14.6x and 11.3x on static files**, 3.03x on `validate-shape`, 2.36x on CORS + gzip + JSON, 1.72x and 1.67x on JSON POST, 1.53x on `hello`, 2.50x/2.40x on dynamic compression, 1.00x on a realistic npm middleware stack and 0.93x on a 1,000-route table. On a route that runs your JS both servers run the same V8 code, so parity is that class's ceiling; a route express-rs can lower (no closures, one final `res.json`/`res.send`) never enters V8 and answers 2.5x to 4x faster than `fulmine.js` does. Per CPU request the order is different: static files (1.96x, 1.50x) and pinned 1-core JSON POST (1.72x) are near the 2x target, while rows that stay in V8 (`hello` 0.23x, `validate-shape` 0.40x, `realistic-stack` 0.49x) spend 2–4x fulmine's CPU per request, because the Tokio lane spreads a request over 6.7–7.6 cores while `fulmine.js` stays on one. Evidence and decisions: [PRD-RX-58](docs/PRDs/PRD-RX-58-cpu-per-request-vs-fulmine.md) and `bench/results/`.
 Order of work: [`docs/PRDs/ROADMAP.md`](docs/PRDs/ROADMAP.md).
 Design: [`docs/architecture.md`](docs/architecture.md). Requirements: [`docs/functional-requirements.md`](docs/functional-requirements.md).
 
